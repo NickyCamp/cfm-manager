@@ -8,7 +8,7 @@ import {
 } from "../src/lib/discord/draft";
 import { runDraft, type RunFrom } from "../src/lib/discord/draftRun";
 import { buildBoard, trackerChanges } from "../src/lib/draft/board";
-import { classArrived, draftDue, draftYearFor, easternBoxes, hasStarted, rookieBase, timesLine } from "../src/lib/draft/state";
+import { classArrived, draftDue, draftYearFor, easternBoxes, hasStarted, reminderDue, rookieBase, timesLine } from "../src/lib/draft/state";
 import { parseEasternWhen } from "../src/lib/kickoff";
 import { pickId } from "../src/lib/league/picks";
 import { settingsOnNewTeamIds } from "../worker/renumber";
@@ -111,6 +111,8 @@ test("a channel found by name in the category is used with its permissions left 
   w.channels.push({ id: "1", name: "Draft", type: 4, messages: [] }, { id: "2", name: "draft", type: 0, parent_id: "1", messages: [] });
   await setUp(w);
   assert.equal(w.state().draftId, "2");
+  assert.ok(!w.calls.includes("PATCH /channels/2"));
+  await setUp(w); // a second run still leaves its permissions alone
   assert.ok(!w.calls.includes("PATCH /channels/2"));
   await draftChannelsCmd("test", true, w.deps);
   assert.ok(w.channels.some((c) => c.id === "2"));
@@ -555,6 +557,7 @@ test("saving works after the draft starts; a stale page, another year or a bad p
   const body = { year: 2029, seenAt: "", owners: owners(w), skips: {} };
   const by = { id: "a", name: "A" };
   assert.match((await saveDraftOrder("test", body, by, w.deps)).message, /Someone else saved/);
+  assert.equal(w.state().verified!.name, "Commish"); // and nothing was written over it
   assert.match((await saveDraftOrder("test", { ...body, year: 2028 }, by, w.deps)).message, /over or has changed/);
   const seenAt = w.state().verified!.at;
   for (const bad of [{ owners: { "8-1": 1 } }, { owners: { "1-1": 99 } }, { skips: { "1-99": true } }, { skips: { "1-1": "yes" } }]) {
@@ -942,7 +945,8 @@ test("something changed while a run was going is picked up by the same run", asy
   const dc = w.deps.dc;
   let pressed = false;
   w.deps.dc = async (...a) => {
-    if (!pressed && a[1].includes("/messages/")) { pressed = true; await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps); }
+    // after the board has been drawn for this pass
+    if (!pressed && a[0] === "PATCH" && a[1].includes(`/channels/${w.state().skipsId}/messages/`)) { pressed = true; await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps); }
     return dc(...a);
   };
   w.drawn.length = 0;
@@ -1047,4 +1051,106 @@ test("the admin tab: before and after the channels, with what has been posted", 
   assert.equal(status["Calendar event"], "Made");
   assert.equal(status["Reminder 60 min before"], "Sent");
   assert.match(status["Reminder 10 min before"], /^Due /);
+});
+
+// ---------- guards of their own ----------
+
+test("a tag line recorded but not marked as told is never sent again", async () => {
+  const w = draftWorld();
+  await setUp(w);
+  w.writeFails = (next) => next.told !== undefined;
+  await setDate(w);
+  await run(w);
+  await run(w);
+  assert.equal(w.said("draft", "is set").length, 1);
+});
+
+test("a send Discord refused is sent again without needing the channel's history", async () => {
+  const w = await ready();
+  at(w, 58);
+  w.fail(posting("1-hour reminder"), "403");
+  await run(w);
+  w.fail((m, p) => m === "GET" && p.endsWith("/messages?limit=100"), "403", 20);
+  await run(w);
+  assert.equal(reminders(w, "1-hour reminder"), 1);
+});
+
+test("no reminder is owed from the start of the draft on", async () => {
+  const w = await ready();
+  for (const now of [START, START + MIN]) assert.equal(reminderDue(w.state(), 10, now), false);
+  assert.equal(reminderDue(w.state(), 10, START - MIN), true);
+});
+
+test("a date set inside a reminder's time sends no reminder even while the tag line is failing", async () => {
+  const w = draftWorld();
+  await setUp(w);
+  w.fail(posting("is set"), "403", 100);
+  at(w, 30);
+  await setDate(w);
+  await run(w);
+  assert.equal(reminders(w, "1-hour reminder"), 0);
+});
+
+test("once members have been told, unreadable roles are not reported as an untold time", async () => {
+  const w = await ready();
+  w.fail((m, p) => p.endsWith("/roles"), "500", 100);
+  const r = await run(w);
+  assert.doesNotMatch(r.notes.join(" "), /draft time wasn't announced/);
+});
+
+test("a tag line still unsent at the start is never sent", async () => {
+  const w = draftWorld();
+  await setUp(w);
+  w.fail(posting("is set"), "403");
+  await setDate(w);
+  at(w, -5);
+  await run(w);
+  assert.equal(w.pings().length, 0);
+});
+
+test("an unchanged post is not edited again", async () => {
+  const w = await ready();
+  const edits = () => w.calls.filter((c) => c.startsWith("PATCH") && c.includes("/messages/")).length;
+  const before = edits();
+  await run(w);
+  await run(w, "sync");
+  assert.equal(edits(), before);
+});
+
+test("no event is made for a draft that has started", async () => {
+  const w = await ready();
+  w.events.length = 0;
+  at(w, -5);
+  await run(w, "sync");
+  assert.equal(w.events.length, 0);
+});
+
+test("a date set for the next draft while the recap is still posting is kept", async () => {
+  const w = await ready();
+  at(w, -200);
+  arrive(w.data);
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 2);
+  await run(w, "sync");
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
+});
+
+test("a date set before the sync's call has run the recap is kept too", async () => {
+  const w = await ready();
+  at(w, -200);
+  arrive(w.data);
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
+});
+
+test("saving the same time again changes nothing, so a reminder still owed is sent", async () => {
+  const w = await ready();
+  at(w, 55);
+  await setDate(w);
+  await run(w);
+  assert.equal(reminders(w, "1-hour reminder"), 1);
 });
