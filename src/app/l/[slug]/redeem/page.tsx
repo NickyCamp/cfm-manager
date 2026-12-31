@@ -82,11 +82,12 @@ function Event({ slug, viewer, e, catalog, use }: { slug: string; viewer: string
       <p className="muted small">
         {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
         {!event.useBy ? (wheel ? `${wheelUseByText(event.useByWeek!)}. ` : event.useBySuperBowl ? `${SUPER_BOWL_USE_BY}. ` : "Items don't expire. ") : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
+        {event.storeCaps ? "OTAs from this wheel follow the store's rating caps." : ""}
       </p>
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>{wheel ? `Your wheel reward: ${mine.option}${mine.flip === "doubled" ? " (doubled)" : mine.flip === "busted" ? " (wiped by the coin flip)" : ""}` : `You picked ${mine.option}`}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} wheelWeek={wheel ? event.useByWeek : undefined} />
+          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} wheelWeek={wheel ? event.useByWeek : undefined} storeCaps={event.storeCaps} useBySeason={event.useBySeason} />
         </>
       )}
     </section>

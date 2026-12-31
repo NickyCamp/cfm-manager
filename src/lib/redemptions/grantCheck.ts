@@ -7,10 +7,11 @@ import { byKey } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { applyPending, checkUse, devWaitingText, effectOfUse, effectSnapshot, eligiblePlayers, kindOfUse, NOTE_MAX, type PendingUse, type PlayerInfo, type UseDetails, type UseKind, type UseRequest } from "@/lib/store/eligibility";
 import { seasonOf } from "@/lib/store/report";
+import { otaSeasonCap } from "@/lib/store/rules";
 import { builtInFirst, DEFAULT_REDEMPTION_CATALOG, grantLabel, isManualGrant } from "./inventory";
 import { redemptionLimitErrors, type RedeemedUse, type Wanted } from "./limitUses";
 import { alternativesOf, DEV_STEP_KEY, GRANT_ALTERNATIVES, MINI_OR_BULK_KEY } from "./specials";
-import { uncapped } from "./wheel";
+import { STORE_CAPS_UNREAD, storeCapped, uncapped } from "./wheel";
 
 export type GrantRequest = UseRequest & {
   /** Mini Steroid / Special Bulk: how many of each, on the one player. */
@@ -36,8 +37,14 @@ export type GrantContext = {
   catalog?: Catalog;
   /** The league's own couldn't be read and `catalog` is the built-in stand-in, which can't say what else an item may be used as: nothing is. */
   catalogUnread?: boolean;
-  /** A wheel reward: no limits and no rating caps apply to it (wheel.ts). */
+  /** A wheel reward: no limits apply to it, and no rating caps unless `storeCaps` (wheel.ts). */
   wheel?: boolean;
+  /** The wheel follows the store's OTA caps (RedemptionEvent.storeCaps). */
+  storeCaps?: boolean;
+  /** The league's store catalog, for a `storeCaps` wheel. null or left out: it couldn't be read, and no OTA of the wheel is used. */
+  store?: Catalog | null;
+  /** The season whose cap such a wheel takes: the one it was posted for (wheel.ts wheelCapSeason). Left out: the season of the use. */
+  capSeason?: number;
 };
 
 export type GrantCheck =
@@ -102,11 +109,15 @@ const count = (n: unknown): n is number => typeof n === "number" && Number.isInt
  */
 export function checkGrantUse(grantKey: string, label: string, left: number, req: GrantRequest, ctx: GrantContext): GrantCheck {
   const own = ctx.catalog ?? DEFAULT_REDEMPTION_CATALOG;
-  // without caps in the inventory the use goes by, the effect saved with it has none either, so the check against Madden has none
-  const catalog = ctx.wheel ? uncapped(own) : own;
+  // the effect saved with the use has the caps of the inventory it goes by (none for an uncapped wheel), so the check against Madden
+  // has the same ones
+  const storeCaps = Boolean(ctx.wheel && ctx.storeCaps), store = storeCaps ? ctx.store : null;
+  const catalog = !ctx.wheel ? own : store ? storeCapped(own, store, ctx.capSeason) : uncapped(own);
   const kind = grantKind(grantKey, catalog);
   if (!kind) return no([`${label} can't be used from the site.`]);
   if (left < 1) return no([`You've used all of your ${label}.`]);
+  // never used uncapped by mistake: the caps are the store's or nothing
+  if (storeCaps && !store && kind === "ota") return no([STORE_CAPS_UNREAD], "unavailable");
   const asked = askedAs(grantKey, req.as);
   if (asked !== grantKey && ctx.catalogUnread) return no([UNREAD_CHOICE_TEXT], "unavailable");
   if (!grantUseKeys(grantKey, catalog).includes(asked)) return no([`${label} can't be used as ${grantLabel(asked, catalog)}.`]);
@@ -164,6 +175,8 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
   if (over.length) return no(over, "limit");
   // a Dev Increase with no item for this step keeps the one step it gives him
   const effect = checked.details.effect;
-  const details: UseDetails = key === DEV_STEP_KEY && effect?.kind === "dev" ? { ...checked.details, effect: { ...effect, from: [DEV_STEPS[people[0].dev]] } } : checked.details;
+  const stepped: UseDetails = key === DEV_STEP_KEY && effect?.kind === "dev" ? { ...checked.details, effect: { ...effect, from: [DEV_STEPS[people[0].dev]] } } : checked.details;
+  // the store's season cap isn't the inventory's, which the check against Madden reads: the number is saved with the use
+  const details: UseDetails = store && season >= 1 && effect?.kind === "points" ? { ...stepped, ratingCap: otaSeasonCap(ctx.capSeason ?? season, catalog) } : stepped;
   return { ok: true, itemKey: key, qty: 1, details };
 }

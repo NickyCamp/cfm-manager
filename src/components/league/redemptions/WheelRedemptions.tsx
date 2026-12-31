@@ -32,6 +32,7 @@ export function WheelRedemptions({ slug, wheels }: { slug: string; wheels: Summa
               <li key={w.id} className="rd-line">
                 <Link className="rd-title" href={`${base}#wh-${w.id}`}>{w.title}</Link>
                 <div className="rd-tools">
+                  {w.storeCaps && <span className="status">Store caps</span>}
                   {w.closed && <span className="status">Closed</span>}
                   <Link className="btn btn-quiet store-btn" href={`${base}?edit=${w.id}#wh-${w.id}`} aria-label={`Edit ${w.title}`}>Edit</Link>
                   {w.deletable && <DeleteDraft slug={slug} eventId={w.id} title={w.title} onDeleted={() => router.refresh()} />}
@@ -50,7 +51,7 @@ export function WheelRedemptions({ slug, wheels }: { slug: string; wheels: Summa
               <li key={w.id}>
                 <Link className="rd-line rd-open" href={`${base}#wh-${w.id}`}>
                   <span className="rd-title">{w.title}</span>
-                  <span className="rd-meta"><span className={`status${w.closed ? "" : " synced"}`}>{w.closed ? "Closed" : "Open"}</span> <span className="num">Week {w.week} · {w.given} given</span> <span aria-hidden="true">›</span></span>
+                  <span className="rd-meta"><span className={`status${w.closed ? "" : " synced"}`}>{w.closed ? "Closed" : "Open"}</span> <span className="num">Week {w.week} · {w.given} given{w.storeCaps ? " · Store caps" : ""}</span> <span aria-hidden="true">›</span></span>
                 </Link>
               </li>
             ))}

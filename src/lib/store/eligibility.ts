@@ -105,6 +105,9 @@ export type UseDetails = {
   units?: { mini: number; bulk: number };
   /** A wheel reward's use (redemptions/wheel.ts): it counts toward no redemption limit. */
   wheel?: boolean;
+  /** An OTA of a wheel that follows the store's caps: the season rating cap it was checked against (the store's). The check against
+   *  Madden goes by it, whatever the caps say by then. */
+  ratingCap?: number;
   /** What the item did when it was used (effectSnapshot). The checks go by this, so a later catalog edit or delete doesn't change an
    *  earlier use. Absent on older rows: see effectOfUse. */
   effect?: ItemEffect;

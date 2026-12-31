@@ -8,7 +8,7 @@ import { addOf, choiceLine, newId, PlayerBlock, Problems, Sheet, type Pick } fro
 import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, grantUseKeys, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
 import { redemptionLimitErrors } from "@/lib/redemptions/limitUses";
-import { uncapped, wheelUseByText } from "@/lib/redemptions/wheel";
+import { STORE_CAPS_UNREAD, storeCapped, uncapped, wheelCapSeason, wheelUseByText } from "@/lib/redemptions/wheel";
 import { unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
 import { NOTE_MAX, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
@@ -20,7 +20,7 @@ import { seasonOf } from "@/lib/store/report";
 import { sendGrantUse } from "@/lib/store/post";
 import { when } from "./text";
 
-type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean; /** A wheel reward, and its use-by week: no limits, no rating caps. */ wheelWeek?: number };
+type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean; /** A wheel reward, and its use-by week: no limits, and no rating caps unless `storeCaps`. */ wheelWeek?: number; /** The wheel follows the store's OTA caps. */ storeCaps?: boolean; /** The season (league year) the wheel was posted for: whose cap it takes. */ useBySeason?: number };
 
 /** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData): string | null {
@@ -33,8 +33,8 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   return errors.every(Boolean) ? errors[0] : null;
 }
 
-export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl = false, wheelWeek }: Props) {
-  const use = useMemo(() => (data && wheelWeek != null ? { ...data, catalog: uncapped(data.catalog) } : data), [data, wheelWeek]);
+export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl = false, wheelWeek, storeCaps = false, useBySeason }: Props) {
+  const use = useMemo(() => (data && wheelWeek != null ? { ...data, catalog: storeCaps && data.storeCatalog ? storeCapped(data.catalog, data.storeCatalog, wheelCapSeason(useBySeason, data.starts, data.eaYear)) : uncapped(data.catalog) } : data), [data, wheelWeek, storeCaps, useBySeason]);
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const line = held.find((h) => h.optionItemId === open);
@@ -45,7 +45,9 @@ export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl =
         <thead><tr><th scope="col">Item</th><th scope="col" className="num">Left</th><th scope="col" aria-label="Use" /></tr></thead>
         <tbody>
           {held.map((h) => {
-            const full = use && h.left > 0 && !h.expired ? limitReached(h, use) : null;
+            // without the store's caps no OTA of a wheel that follows them is offered
+            const unread = Boolean(use && storeCaps && !use.storeCatalog && grantKind(h.grantKey, use.catalog) === "ota");
+            const full = use && h.left > 0 && !h.expired ? (unread ? STORE_CAPS_UNREAD : limitReached(h, use)) : null;
             const other = use && h.left > 0 && !h.expired ? grantUseKeys(h.grantKey, use.catalog)[1] : undefined;
             return (
               <tr key={h.optionItemId}>
@@ -57,7 +59,7 @@ export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl =
                 <td className="num">
                   {h.left > 0 && !h.expired && use?.team && (
                     <>
-                      <button type="button" className="btn btn-primary store-btn" disabled={Boolean(full)} onClick={() => setOpen(h.optionItemId)}>{full ? "Limit reached" : "Use"}</button>
+                      <button type="button" className="btn btn-primary store-btn" disabled={Boolean(full)} onClick={() => setOpen(h.optionItemId)}>{unread ? "Unavailable" : full ? "Limit reached" : "Use"}</button>
                       {full && <div className="muted small store-why">{full}</div>}
                     </>
                   )}
@@ -98,7 +100,8 @@ function UseGrantDialog({ slug, viewer, eventId, line, use, onClose, onDone }: {
   const current = seasonOf(use.now, use.starts), season = Math.max(1, current);
   // no season calendar, no season cap
   const seasonCapped = current >= 1 && ota?.seasonCap !== false;
-  const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING;
+  const capSeason = ota?.capSeason ?? season; // a capped wheel's: the season it was posted for
+  const cap = seasonCapped ? otaSeasonCap(capSeason, catalog) : MAX_RATING;
   // ratings and dev traits as they will be once the waiting uses are applied (and with applied dev steps the data doesn't show yet)
   const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied, use.catalog)] as const)), [use]);
   const playersFor = (key: string) => grantPlayers(line.grantKey, use.roster, use.pending, use.applied, use.catalog, key);
@@ -168,7 +171,7 @@ function UseGrantDialog({ slug, viewer, eventId, line, use, onClose, onDone }: {
           {ota && (
             <p className="muted small">
               {ota.points} points to spend on {maxPlayers === 2 ? "one or two players" : "one player"}{perAttribute ? `, at most +${perAttribute} on one attribute` : ", as many as you like on one attribute"}.
-              {seasonCapped ? ` Nothing goes above season ${season}'s cap of ${cap}.` : ` No season cap: ratings stop at ${MAX_RATING}.`} <strong>{ota.points - used} left.</strong>
+              {seasonCapped ? ` Nothing goes above season ${capSeason}'s cap of ${cap}.` : ` No season cap: ratings stop at ${MAX_RATING}.`} <strong>{ota.points - used} left.</strong>
             </p>
           )}
           {kind === "custom_grant" && <p className="muted small">Pick a player if it&apos;s about one, and say what you want below.</p>}

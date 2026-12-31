@@ -106,8 +106,9 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         if (pulledAt && row.appliedAt && Date.parse(pulledAt) < Date.parse(row.appliedAt)) { deps.log(`${what}: the synced data (pulled ${pulledAt}) is older than use ${row.requestId} (applied ${row.appliedAt}); not checked yet`); continue; }
         const now1: Record<string, PlayerSnap | null> = {};
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
-        // a redeemed item with no season cap (redemptions/cron.ts) only stops at the highest rating there is
-        const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts), deps.catalog ?? DEFAULT_CATALOG));
+        // a redeemed item with no season cap (redemptions/cron.ts) only stops at the highest rating there is; one saved with its cap
+        // (a wheel's, by the store's caps) goes by that
+        const capOf = (r: QueueRow) => r.details.ratingCap ?? (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts), deps.catalog ?? DEFAULT_CATALOG));
         let all: QueueRow[] | undefined;
         if (deps.others) {
           // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)

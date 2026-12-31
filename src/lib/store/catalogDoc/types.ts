@@ -15,6 +15,9 @@ export type PointsEffect = {
   positions: string[] | null;
   /** The season's rating cap applies. */
   seasonCap: boolean;
+  /** The season whose cap applies, whatever season the use is in: set only on a wheel reward that follows the store's caps
+   *  (redemptions/wheel.ts storeCapped). Never part of a saved catalog. */
+  capSeason?: number;
 };
 
 /** One way to spend a fixed boost. */

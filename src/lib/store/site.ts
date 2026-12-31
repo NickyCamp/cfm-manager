@@ -40,7 +40,7 @@ import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 export { UB_AUTHORIZE_URL };
 
 /** The saved store tracker state, as far as the site needs it (the whole type is in src/lib/discord/storeTracker.ts). */
-type TrackerSaved = { off?: boolean; guildId?: string; auditChannelId?: string; trackerChannelId?: string; seasonStarts?: string[] };
+type TrackerSaved = { off?: boolean; guildId?: string; auditChannelId?: string; trackerChannelId?: string; seasonStarts?: string[]; eaYear?: number };
 
 export type Setup = { lg: LinkedLeague; cfg: TicketsConfig; starts: string[] };
 
@@ -492,8 +492,10 @@ export async function loadCalcMine(slug: string, playerId: number, deps: CalcMin
     if (!p) return fail(404, "That player isn't in the league data.");
     const g = await deps.gate(slug, setup, p, await deps.catalog(setup.lg.id));
     if (!g.ok) return fail(403, g.note);
+    // the league year the last season belongs to (a capped wheel's cap season); the synced league's until the tracker has recorded it
+    const eaYear = (setup.lg.settings?.storeTracker as TrackerSaved | undefined)?.eaYear ?? d!.season?.year ?? null;
     // loadCalcRedeemed never throws: a failure there is only said
-    const [m, roster, redeemed] = await Promise.all([deps.member(setup, g.who.discordId), deps.roster(slug, true), deps.redeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
+    const [m, roster, redeemed] = await Promise.all([deps.member(setup, g.who.discordId), deps.roster(slug, true), deps.redeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts, eaYear })]);
     // an added stat upgrade (a custom fixed boost) is planned too; the built-in Steroid and Bulking Diet aren't
     const relevant = (k: string) => { const kind = kindOfUse(k, m.catalog); return kind === "ota" || kind === "dev" || (kind === "physical" && isSiteKey(k)); };
     const ubIds: Record<string, string> = {};

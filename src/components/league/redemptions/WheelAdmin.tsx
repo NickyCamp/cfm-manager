@@ -31,7 +31,7 @@ export function WheelAdmin({ slug, wheels, items, open = null, asking = null }: 
         const closed = weekHeld === "passed";
         return (
         <section key={event.id} className="panel" aria-labelledby={`wh-${event.id}`}>
-          <h3 id={`wh-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Posted" : "Draft"}</span></h3>
+          <h3 id={`wh-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Posted" : "Draft"}</span>{event.storeCaps && <> <span className="status">Store caps</span></>}</h3>
           <p className="muted small">
             {expired ? `The use-by (the advance out of Week ${event.useByWeek}) passed ${when(event.useBy!)}.`
               : closed ? `The use-by (the advance out of Week ${event.useByWeek}) has passed.` : `Use by the advance out of Week ${event.useByWeek}${live && event.useBySeason ? `, ${event.useBySeason} season` : ""}.`}
