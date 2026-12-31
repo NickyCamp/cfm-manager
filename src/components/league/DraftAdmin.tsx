@@ -136,7 +136,9 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
           ? "Setting it posts the time in #draft without tagging anyone (change that under Settings); moving it edits the post and the calendar event. Answers are kept."
           : "Setting it tags members in #draft; moving it edits the post and the calendar event and tags them again. Answers are kept."}</p>
         {note("date")}
-        <p className="hint small">Once the draft has finished in Madden, an admin can run <code>/draftsync</code> in Discord to pull the class right away and post the recaps.</p>
+        {view.waiting
+          ? <p className="notice">The {view.waiting} class is in. Run <code>/draftsync</code> {view.settings.recap && view.channels ? "to post it in #draftrecap." : "to finish the draft; nothing is posted in #draftrecap."}</p>
+          : <p className="hint small">Once the draft has finished in Madden, an admin runs <code>/draftsync</code> in Discord to pull the class and post the recaps. Nothing is posted until then.</p>}
         {!view.channels && <p className="notice">Run <code>/draftchannels</code> in the league&apos;s Discord server to post the draft there.</p>}
       </section>
 
@@ -263,7 +265,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
               </select>
             </label>
             <label className="draft-check"><input type="checkbox" checked={form.event} onChange={(e) => setForm({ ...form, event: e.target.checked })} /> Put the draft on the server&apos;s events</label>
-            <label className="draft-check"><input type="checkbox" checked={form.recap} onChange={(e) => setForm({ ...form, recap: e.target.checked })} /> Post each team&apos;s class in #draftrecap after the draft syncs</label>
+            <label className="draft-check"><input type="checkbox" checked={form.recap} onChange={(e) => setForm({ ...form, recap: e.target.checked })} /> Post each team&apos;s class in #draftrecap when /draftsync finds it</label>
             <label className="draft-check"><input type="checkbox" checked={form.attend} onChange={(e) => setForm({ ...form, attend: e.target.checked })} /> No answer counts as attending</label>
           </fieldset>
           <button className="btn" disabled={busy !== null}>{busy === "settings" ? "Saving…" : "Save settings"}</button>

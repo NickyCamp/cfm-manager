@@ -3,7 +3,7 @@
 // and draftRun.ts then brings Discord up to date. Admin checks are the callers' (handlers.ts, the admin route).
 import { buildBoard, trackerChanges, type Mark } from "../draft/board";
 import {
-  classArrived, clearPage, clockText, draftDue, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
+  classArrived, clearPage, clockText, draftDue, draftOver, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
   rookieBase, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
 } from "../draft/state";
 import { parseEasternWhen } from "../kickoff";
@@ -18,7 +18,8 @@ import { updateLeagueSettings } from "../leagueSettings";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
 import { loadDevEmojis } from "./devEmoji";
 import { drawDraftBoard } from "./draftImage";
-import { patchDraft, runDraft, runDraftLocked, type DraftDeps, type RunResult } from "./draftRun";
+import { newestClass } from "./rookies";
+import { patchDraft, RETRY_MS, runDraft, runDraftLocked, type DraftDeps, type RunResult } from "./draftRun";
 import { matchTeamRoles } from "./gameChannels";
 import { discordOf, leagueBySlugStrict, type LinkedLeague } from "./links";
 import { LOCK_UNREAD, withLeagueLock } from "./lock";
@@ -66,7 +67,7 @@ type Key = "draftId" | "skipsId" | "recapId";
 export const DRAFT_CHANNELS: { key: Key; name: string; topic: string }[] = [
   { key: "draftId", name: "draft", topic: "The draft's date and time, who can't make it, and reminders. Posted by the bot; press Attending or Missing." },
   { key: "skipsId", name: "draftskips", topic: "Every pick of the draft in order, with skips. Kept up to date by the bot." },
-  { key: "recapId", name: "draftrecap", topic: "Each team's draft class once the draft has synced. Posted by the bot." },
+  { key: "recapId", name: "draftrecap", topic: "Each team's draft class, after an admin runs /draftsync. Posted by the bot." },
 ];
 
 /** Forgets what was posted in Discord, keeping what people entered (the date, settings, answers, the saved order). */
@@ -178,7 +179,7 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
     s.rev = (s.rev ?? 0) + 1;
     if (data) {
       if (s.base === undefined && rookieBase(data)) s.base = rookieBase(data);
-      if (!classArrived(data, s.base)) s.year = draftYearFor(data, s);
+      if (!draftOver(s) && !classArrived(data, s.base)) s.year = draftYearFor(data, s);
     }
   });
   if (!done.saved) return "Made the channels, but couldn't save them. Run /draftchannels again.";
@@ -188,7 +189,7 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
   const at = after?.at;
   return [
     "The Draft channels are set up.",
-    `<#${ids.draftId}> (date, attendance, reminders), <#${ids.skipsId}> (every pick in order) and <#${ids.recapId}> (draft classes after the sync).`,
+    `<#${ids.draftId}> (date, attendance, reminders), <#${ids.skipsId}> (every pick in order) and <#${ids.recapId}> (draft classes, once \`/draftsync\` finds them).`,
     made.length ? `Made ${made.join(", ")}: everyone can read, only the bot posts.` : "",
     found.length ? `Using existing ${found.join(", ")} (found by name); permissions left as they are, so check that only the bot can post there.` : "",
     at ? `Draft time: ${whenET(at)}.` : "No date is set yet, so nobody was tagged. Set one with /draft set or in Admin, Draft on the site.",
@@ -238,21 +239,24 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
   const lg = await deps.league(slug);
   if (!lg) return no("Couldn't read the league just now; try again.");
   const at = when.toISOString();
-  // a draft that has synced but isn't finished (its classes still to post) is finished first, so the new date is the next one's
   const data = await rosterData(slug, deps);
-  if (data && classArrived(data, readDraft(lg.settings)?.base)) await runDraft(slug, { from: "admin" }, deps);
   let same = false;
   const done = await patchDraft(deps, lg.id, (s) => {
     same = s.at === at;
     if (same) return false;
-    // the class is in but not all posted: this date is the next draft's, and the recap carries on by itself
-    if (data && classArrived(data, s.base)) {
-      const act = readActivity(lg);
-      const recap = s.recap ?? { ea: rookieBase(data), at: s.at, todo: data.teams.filter((t) => userRunTeam(act, data, t)).map((t) => t.id), posts: {} };
-      const year = s.year ?? draftYearFor(data, {}) - 1;
+    // the draft is over but its class isn't all posted: this date is the next draft's. A recap /draftsync started
+    // carries on; a class still waiting goes on waiting for it
+    const started = s.recap && !s.recap.apart ? s.recap : null;
+    const waiting = started ? null : s.held && !s.held.apart ? s.held
+      : data && classArrived(data, s.base) ? { year: s.year ?? newestClass(data), ea: rookieBase(data) } : null;
+    if (started || waiting) {
+      const year = waiting?.year ?? s.year ?? (data ? newestClass(data) : 0);
       clearPage(s);
-      s.recap = { ...recap, apart: year };
-      s.base = recap.ea;
+      if (started) s.recap = { ...started, apart: year };
+      else s.held = { year, ea: waiting!.ea, apart: true };
+      // clearPage took it: the cron still has the recap to finish
+      if (s.recap) s.retry = new Date(deps.now() + RETRY_MS).toISOString();
+      s.base = (started ?? waiting!).ea;
       s.lastYear = Math.max(s.lastYear ?? 0, year);
       delete s.told; delete s.toldAt; delete s.toldQuiet; delete s.line;
       // an event still to come is moved to the new date
@@ -282,7 +286,8 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
   ].filter(Boolean);
   const where = !st.draftId ? "Run /draftchannels in the server to post it."
     : [updated.length ? `Updated: ${updated.join(", ")}.` : "Discord isn't updated yet.", run.failed || run.busy ? "What's left is tried again within a few minutes." : "", "Answers are kept."].filter(Boolean).join(" ");
-  return { ok: true, message: `Draft set for **${whenET(at)}**. ${where}${notes(run)}` };
+  const held = cur.held ? ` The ${cur.held.year} draft class is still waiting for \`/draftsync\`.` : "";
+  return { ok: true, message: `Draft set for **${whenET(at)}**. ${where}${held}${notes(run)}` };
 }
 
 /** The admin panel's time box is 24-hour ("10:00" is the morning), unlike a time typed after /draft set. */
@@ -387,7 +392,7 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
   if (!lg || !data) return no("Couldn't read the league just now; try again.");
   const st = readDraft(lg.settings) ?? {};
   const year = st.year ?? draftYearFor(data, st);
-  if (input.year !== year || classArrived(data, st.base)) return no("That draft is over or has changed. Reload the page and check the order again.");
+  if (input.year !== year || classArrived(data, st.base) || draftOver(st)) return no("That draft is over or has changed. Reload the page and check the order again.");
   const teams = new Set(data.teams.map((t) => t.id));
   const owners: Record<string, number> = {}, skips: Record<string, boolean> = {};
   const goodKey = (k: string) => PICK_KEY.test(k) && teams.has(Number(k.split("-")[1]));
@@ -455,6 +460,7 @@ export async function draftAnswer(slug: string, a: "in" | "out", seq: number, wh
   if (!lg || discordOf(lg)?.guildId !== guildId) return no("That post is for a league that isn't linked here any more.");
   const closed = (st: DraftState | null) => {
     if (!st || (st.guildId && st.guildId !== guildId) || (st.seq ?? 0) !== seq) return "That post is for an earlier draft.";
+    if (draftOver(st)) return "The draft is over, so answers are closed.";
     if (!st.at) return "The draft date isn't set yet.";
     if (hasStarted(st, deps.now())) return "The draft has started, so answers are closed.";
     return null;
@@ -541,6 +547,8 @@ export type DraftView = {
   teams: { id: number; abbr: string }[];
   verified: { name: string; at: string } | null;
   trackerDown: boolean;
+  /** The year of a class that is in and waiting for /draftsync. */
+  waiting: number | null;
   /** picks the trade tracker would give to someone else than the saved order */
   changes: number;
   /** The trades the syncs found, newest first: what a changed pick can be attached to. */
@@ -581,6 +589,8 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     ? (r.data as { id: string; name: string; managed?: boolean }[]).filter((x) => x.id !== guildId && !x.managed).map((x) => ({ id: x.id, name: x.name }))
     : null;
   const now = deps.now();
+  const waiting = st.held?.year ?? (!st.recap && classArrived(data, st.base) ? year : null);
+  const stopped = !(st.retry && Date.parse(st.retry) > now);
   const status: DraftView["status"] = [
     { label: "Channels", value: st.draftId ? "Set up" : "Not set up (run /draftchannels in Discord)" },
     { label: "#draft post", value: posted(st.post) },
@@ -597,8 +607,8 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     }),
     {
       label: "Draft class recap",
-      value: st.recap ? `${Object.values(st.recap.posts).filter((p) => p.id).length} of ${st.recap.todo.length} teams posted`
-        : !s.recap ? "Off" : st.last && !st.at ? `${st.last.year}: ${st.last.off ? "off" : `${st.last.teams} teams posted`} (${whenET(st.last.at)})` : "After the draft syncs",
+      value: st.recap ? `${Object.values(st.recap.posts).filter((p) => p.id).length} of ${st.recap.todo.length} teams posted${stopped ? " (run /draftsync to post the rest)" : ""}`
+        : !s.recap ? "Off" : waiting ? "Waiting for /draftsync" : st.last && !st.at ? `${st.last.year}: ${st.last.off ? "off" : `${st.last.teams} teams posted`} (${whenET(st.last.at)})` : "When /draftsync finds the class",
     },
   ];
   return {
@@ -616,6 +626,7 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     teams: [...data.teams].sort((a, b) => a.abbr.localeCompare(b.abbr)).map((t) => ({ id: t.id, abbr: t.abbr })),
     verified: board.verified ? { name: board.verified.name, at: board.verified.at } : null,
     trackerDown: ledger === null,
+    waiting,
     trades: syncedTrades(data, (await deps.history(slug).catch(() => null)) ?? [], (lg.settings as { tradePicks?: TradePicks }).tradePicks ?? {}),
     tracker: ledger ? trackerPanel(data, ledger, (lg.settings as { pickMoves?: PickMove[] }).pickMoves ?? []) : null,
     changes: ledger ? trackerChanges(board).length : 0,

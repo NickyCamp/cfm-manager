@@ -6,8 +6,8 @@ import { checkWorkerCall } from "@/lib/workerSig";
 
 export const maxDuration = 120;
 
-// The sync worker calls this after each pull: the draft channels (trades on the draft board, users who changed, and once
-// the draft class has synced, each team's class in #draftrecap). Signed with EA_TOKEN_KEY (src/lib/workerSig.ts).
+// The sync worker calls this after each pull: the draft channels (trades on the draft board, users who changed). It never
+// posts the draft classes: a whole class is held for /draftsync. Signed with EA_TOKEN_KEY (src/lib/workerSig.ts).
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> }) {
   const started = Date.now();
   const { slug } = await params;
