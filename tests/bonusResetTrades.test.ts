@@ -143,9 +143,10 @@ test("the repair takes the others that moved between those teams on an untouched
     { id: 2, from: 2, to: 1, was: same, now: same },
     { id: 3, from: 1, to: 2, was: same, now: [1, 1, 2 * M, 0] }, // a different deal
     { id: 4, from: 3, to: 2, was: same, now: same }, // another pair of teams
+    { id: 5, from: 1, to: 2, was: [1, 1, M, M / 2], now: [1, 1, M, M / 4] }, // bonus changed, not gone
   ]));
   assert.equal(r.repaired, 2);
-  assert.deepEqual(kinds(r.hist.events), ["released:3", "released:4", "signed:3", "signed:4", "trade:1", "trade:2"]);
+  assert.deepEqual(kinds(r.hist.events), ["released:3", "released:4", "released:5", "signed:3", "signed:4", "signed:5", "trade:1", "trade:2"]);
 });
 
 test("the repair leaves everything that isn't a bonus reset pair from one sync", () => {
