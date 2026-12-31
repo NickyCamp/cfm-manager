@@ -3232,6 +3232,80 @@ test("a paid row whose user is no longer listed still shows the misses left, mar
   assert.deepEqual([s.key, remaining(s)], ["", { misses: 0, used: true }]);
 });
 
+test("pay: the figures are read again under the lock: an undo that slips in first leaves nothing to send or mark", async () => {
+  for (const how of ["pay", "mark"] as const) {
+    const x = pays(0, 1);
+    await x.pay("alpha", 85_000, "pay", 2027);
+    x.use(2027);
+    const lock = x.deps.lock;
+    x.deps.lock = (async (...args: Parameters<typeof lock>) => { x.undo(); return lock(...args); }) as typeof lock;
+    const out = how === "pay" ? await x.send("difference", 15_000, "alpha", 2027) : await x.mark("alpha", 15_000, 2027);
+    assert.deepEqual([out.status, x.sent(), x.w.rows.map((w) => w.amount), x.marks()], [409, [85_000], [85_000], []], how);
+  }
+});
+
+test("pay: an unanswered difference for a used one, marked as arrived, is settled and not sent again", async () => {
+  const x = pays(0, 1);
+  await x.pay("alpha", 85_000, "pay", 2027);
+  const a = x.use(2027);
+  x.w.answer = async () => { throw new Error("timeout"); };
+  await x.send("difference", 15_000, "alpha", 2027);
+  x.w.time = new Date(x.w.time.getTime() + 3_600_000);
+  const id = (await x.line(2027)).recordId;
+  assert.equal((await postPayouts("tst", { op: "resolve", season: 2027, id, as: "paid" }, x.deps)).status, 200);
+  x.answers();
+  assert.deepEqual([(await x.line(2027)).difference, paidOf(x, a.id), x.w.rows[0].amount], [0, [a.id], 100_000]);
+  assert.equal((await x.send("difference", 15_000, "alpha", 2027)).status, 409);
+  assert.deepEqual(x.sent(), [85_000, 15_000]);
+});
+
+test("sheet season: refused then tried again is one record, sent once; unanswered, it isn't sent twice", async () => {
+  const x = pays(1, 0);
+  const a = x.use(2026);
+  await x.refused();
+  await x.send("pay", 15_000, "alpha", 2026);
+  assert.deepEqual([x.w.rows.map((w) => [w.status, w.amount]), paidOf(x, a.id)], [[["failed", 0]], []]);
+  x.answers();
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 200);
+  assert.deepEqual([x.w.rows.map((w) => [w.status, w.base, w.amount]), (x.w.rows[0].aliases as string[]).includes("owed:sheet"), x.marks()], [[["paid", 0, 15_000]], true, [`spent:15000:${a.id}`]]);
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 409);
+
+  const y = pays(1, 0);
+  y.use(2026);
+  y.w.answer = async () => { throw new Error("timeout"); };
+  await y.send("pay", 15_000, "alpha", 2026);
+  assert.equal(y.w.rows[0].status, "paying");
+  y.answers();
+  assert.equal((await y.send("pay", 15_000, "alpha", 2026)).status, 409);
+  assert.equal((await y.mark("alpha", 15_000, 2026)).status, 409);
+  assert.deepEqual(y.sent(), [15_000]);
+});
+
+test("sheet season: a renamed user marked as now playing as their new name is sent it once", async () => {
+  const x = pays(1, 0);
+  x.use(2026);
+  x.w.d = league({ year: 2028 }, [team(1, "AAA", "NewName")]);
+  assert.equal((await x.line(2026)).status, "left");
+  assert.equal((await postPayouts("tst", { op: "here", season: 2026, key: "alpha", on: true, tag: "newname" }, x.deps)).status, 200);
+  assert.deepEqual(pick(await x.line(2026), "payout", "canPay"), [15_000, true]);
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 200);
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 409);
+  assert.deepEqual([x.sent(), x.w.rows.length], [[15_000], 1]);
+});
+
+test("pay: Discord's Pay all pays an ordinary correction and leaves a used one's difference owed", async () => {
+  const x = pays(0, 1, { bravo: true });
+  x.w.settings = { activityPayoutPosting: true };
+  x.w.st.history!["2027"].bravo = [17, 1];
+  await x.pay("alpha", 85_000, "pay", 2027);
+  await x.pay("bravo", 85_000, "pay", 2027);
+  x.use(2027);
+  x.w.st.history!["2027"].bravo = [18, 0];
+  assert.match((await pressPayAll(x)).reply, /paid 1 \(15,000 Tickets\)/);
+  const [alpha, bravo] = (await x.view(2027)).rows;
+  assert.deepEqual([alpha.name, alpha.difference, bravo.name, bravo.difference, x.sent()], ["Alpha", 15_000, "Bravo", 0, [85_000, 85_000, 15_000]]);
+});
+
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
   const st = state([]);
   assert.match(spendEffect(st, 2027, 20_000), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);
