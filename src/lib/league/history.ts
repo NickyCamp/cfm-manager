@@ -61,6 +61,11 @@ const fromC = (c: C): Contract => ({ length: c[0], yearsLeft: c[1], salary: c[2]
 export const weekKey = (w: TxWeek) => `${w.year}:${w.stage}:${w.week}`;
 const weekOf = (d: LeagueData): TxWeek => ({ year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title });
 
+/** The same length and salary, with the years left only ticked down by the season rollover (`tick`). */
+const sameTerms = (o: C, c: C, tick: number) => c[0] === o[0] && c[1] === o[1] - tick && c[2] === o[2];
+/** Madden zeroes a player's bonus when it trades him, and leaves the rest of the deal alone. */
+const bonusReset = (o: C, c: C, tick: number) => o[3] > 0 && c[3] === 0 && sameTerms(o, c, tick);
+
 /** Order of league weeks: year, then preseason < season < offseason. */
 export const weekOrder = (w: TxWeek) => w.year * 10_000 + w.stage * 100 + w.week;
 
@@ -88,8 +93,8 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
     id: `${at}:${kind}:${p.id}`, kind, at, wk, p: p.id, name: `${p.first} ${p.last}`, pos: p.pos, age: p.age, ovr: p.ovr, dev: p.dev, ...extra,
   });
   const seen = new Set<number>();
-  // Possible trades, decided after the loop: a team-to-team move with the contract untouched.
-  const maybe: { p: Player; from: number; to: number; deal: Partial<TxEvent>; before: C }[] = [];
+  // Possible trades, decided after the loop: a team-to-team move with the contract untouched, or only the bonus zeroed.
+  const maybe: { p: Player; from: number; to: number; deal: Partial<TxEvent>; before: C; reset: boolean }[] = [];
 
   for (const p of next.players) {
     if (p.gone) continue;
@@ -118,13 +123,14 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
         if (!p.ps) ev("signed", p, { from: 0, to: p.team, ...deal });
       } else if (o.ps || p.ps) {
         if (!p.ps) ev("signed", p, { from: o.team, to: p.team, ...deal });
-      } else if (newDeal || moved) {
-        // A traded player keeps his contract exactly. A different deal on a team-to-team move means
-        // he was cut and signed elsewhere between two syncs (Nick, 2026-11-19: those read as trades).
-        ev("released", p, { from: o.team, to: 0, before: toC(oc) });
-        ev("signed", p, { from: 0, to: p.team, ...deal });
       } else {
-        maybe.push({ p, from: o.team, to: p.team, deal, before: toC(oc) });
+        const reset = bonusReset(deal.before, deal.after, tick);
+        if ((newDeal || moved) && !reset) {
+          // A traded player keeps his deal, apart from the bonus. A different one on a team-to-team move means
+          // he was cut and signed elsewhere between two syncs (Nick, 2026-11-19: those read as trades).
+          ev("released", p, { from: o.team, to: 0, before: toC(oc) });
+          ev("signed", p, { from: 0, to: p.team, ...deal });
+        } else maybe.push({ p, from: o.team, to: p.team, deal, before: toC(oc), reset });
       }
       continue;
     }
@@ -138,7 +144,8 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
   // Which of those were trades? A player cut and signed elsewhere between two syncs can come back on
   // the very same deal (a 1-year minimum vet at cutdown), so an unchanged contract isn't enough
   // (Nick, 2026-11-21: still seeing non-trades as trades). A pair of teams counts as a trade when
-  // players went both ways, a player was mid-contract (a fresh signing always has years left =
+  // players went both ways, a player's bonus was zeroed (Nick, 2026-12-31: a new signing doesn't keep
+  // the old salary and years), a player was mid-contract (a fresh signing always has years left =
   // length), or a player is in an admin-approved trade proposal. Otherwise: cut + signed.
   const pairs = new Map<string, typeof maybe>();
   for (const m of maybe) {
@@ -148,7 +155,7 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
   }
   for (const g of pairs.values()) {
     const twoWay = new Set(g.map((m) => m.to)).size > 1;
-    const real = twoWay || g.some((m) => m.p.contract.yearsLeft < m.p.contract.length || opts.approved?.has(m.p.id));
+    const real = twoWay || g.some((m) => m.reset || m.p.contract.yearsLeft < m.p.contract.length || opts.approved?.has(m.p.id));
     for (const m of g) {
       if (real) ev("trade", m.p, { from: m.from, to: m.to, ...m.deal });
       else { ev("released", m.p, { from: m.from, to: 0, before: m.before }); ev("signed", m.p, { from: 0, to: m.to, ...m.deal }); }
@@ -159,6 +166,39 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
     ev("retired", o, { from: o.team, to: 0, before: toC(o.contract) });
   }
   return out;
+}
+
+/**
+ * Trades the log took for a cut and a signing because Madden had zeroed the bonus (before 2026-12-31): each such pair
+ * from one sync becomes the one trade event diffLeague writes now. So do the others that sync logged the same way
+ * between the same two teams on an untouched deal, as the pair rule above now counts them. Imported moves are left
+ * alone. Safe to run on every sync.
+ */
+export function repairBonusResetTrades(h: LeagueHistory): { hist: LeagueHistory; repaired: number } {
+  const key = (e: TxEvent) => `${e.at}:${e.p}`;
+  const cuts = new Map<string, TxEvent>();
+  for (const e of h.events) if (e.kind === "released" && e.at && e.p && e.from && !e.src) cuts.set(key(e), e);
+  const groups = new Map<string, { cut: TxEvent; signed: TxEvent; reset: boolean }[]>();
+  for (const e of h.events) {
+    if (e.kind !== "signed" || e.from || !e.to || !e.before || !e.after || !e.caps || e.src) continue;
+    const cut = cuts.get(key(e));
+    if (!cut || cut.from === e.to) continue;
+    const tick = e.caps[1] - e.caps[0];
+    const reset = bonusReset(e.before, e.after, tick);
+    if (!reset && !(sameTerms(e.before, e.after, tick) && e.after[3] === e.before[3])) continue;
+    const k = tradeKey({ at: e.at, from: cut.from, to: e.to });
+    groups.set(k, [...(groups.get(k) || []), { cut, signed: e, reset }]);
+  }
+  const trades = new Map<TxEvent, TxEvent>(), drop = new Set<TxEvent>();
+  for (const g of groups.values()) {
+    if (!g.some((m) => m.reset)) continue;
+    for (const { cut, signed } of g) {
+      trades.set(cut, { ...signed, id: `${signed.at}:trade:${signed.p}`, kind: "trade", from: cut.from });
+      drop.add(signed);
+    }
+  }
+  if (!trades.size) return { hist: h, repaired: 0 };
+  return { hist: { ...h, events: h.events.filter((e) => !drop.has(e)).map((e) => trades.get(e) ?? e) }, repaired: trades.size };
 }
 
 /** Players whose first or last name changed between two builds. Matched by id and the same birthday (else

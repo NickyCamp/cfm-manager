@@ -1,7 +1,7 @@
 // #trade-transactions (Nick, 2026-11-17): after each sync, the trades that happened in Madden,
 // one post per trade, linked to the admin-approved proposal it matches (or flagged when none does).
 // A trade = players who moved directly between the same two teams since the last sync, with their
-// contracts unchanged and neither side a practice squad (diffLeague decides). EA's export
+// contracts unchanged (but for a zeroed bonus) and neither side a practice squad (diffLeague decides). EA's export
 // has no draft-pick list, so picks only appear through the matched proposal. Pure: the worker posts.
 import type { LeagueData, Player } from "../league/types";
 import { devMark } from "./devEmoji";
