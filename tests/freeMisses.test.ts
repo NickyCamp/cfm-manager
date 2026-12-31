@@ -18,7 +18,7 @@ import { helpReply } from "../src/lib/discord/help";
 import { runCommand } from "../src/lib/discord/handlers";
 import type { Member, PayoutRecord, PayUser } from "../src/lib/activityPayouts/rules";
 import { depsForAdmin, FINAL_WHY, postPayouts, realDeps, SHEET_UNREAD } from "../src/lib/activityPayouts/api";
-import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
+import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, SHEET_FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
 import { DEFAULT_RATES, freeUsed, remaining, inMarkAll, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
@@ -3376,6 +3376,57 @@ test("a row held back for a use on another row offers no streak bonus either: no
     .map((r) => [r.key, [r.canTopUp, r.canMarkTopUp, r.canEnterBonus, r.heldBack]]));
   assert.deepEqual(offers(false), { send: [true, false, false, false], record: [false, true, false, false], typed: [false, false, true, false] });
   assert.deepEqual(offers(true), { send: [false, false, false, true], record: [false, false, false, true], typed: [false, false, false, false] });
+});
+
+/** Alpha's row by account: without the sheet, it goes by the account's name. */
+const alphaRow = async (x: ReturnType<typeof pays>) => (await x.view(2027)).rows.find((r) => r.key === "alpha")!;
+/** The past-seasons sheet saved so it can't be read. */
+const breakSheet = (x: ReturnType<typeof pays>, sheet: unknown = { seasons: null, rows: [] }) => { x.w.st.admin = { ...x.w.st.admin, sheet: sheet as never }; };
+
+test("a past-seasons sheet that can't be read: the tracked seasons keep the free misses granted for them", async (t) => {
+  t.mock.method(console, "error", () => {});
+  // one that can't be read at all, and one with a row that can't
+  for (const sheet of [undefined, { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ name: "Alpha", team: "AAA", ea: "Alpha" }] }]) {
+    const x = pays(0, 1, { grants: [grant("alpha", 1, 2027)] });
+    breakSheet(x, sheet);
+    const v = await x.view(2027);
+    assert.deepEqual([v.sheetNote, v.freeNote, v.rows.map((r) => [r.key, r.free, r.payout])], [SHEET_UNREAD, SHEET_FREE_UNREAD, [["alpha", 1, 100_000]]]);
+    assert.equal((await x.send("pay", 100_000, "alpha", 2027)).status, 200);
+  }
+});
+
+test("a past-seasons sheet that can't be read: a free miss granted for its seasons is held back, not moved to a later one", async (t) => {
+  t.mock.method(console, "error", () => {});
+  // it went on 2026's miss
+  const x = pays(1, 1, { grants: [grant("alpha", 1, 2026)] });
+  assert.deepEqual(pick(await alphaRow(x), "free", "payout"), [0, 85_000]);
+  breakSheet(x);
+  assert.deepEqual(pick(await alphaRow(x), "free", "payout"), [0, 85_000]);
+});
+
+test("a past-seasons sheet that can't be read: one used on a sheet season's miss stays used, and nothing is released or used", async (t) => {
+  t.mock.method(console, "error", () => {});
+  // used on 2026's miss while 2027 had none; the one counted in 2027 afterwards doesn't get it back
+  const x = pays(1, 0, { grants: [grant("alpha", 1, 2027)] });
+  x.use(2026);
+  x.w.st.history!["2027"].alpha = [17, 1];
+  breakSheet(x);
+  assert.deepEqual(pick(await alphaRow(x), "free", "payout"), [0, 85_000]);
+  x.release();
+  assert.equal(x.w.st.admin!.freeSpends![0].released, undefined);
+  assert.throws(() => x.use(2027), new RegExp(SPEND_UNREAD.slice(0, 30)));
+
+  // one whose miss was fixed to played waits for the whole picture too
+  const y = pays(0, 1);
+  y.use(2027);
+  y.played2027();
+  const whole = y.w.st.admin;
+  breakSheet(y);
+  y.release();
+  assert.equal(y.w.st.admin!.freeSpends![0].released, undefined);
+  y.w.st.admin = { ...whole, freeSpends: y.w.st.admin!.freeSpends };
+  y.release();
+  assert.ok(y.w.st.admin!.freeSpends![0].released);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {

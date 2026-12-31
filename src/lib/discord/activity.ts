@@ -719,6 +719,7 @@ const endedFor = (st: ActivityState, d: LeagueData) => (st.admin?.freeMisses?.le
 
 export const FREE_UNREAD = "Free misses couldn't be worked out just now, so none are counted.";
 export const SPENDS_UNREAD = "Free misses used on old misses couldn't be read, so they aren't counted; grants still are.";
+export const SHEET_FREE_UNREAD = "The past-seasons sheet couldn't be read, so free misses granted for its seasons are held back until it can be.";
 
 /** Releases the spends with nothing left to cover (changes `st`), so one never takes its free miss back. Nothing is released
  *  without a ledger. */
@@ -778,23 +779,34 @@ function playoffMisses(st: ActivityState, d: LeagueData, year: number): Record<s
   return out;
 }
 
-/** Every person's regular season misses per season. A season the tracker counted is read from it, not from the sheet. */
-export function freeEntries(st: ActivityState, d: LeagueData): FreeEntry[] {
+/** The seasons the tracker counted. */
+const countedByTracker = (st: ActivityState) => new Set([...Object.keys(st.history || {}).map(Number), st.season]);
+
+/** Every person's regular season misses per season. A season the tracker counted is read from it, not from the sheet.
+ *  badSheet: given when the sheet's seasons can be left out if they can't be read (it's called then); else that throws. */
+export function freeEntries(st: ActivityState, d: LeagueData, badSheet?: () => void): FreeEntry[] {
   const out: FreeEntry[] = [];
-  const bot = new Set([...Object.keys(st.history || {}).map(Number), st.season]);
+  const bot = countedByTracker(st);
   for (const year of bot) {
     const playoff = playoffMisses(st, d, year);
     for (const u of seasonUsers(st, d, year)) out.push({ year, key: u.key, tags: u.tags, misses: Math.max(0, u.missed - (playoff[u.key] ?? 0)) });
   }
-  const sheet = sheetOf(st);
-  // a column that adds seasons together can't be split between them
-  if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return out;
-  for (const { key, tags, row } of sheetPeople(st)) {
-    row.misses.slice(0, sheet.seasons.length).forEach((misses, k) => {
-      if (!bot.has(CYCLE_FIRST_YEAR + k)) out.push({ year: CYCLE_FIRST_YEAR + k, key, tags, misses, aka: `name:${row.name.toLowerCase()}` });
-    });
+  try {
+    const sheet = sheetOf(st), past: FreeEntry[] = [];
+    // a column that adds seasons together can't be split between them
+    if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return out;
+    for (const { key, tags, row } of sheetPeople(st)) {
+      row.misses.slice(0, sheet.seasons.length).forEach((misses, k) => {
+        if (!bot.has(CYCLE_FIRST_YEAR + k)) past.push({ year: CYCLE_FIRST_YEAR + k, key, tags, misses, aka: `name:${row.name.toLowerCase()}` });
+      });
+    }
+    return [...out, ...past];
+  } catch (e) {
+    if (!badSheet) throw e;
+    console.error("activity: the past-seasons sheet couldn't be read for the free misses", (e as Error).message);
+    badSheet();
+    return out;
   }
-  return out;
 }
 
 /** The most the charts wait for the members' accounts and the payment records. */
@@ -813,9 +825,25 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
   });
 }
 
+/** What can still be counted without the past-seasons sheet. A grant for one of its seasons (from before the tracker's) may have
+ *  gone on a miss there, so it's left out rather than moved to a later season's and paid again. A free miss put on one of the sheet's
+ *  misses is still gone from its grant. */
+function withoutSheet(st: ActivityState, grants: FreeGrant[], spends: FreeSpend[]): { grants: FreeGrant[]; spends: FreeSpend[] } {
+  const first = Math.min(...countedByTracker(st));
+  const gone = spends.filter((s) => !s.undone && !s.released && s.season < first);
+  return {
+    grants: grants.filter((g) => g.season >= first).map((g) => {
+      const used = gone.filter((s) => s.grant === g.at && s.person === g.person).length;
+      return used ? { ...g, count: Math.max(0, g.count - used) } : g;
+    }),
+    spends: spends.filter((s) => s.season >= first),
+  };
+}
+
 /** The free misses ledger. Never throws: when it can't be worked out, none are free and `note` says so. `members`: for the
- *  accounts under one Discord account. `records`: every season's payments; null when they couldn't be read. */
-export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readonly Member[], records: readonly PayoutRecord[] | null): { ledger: FreeLedger | null; note: string } {
+ *  accounts under one Discord account. `records`: every season's payments; null when they couldn't be read. sheetUnread: the
+ *  past-seasons sheet couldn't be read, so only what doesn't depend on it is counted (`note` says so too). */
+export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readonly Member[], records: readonly PayoutRecord[] | null): { ledger: FreeLedger | null; note: string; sheetUnread?: true } {
   try {
     const grants = grantsOf(st.admin?.freeMisses);
     if (!grants.length) return { ledger: null, note: "" };
@@ -831,7 +859,12 @@ export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readon
     const accounts = new Map<string, string[]>();
     for (const m of members) if (m.discordId) accounts.set(m.discordId, [...(accounts.get(m.discordId) || []), ...m.tags]);
     const linked = [...accounts.values()].flatMap((tags) => tags.slice(1).map((t) => [tags[0], t] as const));
-    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends), note };
+    let sheetUnread = false;
+    const entries = freeEntries(st, d, () => { sheetUnread = true; });
+    const counted = sheetUnread ? withoutSheet(st, grants, spends) : { grants, spends };
+    const ledger = freeLedger(counted.grants, entries, [...marks, ...linked], cycleEnd(st, d), freePins(records, members), counted.spends);
+    // nothing is released for good on part of the picture
+    return sheetUnread ? { ledger: { ...ledger, idle: new Set<string>() }, note: [note, SHEET_FREE_UNREAD].filter(Boolean).join(" "), sheetUnread } : { ledger, note };
   } catch (e) {
     console.error("activity: the free misses couldn't be worked out", e instanceof Error ? e.stack : e);
     return { ledger: null, note: FREE_UNREAD };

@@ -198,7 +198,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const usedOn = new Set((Array.isArray(saved) ? saved : []).filter((s) => (freed.note ? s && !s.undone && !s.released : freed.ledger?.covering.has(s?.id))).map((s) => s.season as number));
   const unlisted = Boolean(freed.note) && saved != null && !Array.isArray(saved);
   // a sheet that can't be read costs its own years only
-  let sheetNote = "";
+  let sheetNote = freed.sheetUnread ? SHEET_UNREAD : "";
   const fromSheet = <T,>(read: () => T[]): T[] => {
     try { return read(); }
     catch (e) {
