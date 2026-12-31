@@ -241,6 +241,19 @@ test("next season, everyone paid: the post waits for the first game, then is rep
   assert.deepEqual(x.s.saved!.posts, [{ season: 2028, messageId: "msg-1" }]);
 });
 
+test("next season, everyone paid but the free misses can't be worked out: the finished post isn't taken over", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = server();
+  await x.redraw();
+  await x.press();
+  nextSeason(x, true);
+  x.w.st.admin = { freeMisses: {} as never };
+  await x.redraw();
+  assert.equal(x.s.messages.length, 2);
+  assert.match(x.s.messages[0].content, /^\*\*2027 activity payouts\*\*/);
+  assert.match(x.s.messages[1].content, /2028 activity payouts/);
+});
+
 test("next season, someone unpaid: the finished post stays with its button and the new one goes below", async () => {
   const x = server();
   await x.redraw();

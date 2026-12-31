@@ -107,8 +107,8 @@ const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" &&
 const streakLabel = (r: PayoutRow) => (r.topUp && !r.left ? `+${n0(r.topUp)} not sent` : r.bonus ? `${r.streak != null && r.streak >= 2 ? `${r.streak}${r.streak >= 4 ? "+" : ""} in a row · ` : ""}+${n0(r.bonus)}` : r.bonusPending ? "Pending" : "—");
 
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included, or who
- *  has a streak bonus still to be sent. */
-const settled = (v: PayoutView) => v.final || v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r));
+ *  has a streak bonus still to be sent. Never while the free misses can't be worked out: the figures may be off. */
+const settled = (v: PayoutView) => !v.freeNote && (v.final || v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r)));
 
 /** A short fingerprint of the figures a table shows: each user's payout, who's left out as on no team, and the two amounts. It goes in the
  *  button's id, so someone who is back since the table was drawn isn't paid by a press that didn't show them. */
