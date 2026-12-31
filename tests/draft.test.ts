@@ -986,3 +986,65 @@ test("EA renumbering the teams moves answers, the saved order and the recap's te
   assert.deepEqual(moved.recap, { todo: [101, 102], posts: { "101": { id: "m" } } });
 });
 
+
+// ---------- more orders: saves and answers around the reminders, the start and the sync ----------
+
+test("a saved order or skip between the reminders sends no extra ping, and the reminder lists only who said Missing", async () => {
+  const w = await ready();
+  at(w, 60); await run(w);
+  await save(w, { "1-9": 1 }, { "1-12": true });
+  assert.equal(w.pings().length, 2);
+  at(w, 10); await run(w);
+  assert.match(w.said("draft", "10-minute reminder")[0].content, /Nobody has said they'll miss it/);
+  assert.equal(w.pings().length, 3);
+});
+
+test("after the start a traded pick redraws an unsaved board and leaves a saved one", async () => {
+  const open = await ready();
+  at(open, -10);
+  trade(open, 4, 9, 1);
+  await run(open, "sync");
+  assert.equal(ownerOn(open, 4, 9), 1);
+  const locked = await ready();
+  await save(locked);
+  at(locked, -10);
+  trade(locked, 4, 9, 1);
+  const drawn = locked.drawn.length;
+  await run(locked, "sync");
+  assert.equal(locked.drawn.length, drawn);
+  assert.equal(trackerChanges(buildBoard(locked.data, { year: 2029, ledger: { picks: locked.trades } as never, state: locked.state(), activity: null })).length, 1);
+});
+
+test("once the class has synced, saves and presses are refused and the board is left as it was", async () => {
+  const w = await ready();
+  await save(w);
+  const drawn = w.drawn.length;
+  arrive(w.data);
+  assert.match((await save(w, { "1-9": 1 })).message, /over or has changed/);
+  await run(w, "sync");
+  assert.equal(w.drawn.length, drawn);
+  assert.match((await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps)).message, /earlier draft/);
+});
+
+test("the admin tab: before and after the channels, with what has been posted", async () => {
+  const w = draftWorld();
+  const empty = (await draftView("test", w.deps))!;
+  assert.equal(empty.channels, false);
+  assert.equal(empty.at, null);
+  assert.equal(empty.attendance.length, 8);
+  assert.equal(empty.rounds.flatMap((r) => r.picks).length, 224);
+  await setUp(w);
+  await setDate(w);
+  await press(w, "u1", "out");
+  at(w, 55); await run(w);
+  const v = (await draftView("test", w.deps))!;
+  assert.equal(v.date, "2029-04-20");
+  assert.equal(v.time, "20:00");
+  assert.equal(v.attendance.find((t) => t.abbr === "BUF")!.answer, "out");
+  const status = Object.fromEntries(v.status.map((s) => [s.label, s.value]));
+  assert.equal(status["#draft post"], "Posted");
+  assert.equal(status["#draftskips board"], "Posted");
+  assert.equal(status["Calendar event"], "Made");
+  assert.equal(status["Reminder 60 min before"], "Sent");
+  assert.match(status["Reminder 10 min before"], /^Due /);
+});
