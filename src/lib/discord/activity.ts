@@ -160,6 +160,10 @@ function withPlayoffRule(st: ActivityState, settings: Record<string, unknown> | 
   delete rest.playoffsOff;
   return rest;
 }
+export const PLAYOFFS_OFF = " Playoff games don't count for activity in this league.";
+/** Whether /set should say a game counts for nothing: a playoff one, with playoffs switched off. */
+export const playoffGameOff = (settings: Record<string, unknown> | null | undefined, g: Pick<Game, "stage" | "week">) =>
+  !playoffsCount(settings) && g.stage === 1 && g.week > REG_SEASON_LAST_WEEK;
 /** A week ("stage:week") whose games count for nothing: a playoff one, with playoffs switched off. */
 const notCounted = (st: ActivityState, wk: string) => Boolean(st.playoffsOff) && regWeek(wk) > REG_SEASON_LAST_WEEK;
 /** The saved records that count. */
@@ -1343,8 +1347,6 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
   return [out, pay.channelId ? `<#${pay.channelId}> shows the season's payouts: projected until the season is over, then admins can pay from it.` : "",
     pay.problem ? `#activity-payouts: ${pay.problem}` : ""].filter(Boolean).join("\n");
 }
-
-const PLAYOFFS_OFF = " Playoff games don't count for activity in this league.";
 
 /** After /set changes a force: if that game was already counted (played, or its week wrapped up), recount it and post the change. */
 export async function activityAfterForce(slug: string, gameId: number): Promise<string> {
