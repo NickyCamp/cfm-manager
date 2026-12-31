@@ -69,8 +69,11 @@ export function reminderLabel(min: number): string {
 
 /** A team's answer. `u`: who gave it; `ea`: the team's in-game user then (lowercase), so a new user starts over. */
 export type DraftAnswer = { u: string; a: "in" | "out"; ea: string; abbr: string; t: string };
-/** An admin's fix to one pick ("<round>-<original team id>"): these win over the trade tracker and the answers. */
-export type PickOverride = { owner?: number; skip?: boolean };
+/** The pick order an admin checked and saved (Admin → Draft). The board and the admin tab use it instead of the trade
+ *  tracker until the draft is over, so a later logged trade changes nothing until it is accepted with another save.
+ *  Picks are "<round>-<original team id>": `owners` lists the ones not held by their original team, `skips` the admin's
+ *  Skip switches. */
+export type Verified = { year: number; by: string; name: string; at: string; owners: Record<string, number>; skips: Record<string, boolean> };
 
 export type DraftState = {
   // the channels (/draftchannels)
@@ -85,10 +88,12 @@ export type DraftState = {
   at?: string;
   /** When `at` was last set. */
   setAt?: string;
-  /** When members were first tagged with this `at`. */
+  /** When members were last tagged with a draft time. */
   toldAt?: string;
-  /** The `at` they were last tagged with: a repost of the same time tags nobody. */
+  /** The `at` they were last tagged with. */
   told?: string;
+  /** /draftchannels has been run for this draft, so the post and the board are kept up even with no date yet. */
+  open?: boolean;
   /** The draft class year this draft is for, as last seen in the data. */
   year?: number;
   /** Which draft these are: buttons on an earlier draft's post are refused. */
@@ -103,14 +108,14 @@ export type DraftState = {
   opts?: DraftOptions;
   /** The last finished draft, for the admin tab. */
   last?: { year: number; teams: number; at: string; off?: boolean };
-  /** The short "new draft time" line owed after a change of date. */
+  /** The line tagging members with a draft time (the first one, or a new one). */
   line?: Slot & { at: string };
   event?: Slot & { at?: string };
   chart?: Slot & { hash?: string };
   /** Reminders sent, per minutes-before. */
   rem?: Record<string, Slot & { at: string }>;
   answers?: Record<string, DraftAnswer>;
-  picks?: Record<string, PickOverride>;
+  verified?: Verified;
   /** The class being posted: `todo` the user teams, `posts` what has gone out, per team id. */
   recap?: { ea: number; at?: string; todo: number[]; posts: Record<string, Slot> };
   /** Something failed: the 5-minute cron tries again until then. */
