@@ -82,6 +82,9 @@ export type PayUser = { key: string; keys: string[]; tags: string[]; name: strin
   /** Free misses used on this season's (freeMisses.ts): the payout and streak take them off `misses`. spent: held ones put on it
    *  afterwards (spendIds: which), taken off the same way. endFree: cleared after the cycle ended, for the numbers only. */
   free?: number; spent?: number; endFree?: number; spendIds?: string[];
+  /** Set by settleSpends: payments no row matches that are this one's by a use they paid for, and whether one of its uses is on
+   *  another row's payment. */
+  adopted?: string[]; elsewhere?: boolean;
   /** The gamertags a commissioner says they now play as, and whether one marked them as having left. */
   playsAs: string[]; markedLeft: boolean };
 
@@ -224,9 +227,43 @@ export const offersPlaysAs = (r: Pick<PayoutRow, "status" | "left" | "markedLeft
 export const toMark = (r: Pick<PayoutRow, "status" | "payout" | "difference">) => (r.status === "paid" ? r.difference : r.payout);
 
 /** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
-export function recordsOf<R extends Pick<PayoutRecord, "discord_user_id" | "user_key" | "aliases">>(u: PayUser, records: R[]): R[] {
+export function recordsOf<R extends Pick<PayoutRecord, "id" | "discord_user_id" | "user_key" | "aliases">>(u: PayUser, records: R[]): R[] {
   const mine = new Set([...u.keys, ...u.tags]);
-  return records.filter((r) => (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
+  return records.filter((r) => u.adopted?.includes(r.id) || (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
+}
+
+export const ON_ANOTHER_ROW = "A free miss on this row is already recorded as paid on another row: check that one before paying anything here.";
+
+/** A payment that took a used free miss in stays with that use, however its row has been renamed or relinked since. Each row keeps
+ *  just as many spend ids as it has used ones (first those on its own payments, then those on none). A payment no row matches goes
+ *  to the row holding a use it paid for; a row whose use is on another row's payment is neither paid nor marked (`elsewhere`).
+ *  `records`: one season's. */
+export function settleSpends<U extends PayUser>(users: U[], records: readonly PayoutRecord[]): U[] {
+  const list = [...records];
+  const own = users.map((u) => recordsOf(u, list));
+  const matched = new Set(own.flat().map((r) => r.id));
+  const onOwn = own.map((rs) => new Set(rs.flatMap(spentOn)));
+  const recorded = new Set(list.flatMap(spentOn));
+  const taken = new Set<string>();
+  const ids = users.map(() => [] as string[]);
+  for (const fits of [(i: number, id: string) => onOwn[i].has(id), (_: number, id: string) => !recorded.has(id), () => true]) {
+    users.forEach((u, i) => {
+      for (const id of u.spendIds ?? []) {
+        if (ids[i].length < (u.spent ?? 0) && !taken.has(id) && fits(i, id)) { ids[i].push(id); taken.add(id); }
+      }
+    });
+  }
+  const adopted = users.map(() => [] as string[]);
+  for (const r of list) {
+    if (matched.has(r.id)) continue;
+    const paidFor = spentOn(r);
+    const i = ids.findIndex((mine) => mine.some((id) => paidFor.includes(id)));
+    if (i >= 0) adopted[i].push(r.id);
+  }
+  return users.map((u, i) => {
+    const here = new Set([...own[i], ...list.filter((r) => adopted[i].includes(r.id))].flatMap(spentOn));
+    return { ...u, spendIds: ids[i], adopted: adopted[i], elsewhere: ids[i].some((id) => recorded.has(id) && !here.has(id)) };
+  });
 }
 
 /** The streak bonus a paid record included: what was sent over the season's own figure. */
@@ -361,7 +398,9 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       topUp && !left && !sameAccount ? "The payment on record isn't to their linked Discord account: send the streak bonus by hand." : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
       difference > 0 && !sameAccount && !left ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
+      u?.elsewhere ? ON_ANOTHER_ROW : "",
     ];
+    const open = o.payable && !u?.elsewhere;
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
       endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, unsent: status === "paid" ? unsent : 0, status, left,
@@ -372,11 +411,11 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference, spendDue,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
-      canPay: o.payable && here && (status === "unpaid" || status === "failed"),
-      canPayDifference: o.payable && here && difference > 0 && sameAccount,
+      canPay: open && here && (status === "unpaid" || status === "failed"),
+      canPayDifference: open && here && difference > 0 && sameAccount,
       // recording a payment sends nothing, so it's open for someone who has left
       // and for a difference Pay can't send (another Discord account or none on record, or they've left), so it doesn't show owed forever
-      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
+      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
     };
   };
   const rows = o.users.map((u) => {
@@ -420,7 +459,10 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
       status === "unlinked" ? u!.unlinked : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
       difference > 0 && !sameAccount && !left ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "",
+      u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
+      u?.elsewhere ? ON_ANOTHER_ROW : "",
     ];
+    const open = !u?.elsewhere;
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout,
       bonus: 0, streak: null, streakWhy: "", endStreak: null, bonusPending: "", topUp: 0, unsent: 0, canTopUp: false, canMarkTopUp: false, canEnterBonus: false,
@@ -428,9 +470,9 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference, spendDue: true,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
-      canPay: here && (status === "unpaid" || status === "failed"),
-      canPayDifference: here && difference > 0 && sameAccount,
-      canMark: payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
+      canPay: open && here && (status === "unpaid" || status === "failed"),
+      canPayDifference: open && here && difference > 0 && sameAccount,
+      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
     };
   };
   const rows = o.users.flatMap((u) => {

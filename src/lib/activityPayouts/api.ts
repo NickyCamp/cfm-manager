@@ -14,7 +14,7 @@ import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { claimPayout, finishPayout, markByHand, markDifference, resolvePayout, type PayArgs, type PayResult, type Sent } from "./pay";
 import { PAYMENT_BUSY, payoutLock } from "./paidOn";
-import { bonusMark, owedRows, SHEET_MARK, unsentMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { bonusMark, owedRows, SHEET_MARK, unsentMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, settleSpends, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
 import { safeStreaks } from "./streak";
 
 export type PayoutView = {
@@ -204,14 +204,14 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const listed = payUsers(activity, members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
   const free = readFree(freed, (ledger) =>
     listed.map((u) => ({ ...u, free: ledger?.freeFor(season, u.keys) ?? 0, spent: ledger?.spentFor(season, u.keys) ?? 0, spendIds: ledger?.spendsIn(season, u.keys) ?? [], endFree: ledger?.endFor(season, u.keys) ?? 0 })));
-  const users = free.value;
+  // no table yet means nothing was ever paid; a failed read means nobody knows
+  const records = stored.ok ? stored.rows : stored.missing ? [] : null;
+  const users = settleSpends(free.value, records ?? []);
   const teamUsers = current ? d.teams.map((t) => ({ name: (t.user || "").trim(), team: t.abbr })).filter((t) => t.name).sort((a, b) => a.name.localeCompare(b.name)) : [];
   const final = st.admin?.finalSeason?.year === season;
   const state = owed ? { payable: true, why: "" } : final ? { payable: false, why: FINAL_WHY } : seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
   const dbError = stored.ok ? "" : stored.missing ? NOT_READY : UNREAD;
   const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
-  // no table yet means nothing was ever paid; a failed read means nobody knows
-  const records = stored.ok ? stored.rows : stored.missing ? [] : null;
   // a sheet year has no streak of its own to pay: it was paid before the site
   const streaks = streak.on && !owed ? safeStreaks({ slug, st, d, season, users, members, cfg: streak, free: free.ledger }) : undefined;
   // the streaks counting the end-of-cycle free misses too: shown, while every bonus still goes by `streaks`

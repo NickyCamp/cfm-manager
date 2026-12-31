@@ -15,12 +15,12 @@ import { addSpend, ALREADY_USED, spendEffect, freeMissAck, freeMissCmd, freeMiss
 import { COMMANDS } from "../src/lib/discord/commands";
 import { helpReply } from "../src/lib/discord/help";
 import { runCommand } from "../src/lib/discord/handlers";
-import type { Member, PayoutRecord } from "../src/lib/activityPayouts/rules";
+import type { Member, PayoutRecord, PayUser } from "../src/lib/activityPayouts/rules";
 import { depsForAdmin, FINAL_WHY, postPayouts, realDeps } from "../src/lib/activityPayouts/api";
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
-import { DEFAULT_RATES, freeUsed, inPayAll, offersPlaysAs, payoutRows, recordedBonus } from "../src/lib/activityPayouts/rules";
+import { DEFAULT_RATES, freeUsed, inPayAll, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { MissesCell, MissesTotal, UsedNote } from "../src/components/league/ActivityPayouts";
@@ -3024,6 +3024,56 @@ test("sheet season: two sheet rows of one person are one, and a payment stays li
   await x.send("pay", 15_000, "alpha", 2026);
   x.w.st.seed!.rows = [];
   assert.deepEqual((await x.view(2026)).rows.map((r) => [r.name, r.paid, r.status, r.canPay, r.canPayDifference]), [["Alpha", 15_000, "paid", false, false]]);
+});
+
+/** 2026's sheet has Bob by name alone (no account), who missed one and used a free miss on it. */
+function byName(o: Parameters<typeof cycleOfThree>[2] = {}) {
+  const x = pays(0, 0, { grants: [grant("name:bob", 1, 2029)], ...o });
+  x.w.st.seed!.rows = [{ name: "Bob", team: "AAA", ea: null, misses: [1] }];
+  const done = addSpend(x.w.st, x.w.d, { members: [member(1, "alpha")], records: [] }, { grant: x.w.st.admin!.freeMisses![0].at, person: "name:bob" }, 2026, `req${++made}`, "a member");
+  if ("error" in done) assert.fail(done.error);
+  const link = () => { x.w.st.seed!.rows = [{ name: "Bob", team: "AAA", ea: "Alpha", misses: [1] }]; };
+  const sheet = async () => (await x.view(2026)).rows.map((r) => [r.name, r.status, r.paid, r.difference, r.canPay, r.canPayDifference, r.canMark]);
+  return { ...x, spend: done.spend, link, sheet };
+}
+
+test("sheet season: paid by hand under a name, then the row is linked to an account: nothing is owed again", async () => {
+  const x = byName();
+  assert.deepEqual(await x.sheet(), [["Bob", "unlinked", 0, 0, false, false, true]]);
+  assert.equal((await x.mark("name:bob", 15_000, 2026)).status, 200);
+  x.link();
+  assert.deepEqual(await x.sheet(), [["Bob", "paid", 15_000, 0, false, false, false]]);
+  assert.match((await x.view(2026)).rows[0].note, /Paid under the name Bob\./);
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 409);
+  assert.equal((await x.mark("alpha", 15_000, 2026)).status, 409);
+  assert.deepEqual([x.w.rows.length, x.sent()], [1, []]);
+});
+
+test("a tracked season: a payment under a name no row has now stays with the row holding the use it paid for", async () => {
+  const x = pays(0, 1);
+  x.use(2027);
+  assert.equal((await x.mark("alpha", 100_000, 2027)).status, 200);
+  Object.assign(x.w.rows[0], { user_key: "name:old", user_name: "Old", discord_user_id: null, aliases: (x.w.rows[0].aliases as string[]).filter((a) => a.startsWith("spent:")) });
+  assert.deepEqual((await x.view(2027)).rows.map((r) => [r.name, r.status, r.paid, r.difference, r.canPay, r.canMark]), [["Alpha", "paid", 100_000, 0, false, false]]);
+  assert.equal((await x.mark("alpha", 100_000, 2027)).status, 409);
+});
+
+test("a use recorded on another row's payment: the row holding it is neither paid nor marked", async () => {
+  const x = pays(0, 1, { bravo: true });
+  const a = x.use(2027);
+  assert.equal((await x.pay("bravo", 100_000, "pay", 2027)).status, 200);
+  (x.w.rows[0].aliases as string[]).push(`spent:100000:${a.id}`);
+  const r = await x.line(2027);
+  assert.deepEqual([r.payout, r.canPay, r.canMark], [100_000, false, false]);
+  assert.match(r.note, /already recorded as paid on another row/);
+  assert.equal((await x.pay("alpha", 100_000, "pay", 2027)).status, 409);
+  assert.equal((await x.mark("alpha", 100_000, 2027)).status, 409);
+});
+
+test("two rows of one person share their uses: each keeps its own, so paying one doesn't stop the other", () => {
+  const user = (key: string): PayUser => ({ key, keys: [key], tags: [], name: key, teams: [], played: 17, misses: 1, spent: 1, spendIds: ["s1", "s2"], account: null, unlinked: "", here: "unknown", playsAs: [], markedLeft: false });
+  const paid = { id: "p1", user_key: "a", aliases: ["a", "spent:100000:s2"], discord_user_id: null, status: "paid", amount: 100_000, pending_amount: null } as PayoutRecord;
+  assert.deepEqual(settleSpends([user("b"), user("a")], [paid]).map((u) => [u.key, u.spendIds, u.adopted, u.elsewhere]), [["b", ["s1"], [], false], ["a", ["s2"], [], false]]);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
