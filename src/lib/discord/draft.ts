@@ -4,8 +4,9 @@
 import { buildBoard, trackerChanges, type Mark } from "../draft/board";
 import {
   classArrived, clearPage, clockText, draftDue, draftOver, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
-  rookieBase, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
+  rookieBase, ROUNDS, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
 } from "../draft/state";
+import type { PickNumbers } from "../draft/numbers";
 import { parseEasternWhen } from "../kickoff";
 import { loadPickLedger } from "../league/pickLedgerLoad";
 import type { PickLedger, PickMove } from "../league/picks";
@@ -353,8 +354,9 @@ export async function saveDraftSettings(slug: string, input: SettingsInput, deps
 
 // ---------- the pick order ----------
 
-/** `attach`: pick key → the synced trade a changed owner came from. `fixed`: the changed picks given no trade. */
-export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown; attach?: unknown; fixed?: unknown };
+/** `attach`: pick key → the synced trade a changed owner came from. `fixed`: the changed picks given no trade.
+ *  `numbers`: pick key → the overall number typed from Madden, all of them (left out: the saved ones stay). */
+export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown; attach?: unknown; fixed?: unknown; numbers?: unknown };
 
 /** Posts the #trades note for each trade that was given picks. */
 async function noteTrades(slug: string, settings: unknown, d: LeagueData, events: TxEvent[], tradePicks: TradePicks, keys: string[], deps: DraftDeps): Promise<void> {
@@ -413,6 +415,15 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
     const [r, o] = k.split("-").map(Number);
     if (v) attach.push({ y: year, r, o, to, trade: v });
   }
+  let numbers: PickNumbers | null = null;
+  if (input.numbers !== undefined) {
+    if (!input.numbers || typeof input.numbers !== "object") return no("One of the pick numbers isn't valid. Reload the page.");
+    numbers = {};
+    for (const [k, v] of Object.entries(input.numbers as Record<string, unknown>)) {
+      if (!goodKey(k) || typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > data.teams.length * ROUNDS) return no(`Pick numbers run from 1 to ${data.teams.length * ROUNDS}. Nothing was saved.`);
+      numbers[k] = v;
+    }
+  }
   const noTrade = new Set(Array.isArray(input.fixed) ? input.fixed : []);
   const events = attach.length ? await deps.history(slug).catch(() => null) : [];
   if (!events) return no("Couldn't read the transaction log just now, so nothing was saved.");
@@ -435,7 +446,8 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
     const before = s.verified?.year === year ? s.verified.fixed ?? {} : {};
     const fixed: Record<string, number> = {};
     for (const [k, v] of Object.entries(input.owners as Record<string, number>)) if (noTrade.has(k) || before[k] === v) fixed[k] = v;
-    s.verified = { year, by: by.id, name: by.name, at: new Date(deps.now()).toISOString(), owners, skips, fixed };
+    const nums = numbers ?? (s.verified?.year === year ? s.verified.numbers : undefined) ?? {};
+    s.verified = { year, by: by.id, name: by.name, at: new Date(deps.now()).toISOString(), owners, skips, fixed, ...(Object.keys(nums).length ? { numbers: nums } : {}) };
     s.year = year;
     s.rev = (s.rev ?? 0) + 1;
   });
@@ -556,7 +568,8 @@ export type DraftView = {
   trades: SyncedTrade[];
   /** The pick tracker, for the Pick trades section. Null: it couldn't be read. */
   tracker: { years: number[]; owners: Record<string, number>; notes: string[]; moves: { id: string; text: string; src: string; note: string; by: string; at: string }[] } | null;
-  rounds: { round: number; time: string; picks: { key: string; pick: number; orig: number; owner: number; auto: number; user: string; mark: Mark; skip: boolean | null }[] }[];
+  /** `pick`: the site's estimate. `num`: the saved number from Madden. */
+  rounds: { round: number; time: string; picks: { key: string; pick: number; num: number | null; orig: number; owner: number; auto: number; user: string; mark: Mark; skip: boolean | null }[] }[];
   status: { label: string; value: string }[];
 };
 
@@ -634,7 +647,7 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     rounds: board.rounds.map((picks, i) => ({
       round: i + 1,
       time: clockText(s.times[i]),
-      picks: picks.map((p) => ({ key: p.key, pick: p.pick, orig: p.orig.id, owner: p.owner.id,
+      picks: picks.map((p) => ({ key: p.key, pick: p.est, num: board.verified?.numbers?.[p.key] ?? null, orig: p.orig.id, owner: p.owner.id,
         // with the tracker unread there's nothing to compare the saved order with
         auto: ledger === null ? p.owner.id : p.auto.id, user: p.user, mark: p.mark, skip: p.skip })),
     })),

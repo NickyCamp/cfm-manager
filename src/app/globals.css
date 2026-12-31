@@ -1640,10 +1640,31 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .draft-round summary { cursor: pointer; font: 700 1.1rem var(--display); min-height: 48px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .draft-round summary::before { content: "▸"; color: var(--ink-soft); }
 .draft-round[open] summary::before { content: "▾"; }
-.draft-picks li { display: grid; grid-template-columns: 3.5ch minmax(0, 1fr) minmax(0, 1fr) 8ch; gap: 4px 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.draft-picks li { display: grid; grid-template-columns: 3.5ch minmax(0, 1fr) 8.5ch 7ch; gap: 6px 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.draft-mine { max-width: 560px; }
+.draft-round .draft-picks { max-width: 640px; }
+.draft-mine li { grid-template-columns: minmax(0, 1fr) 10ch; }
+.draft-under { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; }
+.draft-mine .draft-under, .draft-mine .draft-trade { grid-column: 1 / -1; }
+.draft-admin input.draft-num { width: 100%; min-width: 0; padding-inline: 8px; font-variant-numeric: tabular-nums; }
+.draft-admin .draft-picks select { min-width: 0; }
+.draft-pick-name { overflow-wrap: anywhere; }
+.draft-flag { color: var(--warn); border: 1px solid currentColor; border-radius: var(--radius-chip); padding: 1px 8px; font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
+.draft-admin .notice.draft-flags { border-color: var(--warn); }
+.draft-flags p, .draft-flags ul { margin: 0; overflow-wrap: anywhere; }
+.draft-team-select { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; font-weight: 700; }
+.draft-team-select select { min-width: 0; font-weight: 400; }
+.draft-admin .seg button { min-height: 44px; }
+.draft-admin .seg button[aria-pressed="true"] { background: var(--accent-grad); color: var(--on-accent); }
+/* over the folding section's own summary rule */
+.draft-admin .act-sec .draft-round > summary { font: 700 1.1rem var(--display); }
 .draft-picks li.edited { background: var(--rail); }
+/* inputs are rail too, so on a changed row they take the panel color to stay visible */
+.draft-picks li.edited input, .draft-picks li.edited select { background-color: var(--paper); }
+.draft-admin ol.draft-picks, .draft-admin ul.draft-picks { padding-left: 0; }
+.draft-admin .draft-picks > li { padding-inline: 6px; }
 .draft-no { text-align: right; font-weight: 700; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
-.draft-detail { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.draft-detail { overflow-wrap: anywhere; min-width: 0; }
 .draft-trade { grid-column: 2 / -1; min-width: 0; max-width: 100%; }
 .draft-trade select { width: 100%; }
 .draft-trade p { margin: 4px 0 0; overflow-wrap: anywhere; }

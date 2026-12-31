@@ -5,6 +5,7 @@
 // Same dark style as /draftorder (draftOrderImage.tsx).
 import { ImageResponse } from "next/og";
 import type { Board, BoardRow, Mark } from "../draft/board";
+import { checkedNote } from "../draft/numbers";
 import { clockText } from "../draft/state";
 import type { FileUpload } from "./api";
 import { cardFonts } from "./cardImage";
@@ -47,7 +48,7 @@ function Row({ row, logo }: { row: BoardRow; logo?: string }) {
   const traded = row.owner.id !== row.orig.id;
   return (
     <div style={{ display: "flex", alignItems: "center", height: ROW - 6, marginBottom: 6, padding: "0 10px", gap: 10, borderRadius: 4, backgroundColor: row.mark === "skip" ? SKIP_ROW : PANEL }}>
-      <span style={{ display: "flex", justifyContent: "flex-end", width: 46, fontSize: 30, fontWeight: 700, color: SOFT }}>{row.pick}</span>
+      <span style={{ display: "flex", justifyContent: "flex-end", width: 46, fontSize: 30, fontWeight: 700, color: SOFT }}>{row.pick ?? "-"}</span>
       <Badge t={row.owner} logo={logo} />
       <div style={{ display: "flex", flexDirection: "column", width: 82 }}>
         <span style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>{row.owner.abbr}</span>
@@ -65,7 +66,11 @@ export function draftBoardNode(board: Board, round: number, leagueName: string, 
   const half = Math.ceil(rows.length / 2);
   const time = board.times[round - 1];
   const height = HEAD + (board.trackerDown ? NOTE_H : 0) + half * ROW + FOOT;
-  const sub = [when ? `Draft ${when}` : "Date not set", board.verified ? "Order checked by the admins" : draftSubtitle(board.realPlayoffs, board.throughWeek)].join(" · ");
+  const numbers = checkedNote(board.verified?.numbers, board.rounds.flat().length);
+  const order = !board.verified ? draftSubtitle(board.realPlayoffs, board.throughWeek)
+    : !numbers ? "Order checked by the admins"
+      : Object.keys(board.verified.numbers!).length >= board.rounds.flat().length ? "Order checked against Madden" : "Order checked by the admins, some numbers from Madden";
+  const sub = [when ? `Draft ${when}` : "Date not set", order].join(" · ");
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", flexDirection: "column", padding: `16px ${PAD}px 0`, height: HEAD }}>

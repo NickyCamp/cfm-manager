@@ -39,8 +39,7 @@ export function PickMovesEditor({ slug, years, teams, owners, moves, trades, onS
   };
 
   return (
-    <section className="panel">
-      <h3 style={{ marginTop: 0 }}>Pick trades</h3>
+    <>
       <p className="small muted" style={{ marginTop: 0 }}>Fixes here change the pick tracker. The saved pick order above only changes when you save it.</p>
       {children}
       <h4>Record a pick move</h4>
@@ -82,6 +81,6 @@ export function PickMovesEditor({ slug, years, teams, owners, moves, trades, onS
           </ul>
         </>
       )}
-    </section>
+    </>
   );
 }
