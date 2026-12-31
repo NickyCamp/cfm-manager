@@ -159,7 +159,7 @@ export type FreeLink = readonly [old: string, now: string, year?: number];
 export type FreePin = { year: number; ids: string[]; used: number };
 
 /** What someone holds, their seasons with a missed game nothing covers yet, and the grant a spend would come out of. */
-export type Holding = { held: number; open: { year: number; misses: number }[]; from: FreeGrant | null };
+export type Holding = { held: number; /** lowered: a free miss already came off that season's. */ open: { year: number; misses: number; lowered?: true }[]; from: FreeGrant | null };
 
 export type FreeLedger = {
   /** How many of the season's misses under these names are free: what the payout and streak bonus take off. */
@@ -238,8 +238,10 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
     const { used, spent, end, left, grants: uses } = p.applied;
     const missedBy = new Map<number, number>();
     for (const e of p.entries) missedBy.set(e.year, (missedBy.get(e.year) ?? 0) + e.misses);
-    const open = [...missedBy].map(([year, n]) => ({ year, misses: n - (used[year] ?? 0) - (spent[year] ?? 0) - (end[year] ?? 0) }))
-      .filter((x) => x.misses > 0).sort((a, b) => a.year - b.year);
+    const open = [...missedBy].map(([year, n]) => {
+      const taken = (used[year] ?? 0) + (spent[year] ?? 0) + (end[year] ?? 0);
+      return { year, misses: n - taken, ...(taken > 0 ? { lowered: true as const } : {}) };
+    }).filter((x) => x.misses > 0).sort((a, b) => a.year - b.year);
     return { held: left, open, from: uses.filter((g) => g.left > 0).map((g) => g.grant).sort(leastUseFirst)[0] ?? null };
   };
   const everyone = () => [...new Set(held.map((g) => g.root))];

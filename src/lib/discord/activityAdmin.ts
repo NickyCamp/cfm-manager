@@ -51,7 +51,7 @@ export type ActivityAdminData = {
      *  can be removed. */
     grants: { at: string; by: string; name: string; label: string; count: number; applies: string; used: string | null; left: number | null; bad?: boolean }[];
     /** Who's holding one, with the seasons it could be used on. grant, person: what the spend comes out of. */
-    holders: { grant: string; person: string; name: string; held: number; open: { year: number; label: string; misses: number }[] }[];
+    holders: { grant: string; person: string; name: string; held: number; open: { year: number; label: string; misses: number; lowered?: true }[] }[];
     /** Free misses put on old misses. state: covering a miss, or held again (nothing left there to cover), or undone; "" when it
      *  couldn't be worked out. */
     spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "released" | "undone" | ""; bad?: boolean }[];

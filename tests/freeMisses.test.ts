@@ -1357,6 +1357,31 @@ test("Admin -> Activity offers 'that season only' for seasons whose playoffs are
   assert.deepEqual((await look()).only, ["2027", "2026"]);
 });
 
+test("Admin -> Activity: a missed game count a free miss already came off is marked and explained, and held ones stay listed", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = await inventory({ sheetMisses: 2, count: 3 });
+  const look = async () => {
+    const data = (await activityAdminData(x.slug))!;
+    return inSite(React.createElement(ActivityAdmin, { slug: x.slug, data })).replace(/<!-- -->/g, "");
+  };
+  const before = await look();
+  assert.match(before, /Season 1 \(2026\) · 2 missed/);
+  assert.doesNotMatch(before, /a free miss was used|missed with a Free column|beside them/);
+  assert.match(before, /Held now: user3 2</);
+  await x.use(2026, "r1");
+  const after = await look();
+  assert.match(after, /Season 1 \(2026\) · 1\* missed/);
+  assert.match(after, />\* a free miss was used</);
+  assert.match(after, /Held now: user3 1</);
+  assert.match(after, /show the misses left after free misses/);
+  // nothing can be worked out: no counts to mark
+  x.st().admin!.freeMisses = [{ person: "user3" } as FreeGrant];
+  x.row().settings_rev = Number(x.row().settings_rev) + 1;
+  const unread = await look();
+  assert.match(unread, /Free misses couldn(&#x27;|')t be worked out/);
+  assert.doesNotMatch(unread, /\* missed|a free miss was used/);
+});
+
 test("a final season's row for someone on no team still offers 'Now plays as'", async () => {
   const x = paying([], { d: league({}, [team(2, "BBB", "Bravo")]) });
   x.w.st.admin = { finalSeason: { year: 2027, at: "", by: "Commish" } };

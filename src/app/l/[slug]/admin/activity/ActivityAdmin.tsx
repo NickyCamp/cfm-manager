@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { ActivityAdminData } from "@/lib/discord/activityAdmin";
 import type { Sheet } from "@/lib/discord/activity";
+import { starred, USED_NOTE } from "@/lib/activityPayouts/rules";
 
 function useAction(slug: string) {
   const router = useRouter();
@@ -149,7 +150,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
       <section className="panel mk-setup">
         <h3>Free misses</h3>
         <p className="muted small">
-          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts still show the games actually missed, with a Free column beside them.
+          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
           One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
         </p>
         <form className="admin-row" onSubmit={(e) => {
@@ -215,7 +216,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                           {picked ? (
                             <div className="admin-row">
                               <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
-                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {o.misses} missed</option>)}
+                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {starred(o.misses, Boolean(o.lowered))} missed</option>)}
                               </select>
                               <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
                             </div>
@@ -228,6 +229,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                 </tbody>
               </table>
             </div>
+            {D.free.holders.some((h) => h.open.some((o) => o.lowered)) && <p className="muted small">{USED_NOTE}</p>}
           </>
         )}
         {D.free.spends.length > 0 && (
@@ -332,6 +334,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
         <h3>Past seasons</h3>
         <p className="muted small">
           The league&apos;s own record from before the bot, shown on #activity-tracker-cycle. Each season has games and misses per user; set games to 0 for a season a user wasn&apos;t in.
+          Type the games actually missed: the chart takes free misses off them.
           Link each row to the user&apos;s EA gamertag so his seasons here and the bot&apos;s seasons add up as one person; a row without one goes by its name (a user you name in Change a team&apos;s user joins it).
           {D.sheetFromCode && " This is the sheet loaded when tracking started; saving here makes this page the one to edit from now on."}
         </p>
