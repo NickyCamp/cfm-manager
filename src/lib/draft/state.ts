@@ -73,7 +73,9 @@ export type DraftAnswer = { u: string; a: "in" | "out"; ea: string; abbr: string
  *  tracker until the draft is over, so a later logged trade changes nothing until it is accepted with another save.
  *  Picks are "<round>-<original team id>": `owners` lists the ones not held by their original team, `skips` the admin's
  *  Skip switches. */
-export type Verified = { year: number; by: string; name: string; at: string; owners: Record<string, number>; skips: Record<string, boolean> };
+/** `fixed`: the picks an admin changed with "No trade (fix this draft only)", which the site's Draft tabs keep over the
+ *  pick tracker. */
+export type Verified = { year: number; by: string; name: string; at: string; owners: Record<string, number>; skips: Record<string, boolean>; fixed?: Record<string, number> };
 
 export type DraftState = {
   // the channels (/draftchannels)

@@ -108,7 +108,9 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
     const skipsOut: Record<string, boolean> = {};
     for (const p of rows) { const s = skipOf(p.key, p.skip); if (s !== null) skipsOut[p.key] = s; }
     const attachOut = Object.fromEntries(rows.filter((p) => attach[p.key] && p.key in owners && owners[p.key] !== p.auto).map((p) => [p.key, attach[p.key]]));
-    const done = await send("order", { action: "order", year: view.year, seenAt: view.verified?.at ?? "", owners: Object.fromEntries(rows.map((p) => [p.key, ownerOf(p.key, p.owner)])), skips: skipsOut, attach: attachOut });
+    // the changes left as "No trade (fix this draft only)": the site's Draft tabs keep these over the pick tracker
+    const fixed = rows.filter((p) => p.key in owners && !attach[p.key] && owners[p.key] !== p.auto).map((p) => p.key);
+    const done = await send("order", { action: "order", year: view.year, seenAt: view.verified?.at ?? "", owners: Object.fromEntries(rows.map((p) => [p.key, ownerOf(p.key, p.owner)])), skips: skipsOut, attach: attachOut, fixed });
     if (done) { setOwners({}); setSkips({}); setAttach({}); }
   };
 

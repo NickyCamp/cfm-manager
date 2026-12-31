@@ -1217,12 +1217,13 @@ test("the draft year, and the base that tells a new class from the old", () => {
 test("EA renumbering the teams moves answers, the saved order and the recap's teams", () => {
   const moved = settingsOnNewTeamIds({ draft: {
     answers: { "1": { u: "u1" } },
-    verified: { owners: { "1-1": 2 }, skips: { "2-2": true } },
+    verified: { owners: { "1-1": 2 }, skips: { "2-2": true }, fixed: { "1-1": 2 } },
     recap: { todo: [1, 2], posts: { "1": { id: "m" } } },
   } }, new Map([[1, 101], [2, 102]]))!.draft as Record<string, never>;
   assert.deepEqual(Object.keys(moved.answers), ["101"]);
   assert.deepEqual((moved.verified as never as { owners: object; skips: object }).owners, { "1-101": 102 });
   assert.deepEqual((moved.verified as never as { owners: object; skips: object }).skips, { "2-102": true });
+  assert.deepEqual((moved.verified as never as { fixed: object }).fixed, { "1-101": 102 });
   assert.deepEqual(moved.recap, { todo: [101, 102], posts: { "101": { id: "m" } } });
 });
 

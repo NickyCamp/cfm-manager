@@ -347,8 +347,8 @@ export async function saveDraftSettings(slug: string, input: SettingsInput, deps
 
 // ---------- the pick order ----------
 
-/** `attach`: pick key → the synced trade a changed owner came from. */
-export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown; attach?: unknown };
+/** `attach`: pick key → the synced trade a changed owner came from. `fixed`: the changed picks given no trade. */
+export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown; attach?: unknown; fixed?: unknown };
 
 /** Posts the #trades note for each trade that was given picks. */
 async function noteTrades(slug: string, settings: unknown, d: LeagueData, events: TxEvent[], tradePicks: TradePicks, keys: string[], deps: DraftDeps): Promise<void> {
@@ -407,6 +407,7 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
     const [r, o] = k.split("-").map(Number);
     if (v) attach.push({ y: year, r, o, to, trade: v });
   }
+  const noTrade = new Set(Array.isArray(input.fixed) ? input.fixed : []);
   const events = attach.length ? await deps.history(slug).catch(() => null) : [];
   if (!events) return no("Couldn't read the transaction log just now, so nothing was saved.");
   const seenAt = typeof input.seenAt === "string" ? input.seenAt : "";
@@ -424,7 +425,11 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
       added = r;
       settings.tradePicks = r.tradePicks;
     }
-    s.verified = { year, by: by.id, name: by.name, at: new Date(deps.now()).toISOString(), owners, skips };
+    // this save's "No trade" picks, and earlier ones it leaves where they were
+    const before = s.verified?.year === year ? s.verified.fixed ?? {} : {};
+    const fixed: Record<string, number> = {};
+    for (const [k, v] of Object.entries(input.owners as Record<string, number>)) if (noTrade.has(k) || before[k] === v) fixed[k] = v;
+    s.verified = { year, by: by.id, name: by.name, at: new Date(deps.now()).toISOString(), owners, skips, fixed };
     s.year = year;
     s.rev = (s.rev ?? 0) + 1;
   });

@@ -36,6 +36,7 @@ export default async function Draft({ params, searchParams }: Props) {
             {focus && <Link href={href(year, undefined)}>All teams</Link>}
           </nav>
         )}
+        {held && picks.note(year) && <p className="muted small">{picks.note(year)}</p>}
         {!held ? <p className="muted" role="status">{NO_PICK_TRADES} right now. Try again in a minute.</p> : (
           <section className="panel tbl-wrap">
             <table className="tbl draft-holdings">

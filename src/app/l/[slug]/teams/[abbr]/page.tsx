@@ -110,6 +110,7 @@ async function DraftTab({ d, team, slug }: { d: LeagueData; team: Team; slug: st
         return (
           <section className="panel" key={year}>
             <h3>{year} draft</h3>
+            {held && picks.note(year) && <p className="muted small">{picks.note(year)}</p>}
             {!held ? <p className="muted" role="status">{NO_PICK_TRADES} right now. Try again in a minute.</p> : <PickChips team={team.id} picks={held.get(team.id)!} />}
             {gone.length > 0 && (
               <>

@@ -1,8 +1,8 @@
 // The public Draft tab's list of who holds which pick (lib/draft/holdings.ts) and the admin tab's Pick trades section.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftView } from "../src/lib/discord/draft";
-import { holdings } from "../src/lib/draft/holdings";
+import { draftChannelsCmd, draftView, saveDraftOrder, setDraftDate } from "../src/lib/discord/draft";
+import { holdings, pickNumbersNote } from "../src/lib/draft/holdings";
 import { buildBoard } from "../src/lib/draft/board";
 import { buildPickLedger, pickId, type PickLedger } from "../src/lib/league/picks";
 import { drafted, draftLeague, draftWorld } from "./fixtures/draftWorld";
@@ -31,13 +31,72 @@ test("this draft: every pick has the board's number, and a traded one sits with 
   assert.equal(brief(held.get(9)!).includes("2:9"), false);
 });
 
-test("a saved order wins over the tracker, and stands without it", () => {
-  const verified = { year: next, by: "a", name: "A", at: "2029-04-01T00:00:00Z", owners: { "1-9": 3 }, skips: {} };
-  for (const l of [ledger([[next, 1, 9, 1]]), null]) {
-    const held = holdings(d, { year: next, ledger: l, state: { verified }, numbered: true })!;
-    assert.ok(brief(held.get(3)!).includes("1:9"));
-    assert.equal(brief(held.get(1)!).includes("1:9"), false);
-  }
+const saved = (owners: Record<string, number>, fixed?: Record<string, number>) => ({ year: next, by: "a", name: "A", at: "2029-04-01T00:00:00Z", owners, skips: {}, ...(fixed ? { fixed } : {}) });
+
+test("after a save the pick tracker's owners still show, with every trade, fix and undo made since", () => {
+  // the order was saved with 9's first at 3 and 11's at 4; since then 9's went to 1, 10's to 2, and 11's trade was undone
+  const l = ledger([[next, 1, 9, 1], [next, 1, 10, 2]]);
+  const held = holdings(d, { year: next, ledger: l, state: { verified: saved({ "1-9": 3, "1-11": 4 }) }, numbered: true })!;
+  assert.ok(brief(held.get(1)!).includes("1:9"));
+  assert.ok(brief(held.get(2)!).includes("1:10"));
+  assert.ok(brief(held.get(11)!).includes("1:11"), "an undone trade is back with its team");
+  assert.equal(brief(held.get(3)!).includes("1:9"), false);
+});
+
+test("a pick fixed with no trade stays over the tracker, also when the fix gave it back to its own team", () => {
+  const l = ledger([[next, 1, 9, 1], [next, 1, 10, 2]]);
+  const held = holdings(d, { year: next, ledger: l, state: { verified: saved({ "1-9": 3 }, { "1-9": 3, "1-10": 10 }) }, numbered: true })!;
+  assert.ok(brief(held.get(3)!).includes("1:9"));
+  assert.ok(brief(held.get(10)!).includes("1:10"));
+  assert.equal(brief(held.get(1)!).includes("1:9") || brief(held.get(2)!).includes("1:10"), false);
+});
+
+test("without the tracker the saved order is shown", () => {
+  const held = holdings(d, { year: next, ledger: null, state: { verified: saved({ "1-9": 3 }) }, numbered: true })!;
+  assert.ok(brief(held.get(3)!).includes("1:9"));
+  assert.equal(brief(held.get(9)!).includes("1:9"), false);
+});
+
+test("a save records the no-trade fixes, keeps them on a later save and drops one changed back to the tracker", async () => {
+  const w = draftWorld();
+  await draftChannelsCmd("test", false, w.deps);
+  await setDraftDate("test", "4/20", "8pm", w.deps);
+  const fixed = () => w.state().verified!.fixed;
+  /** The admin tab's Save: what it shows, with `changes`, and `noTrade` the changed picks left without a trade. */
+  const save = async (changes: Record<string, number> = {}, noTrade: string[] = []) => {
+    const view = (await draftView("test", w.deps))!;
+    const owners = Object.fromEntries(view.rounds.flatMap((r) => r.picks).map((p) => [p.key, changes[p.key] ?? p.owner]));
+    assert.equal((await saveDraftOrder("test", { year: 2029, seenAt: view.verified?.at ?? "", owners, skips: {}, fixed: noTrade }, { id: "a", name: "A" }, w.deps)).ok, true);
+    w.now += 60_000;
+  };
+  const shownAt = (orig: number) => {
+    const held = holdings(w.data, { year: 2029, ledger: { picks: w.trades } as never, state: w.state(), numbered: true })!;
+    return [...held].find(([, list]) => list.some((p) => p.round === 1 && p.orig.id === orig))![0];
+  };
+  await save({ "1-10": 2 }, ["1-10"]);
+  assert.deepEqual(fixed(), { "1-10": 2 });
+  // traded after the save: the pages show it, the saved order (the #draftskips board) doesn't
+  w.trades.set(pickId(2029, 1, 11), { owner: 4 });
+  w.trades.set(pickId(2029, 1, 10), { owner: 5 });
+  assert.deepEqual([shownAt(11), shownAt(10)], [4, 2]);
+  assert.equal(w.state().verified!.owners["1-11"], undefined);
+  await save();
+  assert.deepEqual(fixed(), { "1-10": 2 }, "kept: the pick was left where the fix put it");
+  assert.equal(shownAt(11), 4);
+  await save({ "1-10": 5 });
+  assert.deepEqual(fixed(), {});
+});
+
+test("the pick numbers are called projected until the Super Bowl is final", () => {
+  const data = draftLeague();
+  const midway = { ...draftLeague(), games: data.games.map((g) => ({ ...g, final: g.week < 10 })) };
+  assert.equal(pickNumbersNote(midway), "Projected: if the season ended today, through Week 10.");
+  const unplayed = { ...draftLeague(), games: data.games.map((g) => ({ ...g, final: false })) };
+  assert.equal(pickNumbersNote(unplayed), "Projected: no games played yet, so these numbers will change.");
+  const regular = { ...draftLeague(), games: data.games.map((g) => ({ ...g, final: true })) };
+  assert.equal(pickNumbersNote(regular), "Projected: the playoffs can still change the order.");
+  const over = { ...draftLeague(), games: [...regular.games, { ...data.games[0], id: 99999, stage: 1, week: 22, final: true }] };
+  assert.equal(pickNumbersNote(over), "Final order.");
 });
 
 test("a later draft comes from the tracker with no numbers, even with this draft's order saved", () => {

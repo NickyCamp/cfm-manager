@@ -547,6 +547,7 @@ test("the Draft page shows each team's picks and nothing else; ?team= shows one 
   assert.equal(rows(all), d.teams.length);
   assert.match(all, /<th>Team<\/th><th>Picks<\/th>/);
   assert.match(all, /<b>R1<\/b> #\d/);
+  assert.match(all, /<p class="muted small">(Projected: |Final order\.)/);
   for (const gone of ["SOS", "Check these", "Record a pick move", "Pick trades", "Why here", "Held by"]) assert.equal(all.includes(gone), false, gone);
   const t = d.teams[1];
   const one = await draft({ team: t.abbr.toLowerCase() });
@@ -557,11 +558,32 @@ test("the Draft page shows each team's picks and nothing else; ?team= shows one 
   assert.match(later, new RegExp(`<h2>${d.season.year + 2} Draft</h2>`));
   assert.match(later, /<b>R1<\/b>/);
   assert.doesNotMatch(later, /<b>R1<\/b> #\d/);
+  assert.doesNotMatch(later, /Projected|Final order/);
   const { default: Picks } = await import("../src/app/l/[slug]/picks/page");
   for (const [team, to] of [[undefined, `/l/${x.slug}/draft`], ["car", `/l/${x.slug}/draft?team=car`]] as const) {
     await assert.rejects(async () => Picks({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve({ team }) }),
       (e: { digest?: string }) => String(e.digest).startsWith("NEXT_REDIRECT") && String(e.digest).split(";")[2] === to);
   }
+});
+
+test("after a saved order the Draft page and team tab show a later trade, and keep a pick fixed with no trade", async () => {
+  const x = stored();
+  const d = x.data;
+  const [a, b, c] = d.teams, year = d.season.year + 1;
+  // saved while every team held its own, but for the admin's fix: the first team's 3rd is the third's
+  const verified = { year, by: "u", name: "Commish", at: "2029-04-01T00:00:00Z", owners: { [`3-${a.id}`]: c.id }, skips: {}, fixed: { [`3-${a.id}`]: c.id } };
+  (x.row().settings as Row).draft = { verified };
+  // synced since the save: the first team got the second's 1st
+  const deal = { teams: [a.id, b.id], got: { [a.id]: [{ pick: `${year} 1st round pick (via ${b.abbr})` }], [b.id]: [] } };
+  const ev = { id: "later", kind: "trade", at: null, wk: { year: d.season.year, stage: 1, week: 1, title: "Week 2" }, p: 0, name: "", pos: "", age: 0, ovr: 0, dev: 0, deal };
+  x.state.history = { version: 1, trackedSince: "", events: [ev] };
+  const { default: Draft } = await import("../src/app/l/[slug]/draft/page");
+  const html = renderToStaticMarkup(await Draft({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve({}) }));
+  const rowOf = (abbr: string) => html.split("<tr").find((r) => r.includes(`/teams/${abbr.toLowerCase()}?tab=draft`))!;
+  assert.match(rowOf(a.abbr), new RegExp(`<b>R1</b> #\\d+ via ${b.abbr}`));
+  assert.match(rowOf(c.abbr), new RegExp(`<b>R3</b> #\\d+ via ${a.abbr}`));
+  assert.doesNotMatch(rowOf(a.abbr), /<b>R3<\/b> #\d+<\/li>/);
+  assert.match(html.replaceAll("<!-- -->", ""), /<p class="muted small">(Projected: |Final order\.)/);
 });
 
 test("a team's Draft tab: what it holds by draft, what it got (via) and its own picks now with another team", async () => {
