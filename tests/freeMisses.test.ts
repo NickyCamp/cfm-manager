@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
+import { onStoppedClock } from "./fixtures/stoppedClock";
 import { discordWorld, type Answer, smallLeague, type Row } from "./fixtures/discordWorld";
 import { LEAGUE, league, member, state, team, world } from "./fixtures/payoutWorld";
 import { applyFreeMisses, freeLedger, grantsOf, releaseSpends, spendsOf, type FreeGrant, type FreeSpend } from "../src/lib/activityPayouts/freeMisses";
@@ -1054,7 +1055,7 @@ test("the league rolling past the final season: not over until the tracker has c
   assert.equal(cycleEnd({ ...x.st(), season: 2027, admin: { finalSeason: { year: 2028, at: "", by: "" } } }, late), null);
 });
 
-test("the games and wrap-ups are saved before any chart is drawn, and a chart that never answers doesn't hold the run", { timeout: 30_000 }, async (t) => {
+test("the games and wrap-ups are saved before any chart is drawn, and a chart that never answers doesn't hold the run", { timeout: 90_000 }, async (t) => {
   t.mock.method(console, "error", () => {});
   const x = await atTheEnd();
   let savedFirst: unknown = null;
@@ -1063,9 +1064,8 @@ test("the games and wrap-ups are saved before any chart is drawn, and a chart th
     savedFirst = [...x.st().wrapped];
     return "hang";
   });
-  const started = Date.now();
-  const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
-  assert.ok(Date.now() - started < 13_000, "gave up with time to spare");
+  // 8 s of the route's 18: it gives up with time to spare
+  const out = await onStoppedClock(t, 8_000, () => savedFirst !== null, () => syncActivity(x.slug, { endsAt: Date.now() + 18_000 }));
   assert.deepEqual(savedFirst, ["1:0", "1:1"]);
   assert.match(out, /End-of-cycle activity charts couldn't be posted: it ran out of time \(the channel may be left empty\); a \/sync or an admin edit tries again/);
   assert.deepEqual([x.st().cycleEndDrawn, x.st().cycleEndPost!.done], [undefined, ["season"]]);
@@ -1075,33 +1075,36 @@ test("a chart whose clearing outlasts the time isn't posted afterwards", async (
   t.mock.method(console, "error", () => {});
   const x = await atTheEnd();
   const real = globalThis.fetch;
-  let read = false, answered = () => {};
+  let read = false, answer = () => {}, answered = () => {};
+  const held = new Promise<void>((r) => { answer = r; });
   const late = new Promise<void>((r) => { answered = r; });
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if ((init?.method ?? "GET") !== "GET" || !String(input).includes(`/channels/${x.channels.season}/messages`)) return real(input, init);
     read = true;
-    await new Promise((r) => setTimeout(r, 5_000));
+    await held;
     answered();
     return real(input, init);
   }) as typeof fetch;
   const before = x.posts(x.channels.season);
-  const out = await syncActivity(x.slug, { endsAt: Date.now() + 14_000 });
-  assert.equal(read, true, "the time ran out while the channel was being cleared, not before");
+  // the time runs out while the channel is being cleared, not before
+  const out = await onStoppedClock(t, 4_000, () => read, () => syncActivity(x.slug, { endsAt: Date.now() + 14_000 }));
   assert.match(out, /the channel may be left empty/);
+  answer();
   await late;
   await new Promise((r) => setTimeout(r, 300));
   globalThis.fetch = real;
   assert.equal(x.posts(x.channels.season), before);
 });
 
-test("a long rate limit on clearing a chart's channel isn't waited out", async (t) => {
+test("a long rate limit on clearing a chart's channel isn't waited out", { timeout: 90_000 }, async (t) => {
   t.mock.method(console, "error", () => {});
   const x = await atTheEnd();
   x.discord.on = (m, p) => (m === "GET" && x.path(x.channels.season).test(p) ? new Response(JSON.stringify({ retry_after: 600 }), { status: 429 }) : undefined);
   const before = x.posts(x.channels.season);
-  const started = Date.now();
+  // no time passes on a stopped clock, so a sync that waited the limit out would never finish
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   await x.sync();
-  assert.ok(Date.now() - started < 30_000);
+  t.mock.timers.reset();
   assert.equal(x.posts(x.channels.season), before + 1);
 });
 
@@ -1498,7 +1501,9 @@ function hang(x: ReturnType<typeof tracked>, table: string) {
   const client = x.db.client as unknown as { from: (t: string) => unknown };
   const from = client.from;
   const never: object = new Proxy({}, { get: (_t, k) => (k === "then" ? () => {} : () => never) });
-  client.from = (t) => (t === table ? never : from(t));
+  let reached = false;
+  client.from = (t) => { if (t !== table) return from(t); reached = true; return never; };
+  return () => reached;
 }
 const failReads = (x: ReturnType<typeof tracked>) => { x.db.hooks.fail = (op) => (op.table === "activity_payouts" ? { message: "timeout" } : null); };
 const UNREAD_NOTE = /End-of-cycle activity charts went up without the free misses: Free misses couldn.t be worked out just now, so none are counted; a \/sync or an admin edit tries again/;
@@ -1540,8 +1545,13 @@ test("a wrap-up's charts that go up without the free misses, or don't go up, are
 test("running out of time after a chart's channel was cleared is said", async (t) => {
   t.mock.method(console, "error", () => {});
   const x = tracked();
-  oldCharts(x, (m, p) => (m === "POST" && p === `/channels/${x.channels.season}/messages` ? "hang" : undefined));
-  const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
+  let posting = false;
+  oldCharts(x, (m, p) => {
+    if (m !== "POST" || p !== `/channels/${x.channels.season}/messages`) return undefined;
+    posting = true;
+    return "hang";
+  });
+  const out = await onStoppedClock(t, 8_000, () => posting, () => syncActivity(x.slug, { endsAt: Date.now() + 18_000 }));
   assert.match(out, /Activity charts couldn't be posted: it ran out of time \(the channel may be left empty\)/);
 });
 
@@ -1578,16 +1588,15 @@ test("with no time left the members and payments aren't read", async (t) => {
   assert.equal(reads, 0);
 });
 
-test("payments that are slow to read get only the time the route has left", { timeout: 30_000 }, async (t) => {
+test("payments that are slow to read get only the time the route has left", { timeout: 90_000 }, async (t) => {
   t.mock.method(console, "error", () => {});
   const x = beforeAnyMiss();
   await x.sync();
   await x.add("user3", 1);
-  hang(x, "activity_payouts");
+  const asked = hang(x, "activity_payouts");
   x.use({ ...smallLeague(), season: { ...x.data().season, week: 1, title: "Week 2" } });
-  const started = Date.now();
-  const out = await syncActivity(x.slug, { endsAt: Date.now() + 12_000 });
-  assert.ok(Date.now() - started < 6_000);
+  // 12 s less the 10 s the route keeps back to answer in
+  const out = await onStoppedClock(t, 2_000, asked, () => syncActivity(x.slug, { endsAt: Date.now() + 12_000 }));
   assert.match(out, /Activity charts couldn't be posted: there was no time left/);
   assert.doesNotMatch(out, /went up without/, "nothing went up");
 });
@@ -2727,12 +2736,9 @@ test("the tracker line that can't be posted doesn't undo a use, and nor does a r
 test("spend: members that never answer refuse it", async (t) => {
   t.mock.method(console, "error", () => {});
   const x = await inventory();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let out: { ok: boolean; text: string } | undefined;
-  const asked = spendFreeMiss(x.slug, "rook", { discordId: D3 }, 2026, "r1", { ...x.reads, members: () => new Promise<Member[]>(() => {}) }).then((r) => { out = r; });
-  for (let i = 0; !out && i < 1000; i++) { await new Promise(setImmediate); t.mock.timers.tick(MEMBERS_MS); }
-  t.mock.timers.reset();
-  await asked;
+  let reading = false;
+  const members = () => { reading = true; return new Promise<Member[]>(() => {}); };
+  const out = await onStoppedClock(t, MEMBERS_MS, () => reading, () => spendFreeMiss(x.slug, "rook", { discordId: D3 }, 2026, "r1", { ...x.reads, members }));
   assert.deepEqual([out, x.stored()], [{ ok: false, text: SPEND_UNREAD }, []]);
 });
 
