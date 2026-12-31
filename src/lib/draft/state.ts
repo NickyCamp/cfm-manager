@@ -2,6 +2,7 @@
 // been posted. Kept in leagues.settings.draft (no table). Nothing here talks to Discord or the database.
 // The Discord side is src/lib/discord/draftRun.ts.
 import type { LeagueData, Player } from "../league/types";
+import type { PickNumbers } from "./numbers";
 
 /** A post the bot makes once. `id`: the message (or event) on record. `pending`: it was claimed at this time and the
  *  answer isn't known, so it is looked for in Discord before it is ever sent again. */
@@ -74,8 +75,8 @@ export type DraftAnswer = { u: string; a: "in" | "out"; ea: string; abbr: string
  *  Picks are "<round>-<original team id>": `owners` lists the ones not held by their original team, `skips` the admin's
  *  Skip switches. */
 /** `fixed`: the picks an admin changed with "No trade (fix this draft only)", which the site's Draft tabs keep over the
- *  pick tracker. */
-export type Verified = { year: number; by: string; name: string; at: string; owners: Record<string, number>; skips: Record<string, boolean>; fixed?: Record<string, number> };
+ *  pick tracker. `numbers`: the overall numbers an admin typed in from Madden (numbers.ts). */
+export type Verified = { year: number; by: string; name: string; at: string; owners: Record<string, number>; skips: Record<string, boolean>; fixed?: Record<string, number>; numbers?: PickNumbers };
 
 export type DraftState = {
   // the channels (/draftchannels)
