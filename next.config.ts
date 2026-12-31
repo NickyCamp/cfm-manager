@@ -34,6 +34,10 @@ const nextConfig: NextConfig = {
     "/api/discord/interactions": ALL_PICTURES,
     "/api/cron/game-channels": ALL_PICTURES,
     "/api/cron/store-tracker": [FONTS], // the store charts: fonts only (team logos come from the network)
+    // the draft board (#draftskips): from the 5-minute cron, the sync's call and the admin panel's Draft tab
+    "/api/cron/draft": [FONTS],
+    "/api/leagues/[slug]/discord/draft": [FONTS],
+    "/api/leagues/[slug]/admin/draft": [FONTS],
     "/api/leagues/[slug]/discord/games": ALL_PICTURES,
     "/api/leagues/[slug]/discord/activity": [FONTS], // the sync's activity call: the season charts and the #activity-payouts table
     "/api/leagues/[slug]/admin/activity-payouts": [FONTS], // a Pay, mark or amount change draws the #activity-payouts table again

@@ -401,6 +401,27 @@ export const COMMANDS = [
     ],
   },
   {
+    // /draftchannels and /draft set (Nick, 2026-12-31): the Draft category (draft.ts). Also on the site: Admin → Draft.
+    name: "draftchannels",
+    description: "Admins: make the Draft channels: date and attendance, every pick in order, class recaps",
+    ...SERVER_ONLY,
+    options: [
+      { type: STRING, name: "action", description: "Leave empty to make or repair them; Remove deletes the Draft channels", required: false, choices: [{ name: "Remove", value: "remove" }] },
+    ],
+  },
+  {
+    name: "draft",
+    description: "Admins: set the date and time of the draft, US Eastern",
+    ...SERVER_ONLY,
+    options: [{
+      type: SUB_COMMAND, name: "set", description: "Admins: set or move the draft's date and time, US Eastern",
+      options: [
+        { type: STRING, name: "date", description: "e.g. 1/16, jan 16 or 2027-01-16", required: true },
+        { type: STRING, name: "time", description: "US Eastern, e.g. 8pm or 20:30", required: true },
+      ],
+    }],
+  },
+  {
     // /freemiss (Nick, 2026-12-30): put a held free miss on an old missed game (freeMiss.ts). Replies are private; only admins undo.
     name: "freemiss",
     description: "Your free misses: see what you're holding, or use one on an old missed game",

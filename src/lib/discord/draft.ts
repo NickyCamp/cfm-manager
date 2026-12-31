@@ -3,7 +3,7 @@
 // and draftRun.ts then brings Discord up to date. Admin checks are the callers' (handlers.ts, the admin route).
 import { buildBoard, trackerChanges, type Mark } from "../draft/board";
 import {
-  classArrived, clockText, draftYearFor, easternBoxes, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
+  classArrived, clockText, draftDue, draftYearFor, easternBoxes, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
   rookieBase, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
 } from "../draft/state";
 import { parseEasternWhen } from "../kickoff";
@@ -390,6 +390,29 @@ async function teamsOfPresser(lg: LinkedLeague, d: LeagueData, who: Presser, gui
   if (byRole.length === 1) return byRole;
   if (byRole.length > 1) return "You have more than one team's role. Link your account with /connect so I know which team is yours.";
   return abbrs ? ONLY_TEAMS : "Couldn't check your account just now; press it again in a minute.";
+}
+
+// ---------- Attending / Missing from the channel, and the 5-minute cron ----------
+
+/** A press of a button under the draft post: `dr|in|<slug>|<seq>`. `slug` is set when the answer was saved. */
+export async function draftTap(customId: string, who: Presser | null, guildId: string | undefined, deps: DraftDeps = realDraftDeps()): Promise<{ reply: string; slug?: string }> {
+  const [, a, slug, seq] = customId.split("|");
+  if ((a !== "in" && a !== "out") || !slug || !who || !guildId) return { reply: "Press the button in the league's Discord server." };
+  const r = await draftAnswer(slug, a, Number(seq), who, guildId, deps);
+  return { reply: r.message, ...(r.saved ? { slug } : {}) };
+}
+
+/** Runs the leagues that owe something now (a reminder, or a failed step). One league's failure never stops the next. */
+export async function draftCron(leagues: { slug: string; draft: unknown }[], deps: DraftDeps = realDraftDeps(), budgetMs = 90_000): Promise<string[]> {
+  const start = deps.now();
+  const out: string[] = [];
+  for (const { slug, draft } of leagues) {
+    if (!draft || typeof draft !== "object" || !draftDue(draft as DraftState, deps.now())) continue;
+    if (deps.now() - start >= budgetMs) { out.push(`${slug}: left for the next run`); continue; }
+    const r = await runDraft(slug, { from: "cron", endsAt: deps.now() + 30_000 }, deps);
+    out.push(`${slug}: ${r.notes.join(" ") || "done"}`);
+  }
+  return out;
 }
 
 // ---------- the admin panel's Draft tab ----------

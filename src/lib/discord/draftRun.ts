@@ -8,7 +8,7 @@
 // it is looked for in the channel before it is ever sent again. A failing step stops only itself.
 import { boardText, buildBoard, type Board } from "../draft/board";
 import {
-  classArrived, draftYearFor, hashOf, hasStarted, readDraft, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
+  classArrived, draftYearFor, hashOf, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
   type DraftState, type Slot,
 } from "../draft/state";
 import type { PickLedger } from "../league/picks";
@@ -360,19 +360,10 @@ async function sendReminders(ctx: Ctx): Promise<void> {
   const first = await ctx.state();
   if (!first?.draftId || !first.at || !first.year) return;
   const at = first.at, channel = first.draftId;
-  const { reminders, added } = settingsOf(first);
-  for (const min of [...reminders].sort((a, b) => b - a)) {
+  for (const min of [...settingsOf(first).reminders].sort((a, b) => b - a)) {
     const st = await ctx.state();
     if (!st || st.at !== at) return;
-    const now = ctx.deps.now(), start = Date.parse(at), due = start - min * 60_000;
-    // never early, never once the draft has started
-    if (now < due || now >= start) continue;
-    // a later reminder that is also due says it better
-    if (reminders.some((m) => m < min && now >= start - m * 60_000)) continue;
-    // its moment had passed when the date was set, members were tagged, or it was added: they've just heard
-    if ([st.setAt, st.toldAt, added[String(min)]].some((t) => t && Date.parse(t) > due)) continue;
-    const slot = st.rem?.[String(min)];
-    if (slot?.at === at && slot.id) continue;
+    if (!reminderDue(st, min, ctx.deps.now())) continue;
     const role = await tagRole(ctx, st);
     if (role === undefined) return ctx.fail("Couldn't read the server's roles, so the reminder wasn't sent.");
     const core = `${reminderLabel(min)}: the ${st.year} draft starts <t:${unix(at)}:R>`;

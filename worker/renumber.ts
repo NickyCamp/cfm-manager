@@ -8,6 +8,7 @@ import type { TradePicks } from "../src/lib/league/history";
 import type { PickMove } from "../src/lib/league/picks";
 import type { ForcedGames } from "../src/lib/discord/forceResult";
 import type { ActivityState } from "../src/lib/discord/activity";
+import type { DraftState } from "../src/lib/draft/state";
 
 /** An object keyed by team id, on the new ids. */
 const rekey = <T,>(o: Record<string, T>, m: Map<number, number>) => Object.fromEntries(Object.entries(o).map(([id, v]) => [String(m.get(Number(id)) ?? id), v]));
@@ -42,7 +43,22 @@ function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState 
   };
 }
 
-/** The settings with tradePicks, pickMoves, forcedGames, cpuGames and activity on the new team ids, or null when there's nothing to move. */
+/** settings.draft: answers by team id, the saved pick order's "<round>-<team>" picks and their owners, and the recap's teams. */
+function movedDraft(d: DraftState, m: Map<number, number>): DraftState {
+  const id = (t: number) => m.get(t) ?? t;
+  const picks = <T,>(o: Record<string, T>, value: (v: T) => T) => Object.fromEntries(Object.entries(o).map(([k, v]) => {
+    const [round, orig] = k.split("-");
+    return [`${round}-${id(Number(orig))}`, value(v)];
+  }));
+  return {
+    ...d,
+    ...(d.answers ? { answers: rekey(d.answers, m) } : {}),
+    ...(d.verified ? { verified: { ...d.verified, owners: picks(d.verified.owners ?? {}, id), skips: picks(d.verified.skips ?? {}, (v) => v) } } : {}),
+    ...(d.recap ? { recap: { ...d.recap, todo: d.recap.todo.map(id), posts: rekey(d.recap.posts, m) } } : {}),
+  };
+}
+
+/** The settings with tradePicks, pickMoves, forcedGames, cpuGames, activity and draft on the new team ids, or null when there's nothing to move. */
 export function settingsOnNewTeamIds(s: Record<string, unknown>, m: Map<number, number>): Record<string, unknown> | null {
   if (!m.size) return null;
   const tp = s.tradePicks as TradePicks | undefined;
@@ -50,12 +66,14 @@ export function settingsOnNewTeamIds(s: Record<string, unknown>, m: Map<number, 
   const forced = s.forcedGames as ForcedGames | undefined;
   const activity = s.activity as ActivityState | undefined;
   const cpu = s.cpuGames;
-  if (!tp && !moves?.length && !forced && !activity && !cpu) return null;
+  const draft = s.draft as DraftState | undefined;
+  if (!tp && !moves?.length && !forced && !activity && !cpu && !draft) return null;
   const out = { ...s };
   if (tp) out.tradePicks = remapTradePicks(tp, m);
   if (moves?.length) out.pickMoves = remapPickMoves(moves, m);
   if (forced) out.forcedGames = movedForces(forced, m);
   if (activity) out.activity = movedActivity(activity, m);
   if (cpu) out.cpuGames = movedCpuGames(cpu, m);
+  if (draft) out.draft = movedDraft(draft, m);
   return JSON.stringify(out) === JSON.stringify(s) ? null : out;
 }

@@ -48,6 +48,7 @@ import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, typ
 import { loadPackStats, recordPack } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { rookiesEmbed } from "./rookies";
+import { draftChannelsCmd, setDraftDate } from "./draft";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
@@ -674,6 +675,14 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   if (isWheelCommand(name)) { // no league data needed
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
     return reply(await wheelCmd(lg, i)); // checks the admin role itself
+  }
+  if (name === "draftchannels" || name === "draft") { // reads the league itself
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
+    if (name === "draftchannels") return reply(await draftChannelsCmd(lg.slug, opt(i, "action") === "remove"));
+    const f = flattenSub(i);
+    if (f.sub !== "set") return reply("Use `/draft set` with a date and a time.");
+    return reply((await setDraftDate(lg.slug, String(opt(f, "date") ?? ""), String(opt(f, "time") ?? ""))).message);
   }
   if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
   if (name === "prizerules") { // no league data needed: the rules can be set before the first sync

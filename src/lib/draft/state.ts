@@ -169,6 +169,29 @@ export function easternBoxes(iso: string | undefined): { date: string; time: str
 /** "Sat, Jan 16, 8:00 PM ET". */
 export const whenET = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ET`;
 
+// ---------- reminders ----------
+
+/** Is this reminder owed right now: its time has passed, the draft hasn't started, and nobody has just been told? */
+export function reminderDue(st: DraftState, min: number, now: number): boolean {
+  if (!st.at) return false;
+  const { reminders, added } = settingsOf(st);
+  const start = Date.parse(st.at), due = start - min * 60_000;
+  // never early, never once the draft has started
+  if (now < due || now >= start) return false;
+  // a later reminder that is also due says it better
+  if (reminders.some((m) => m < min && now >= start - m * 60_000)) return false;
+  // its moment had passed when the date was set, members were tagged, or it was added: they've just heard
+  if ([st.setAt, st.toldAt, added[String(min)]].some((t) => t && Date.parse(t) > due)) return false;
+  const slot = st.rem?.[String(min)];
+  return !(slot?.at === st.at && slot.id);
+}
+
+/** Should the 5-minute cron run this league now: a failed step to try again, or a reminder owed. */
+export function draftDue(st: DraftState, now: number): boolean {
+  if (st.retry && Date.parse(st.retry) > now) return true;
+  return Boolean(st.draftId && st.year) && settingsOf(st).reminders.some((m) => reminderDue(st, m, now));
+}
+
 /** A short stable code of some text (FNV-1a). */
 export function hashOf(s: string): string {
   let h = 2166136261;
