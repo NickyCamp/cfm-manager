@@ -9,11 +9,11 @@
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
 import { freeLedger, type FreeLedger, type FreeSpend, type Holding } from "@/lib/activityPayouts/freeMisses";
-import { ratesOf, type Member, type PayoutRecord } from "@/lib/activityPayouts/rules";
+import { payoutFor, payUsers, ratesOf, recordsOf, type Member, type PayoutRecord } from "@/lib/activityPayouts/rules";
 import { EPHEMERAL, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
-import { activityAdminRun, MEMBERS_MS, readActivity, releaseIdle, safeFreeLedger, seasonList, siteMembers, siteRecords, type ActivityState } from "./activity";
+import { activityAdminRun, MEMBERS_MS, readActivity, releaseIdle, safeFreeLedger, seasonList, seasonUsers, sheetUsers, sheetYears, siteMembers, siteRecords, type ActivityState } from "./activity";
 import { leagueBySlug } from "./links";
 
 /** What a spend needs from outside the activity state. */
@@ -31,10 +31,13 @@ export const NONE_HELD = "No free miss is being held, so there's nothing to use.
 export const NO_MISS_LEFT = "There's no missed game left to use it on in that season.";
 export const ALREADY_USED = "That one is already used.";
 const UNDO_UNTIL = "and not once a payment has included what it added";
-/** What using one does, with the league's amount per miss. */
-export function spendEffect(st: ActivityState, settings: Record<string, unknown> | null | undefined, season: number | null): string {
+/** What using one on `season` does. `adds`: what it adds to that season's pay (spendAdds); null before a season is picked, or when
+ *  it can't be told, and then no amount is said. */
+export function spendEffect(st: ActivityState, season: number | null, adds: number | null = null): string {
   if (season != null && st.admin?.finalSeason?.year === season) return "The final season has no payout, so it counts for the numbers and the No Miss streak only.";
-  return `It adds back that season's pay for the miss (${ratesOf(settings).perMiss.toLocaleString("en-US")} Tickets; an admin pays it if the season was already paid) and counts for the No Miss streak, which can raise a streak bonus.`;
+  const streak = "the No Miss streak, which can raise a streak bonus.";
+  if (adds === 0) return `That season's pay is already at 0, so it adds none back. It counts for ${streak}`;
+  return `It adds back that season's pay for the miss (${adds == null ? "" : `${adds.toLocaleString("en-US")} Tickets; `}an admin pays it if the season was already paid) and counts for ${streak}`;
 }
 
 /** "Season 1 (2026)". */
@@ -94,6 +97,33 @@ export function addSpend(st: ActivityState, d: LeagueData, read: Outside, who: S
   return { spend, where: seasonName(st, season) };
 }
 
+/** What using one on `season` adds to that season's pay for `who`, worked out by using it on a copy: at the amounts the season was
+ *  paid with, else the league's, so less than a miss's where the pay is down at 0. A past-seasons sheet year has no base pay to be
+ *  down at 0. null: it can't be told. Never throws. */
+export function spendAdds(st: ActivityState, d: LeagueData, settings: Record<string, unknown> | null | undefined, read: Outside, who: SpendWho, season: number): number | null {
+  try {
+    const after: ActivityState = { ...st, admin: structuredClone(st.admin) };
+    if ("error" in addSpend(after, d, read, who, season, "preview", "")) return null;
+    const sheet = sheetYears(st, d).includes(season);
+    const users = payUsers(sheet ? sheetUsers(st, d, season) : seasonUsers(st, d, season), read.members, null, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
+    const records = read.records.filter((r) => r.season === season);
+    const worth = (state: ActivityState) => {
+      const { ledger, note } = safeFreeLedger(state, d, read.members, read.records);
+      if (!ledger || note) throw new Error(note || "no free misses");
+      return users.reduce((sum, u) => {
+        const paid = recordsOf(u, records).find((r) => r.amount > 0);
+        const rates = paid ? { base: paid.base, perMiss: paid.per_miss } : ratesOf(settings);
+        const spent = ledger.spentFor(season, u.keys);
+        return sum + (sheet ? spent * rates.perMiss : payoutFor(u.misses - ledger.freeFor(season, u.keys) - spent, rates));
+      }, 0);
+    };
+    return Math.max(0, worth(after) - worth(st));
+  } catch (e) {
+    console.error("free miss: what it adds couldn't be worked out", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 /** addSpend for the live league: under the activity lock, noted in the tracker channel, the charts redrawn. `where`: the season's
  *  name, once it's done. */
 export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string; effect?: string; late?: true }> {
@@ -105,10 +135,12 @@ export async function spendFreeMiss(slug: string, by: string, who: SpendWho, sea
   let effect = "";
   // under the activity lock, on the state as it is then: two spends of one held free miss can't both get it
   const r = await activityAdminRun(slug, by, (st, d) => {
+    // worked out before it's in
+    const adds = spendAdds(st, d, lg.settings, read, who, season);
     const done = addSpend(st, d, read, who, season, id, by);
     if ("error" in done) return done;
     where = done.where;
-    effect = spendEffect(st, lg.settings, season);
+    effect = spendEffect(st, season, adds);
     return `**${done.spend.name}** used a free miss on a missed game in ${where}. ${effect}`;
   }, "discordId" in who ? (res) => `🎟️ ${res}` : undefined);
   // late: it's in, but the recount after it failed
@@ -139,7 +171,7 @@ const userOf = (i: Interaction) => i.member?.user.id || i.user?.id || "";
 const count = (n: number) => `**${n}** free miss${n === 1 ? "" : "es"}`;
 
 /** The member's own holding, read now. */
-async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ st: ActivityState; settings: Record<string, unknown> | null | undefined; holding: Holding } | { error: string }> {
+async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ st: ActivityState; d: LeagueData; read: Outside; settings: Record<string, unknown> | null | undefined; holding: Holding } | { error: string }> {
   const lg = await leagueBySlug(slug);
   const st = lg ? readActivity(lg) : null;
   if (!lg || !st) return { error: NOT_SET_UP };
@@ -149,7 +181,7 @@ async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ s
   const read = await outside(lg.id, env);
   if (!read) return { error: SPEND_UNREAD };
   const h = holdingFor(st, d, read, { discordId });
-  return "error" in h ? h : { st, settings: lg.settings, holding: h.holding };
+  return "error" in h ? h : { st, d, read, settings: lg.settings, holding: h.holding };
 }
 
 /** /freemiss: what you hold, and a button for each season with a missed game it could go on. */
@@ -163,7 +195,7 @@ export async function freeMissCmd(i: Interaction, slug: string, env: FreeMissEnv
   if (!open.length) return say(`${holding} You have no old missed game to use one on, so it's used by itself on your next regular season miss.`);
   const buttons = open.slice(-25).map((x) => button(1, `${seasonName(now.st, x.year)} · ${x.misses} missed`, `fmp|${uid}|${x.year}`));
   const rows = Array.from({ length: Math.ceil(buttons.length / 5) }, (_, k) => row(...buttons.slice(k * 5, k * 5 + 5)));
-  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game. ${spendEffect(now.st, now.settings, null)}\nPick the season:`, rows);
+  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game. ${spendEffect(now.st, null)}\nPick the season:`, rows);
 }
 
 /** A tap under /freemiss. */
@@ -180,7 +212,7 @@ export async function freeMissTap(i: ComponentInteraction, env: FreeMissEnv = fr
     if ("error" in now) return { message: say(now.error) };
     if (!now.holding.held) return { message: say("You're not holding a free miss.") };
     if (!now.holding.open.some((x) => x.year === season)) return { message: say(NO_MISS_LEFT) };
-    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\n${spendEffect(now.st, now.settings, season)} Only an admin can undo this, ${UNDO_UNTIL}.`,
+    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\n${spendEffect(now.st, season, spendAdds(now.st, now.d, now.settings, now.read, { discordId: uid }, season))} Only an admin can undo this, ${UNDO_UNTIL}.`,
       [row(button(3, "Use it", `fmy|${uid}|${season}|${env.newId()}`), button(2, "Cancel", `fmx|${uid}`))]) };
   }
   if (kind !== "fmy" || !requestId) return { reply: "That button isn't one of /freemiss's." };

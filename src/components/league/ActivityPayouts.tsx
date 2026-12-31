@@ -225,7 +225,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
               </select>
             </label>
           </div>
-          {view.owed && <p className="notice">{view.season} was paid by hand before the site tracked payouts, so all that&apos;s owed for it is {n0(view.rates.perMiss)} for each free miss used on one of its old misses. Send it, or mark it paid by hand, from each row. Pay all never includes these.</p>}
+          {view.owed && <p className="notice">{view.season} was paid by hand before the site tracked payouts, so all that&apos;s owed for it is the amount per miss ({n0(view.rates.perMiss)}, or what it was already paid at) for each free miss used on one of its old misses. Send it, or mark it paid by hand, from each row. Pay all never includes these.</p>}
           {!view.owed && <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveRates(); }}>
             <label>Base payout <input inputMode="numeric" value={base} onChange={(e) => setBase(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>

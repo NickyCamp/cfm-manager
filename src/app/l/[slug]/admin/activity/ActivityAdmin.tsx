@@ -200,7 +200,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
         {D.free.holders.length > 0 && (
           <>
             <h3>Use on an old miss</h3>
-            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It adds back that season&apos;s pay for the miss ({D.free.perMiss.toLocaleString("en-US")} Tickets) and counts for the No Miss streak and the charts. Where the season was already paid, send that from its payouts, one row at a time, along with any bonus that rises: if one was paid outside the site, record it there first. The final season has no payout.</p>
+            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It adds back that season&apos;s pay for the miss and counts for the No Miss streak and the charts. Where the season was already paid, send that from its payouts, one row at a time, along with any bonus that rises: if one was paid outside the site, record it there first. The final season has no payout.</p>
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
                 <thead><tr><th scope="col">User</th><th className="num" scope="col">Held</th><th scope="col">Missed game</th></tr></thead>
@@ -218,7 +218,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                               <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
                                 {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {starred(o.misses, Boolean(o.lowered))} missed</option>)}
                               </select>
-                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It adds back that season's pay for the miss (${D.free.perMiss.toLocaleString("en-US")} Tickets, sent from that season's payouts if it was already paid) and counts for the No Miss streak, which can raise a streak bonus.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
+                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? ${picked.effect}`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
                             </div>
                           ) : <span className="muted small">No old missed game to use it on</span>}
                           {note(key)}

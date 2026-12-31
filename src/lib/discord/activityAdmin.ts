@@ -20,9 +20,8 @@ import { getLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { leagueBySlug } from "./links";
 import { grantsOf, isGrant, isSpend, MAX_FREE, spendsOf, type FreeGrant, type FreeSpend } from "@/lib/activityPayouts/freeMisses";
-import { outside, seasonName, spendEnv, spendFreeMiss, type Outside } from "./freeMiss";
+import { outside, seasonName, spendAdds, spendEffect, spendEnv, spendFreeMiss, type Outside } from "./freeMiss";
 import { PAYMENT_BUSY, paidSpends, payoutLock } from "@/lib/activityPayouts/paidOn";
-import { ratesOf } from "@/lib/activityPayouts/rules";
 import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow, type Written } from "./activity";
 import { LOCK_UNREAD } from "./lock";
 
@@ -52,13 +51,11 @@ export type ActivityAdminData = {
      *  can be removed. */
     grants: { at: string; by: string; name: string; label: string; count: number; applies: string; used: string | null; left: number | null; bad?: boolean }[];
     /** Who's holding one, with the seasons it could be used on. grant, person: what the spend comes out of. */
-    holders: { grant: string; person: string; name: string; held: number; open: { year: number; label: string; misses: number; lowered?: true }[] }[];
+    holders: { grant: string; person: string; name: string; held: number; /** effect: what using one there does, for the confirm. */ open: { year: number; label: string; misses: number; lowered?: true; effect: string }[] }[];
     /** Free misses put on old misses. state: covering a miss, or held again (nothing left there to cover), or undone; "" when it
      *  couldn't be worked out. */
     spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "released" | "undone" | ""; bad?: boolean }[];
     note: string;
-    /** The league's amount per miss: what a free miss used on an old miss adds back to that season's pay. */
-    perMiss: number;
     final: (NonNullable<ActivityAdmin["finalSeason"]> & { label: string }) | null;
     finalChoices: { year: number; label: string }[];
   };
@@ -102,7 +99,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
       }),
     };
   });
-  const free = await freeData(lg!.id, st, d, ratesOf(lg!.settings).perMiss);
+  const free = await freeData(lg!.id, st, d, lg!.settings);
   const gameName = (id: string) => { const g = d.games.find((x) => String(x.id) === id); return g ? `${teamAbbr(d, g.away)} @ ${teamAbbr(d, g.home)} · ${wkLabel(d, g.week)}` : `game ${id}`; };
   return {
     year, current: `${year} ${d.season.title}`, weeks, teams,
@@ -154,7 +151,7 @@ function savedSpends(A: ActivityAdmin | undefined): unknown[] {
   return raw == null ? [] : Array.isArray(raw) ? raw : [raw];
 }
 
-async function freeData(leagueId: string, st: ActivityState, d: LeagueData, perMiss: number): Promise<ActivityAdminData["free"]> {
+async function freeData(leagueId: string, st: ActivityState, d: LeagueData, settings: Record<string, unknown> | null | undefined): Promise<ActivityAdminData["free"]> {
   const seasons = seasonList(st), finalChoices = finalSeasonChoices(st);
   const label = (year: number) => [...seasons, ...finalChoices].find((s) => s.year === year)?.label ?? String(year);
   const { ledger, note } = await chartFree(leagueId, st, d);
@@ -171,8 +168,12 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData, perM
   });
   const final = st.admin?.finalSeason;
   const over = (year: number) => year < d.season.year || (year === d.season.year && d.season.stage >= 2);
-  const holders = (ledger?.holders() ?? []).map((h) => ({
-    grant: h.from.at, person: h.from.person, name: h.name, held: h.held, open: h.open.map((x) => ({ ...x, label: label(x.year) })),
+  // what each use would add is by the payments made: read once, for whoever holds one
+  const held = ledger?.holders() ?? [];
+  const read = held.some((h) => h.open.length) ? await outside(leagueId, spendEnv) : null;
+  const effect = (grant: string, person: string, year: number) => spendEffect(st, year, read ? spendAdds(st, d, settings, read, { grant, person }, year) : null);
+  const holders = held.map((h) => ({
+    grant: h.from.at, person: h.from.person, name: h.name, held: h.held, open: h.open.map((x) => ({ ...x, label: label(x.year), effect: effect(h.from.at, h.from.person, x.year) })),
   })).sort((a, b) => a.name.localeCompare(b.name));
   // one entry that can't be read and none are counted, so the others' state can't be told
   const readable = savedSpends(st.admin).every(isSpend);
@@ -181,7 +182,7 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData, perM
     const state = x.undone ? "undone" as const : x.released ? "released" as const : !ledger || !readable ? "" as const : ledger.covering.has(x.id) ? "covering" as const : "held" as const;
     return { id: x.id, name: x.name, season: label(x.season), by: x.by, at: x.at, state };
   }).reverse();
-  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, perMiss, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
+  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
 }
 
 const teamAbbr = (d: LeagueData, id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";

@@ -11,7 +11,7 @@ import React from "react";
 import { discordWorld, type Answer, smallLeague, type Row } from "./fixtures/discordWorld";
 import { LEAGUE, league, member, state, team, world } from "./fixtures/payoutWorld";
 import { applyFreeMisses, freeLedger, grantsOf, releaseSpends, spendsOf, type FreeGrant, type FreeSpend } from "../src/lib/activityPayouts/freeMisses";
-import { addSpend, ALREADY_USED, spendEffect, freeMissAck, freeMissCmd, freeMissTap, isFreeMissTap, NO_MISS_LEFT, NONE_HELD, SPEND_SHARED, SPEND_UNLINKED, SPEND_UNREAD, spendFreeMiss, type FreeMissEnv } from "../src/lib/discord/freeMiss";
+import { addSpend, ALREADY_USED, spendAdds, spendEffect, freeMissAck, freeMissCmd, freeMissTap, isFreeMissTap, NO_MISS_LEFT, NONE_HELD, SPEND_SHARED, SPEND_UNLINKED, SPEND_UNREAD, spendFreeMiss, type FreeMissEnv } from "../src/lib/discord/freeMiss";
 import { COMMANDS } from "../src/lib/discord/commands";
 import { helpReply } from "../src/lib/discord/help";
 import { runCommand } from "../src/lib/discord/handlers";
@@ -2036,7 +2036,8 @@ test("Admin -> Activity: who holds one, using it for them, and the undo", async 
   const x = await inventory();
   const data = async () => (await activityAdminData(x.slug))!;
   const holder = (await data()).free.holders;
-  assert.deepEqual(holder.map((h) => [h.name, h.held, h.open]), [["user3", 1, [{ year: 2026, misses: 1, label: "Season 1" }]]]);
+  assert.deepEqual(holder.map((h) => [h.name, h.held, h.open.map((o) => [o.year, o.misses, o.label])]), [["user3", 1, [[2026, 1, "Season 1"]]]]);
+  assert.match(holder[0].open[0].effect, /\(15,000 Tickets;/);
   const html = async () => renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: {} as never }, React.createElement(ActivityAdmin, { slug: x.slug, data: await data() })));
   assert.match(await html(), /Use on an old miss<\/button>/);
   const text = await x.act({ op: "spend", grant: holder[0].grant, person: holder[0].person, season: 2026 });
@@ -3233,10 +3234,53 @@ test("a paid row whose user is no longer listed still shows the misses left, mar
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
   const st = state([]);
-  assert.match(spendEffect(st, { activityPayout: { base: 100_000, perMiss: 20_000 } }, 2027), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);
+  assert.match(spendEffect(st, 2027, 20_000), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);
+  assert.match(spendEffect(st, null), /^It adds back that season's pay for the miss \(an admin pays it/);
+  assert.match(spendEffect(st, 2027, 0), /^That season's pay is already at 0, so it adds none back\./);
   st.admin = { finalSeason: { year: 2027, at: "", by: "Commish" } };
-  assert.match(spendEffect(st, {}, 2027), /final season has no payout/);
-  assert.match(spendEffect(st, {}, 2026), /15,000 Tickets/);
+  assert.match(spendEffect(st, 2027, 15_000), /final season has no payout/);
+});
+
+test("what a use adds: the season's own amount once paid, the current one until then, and no more than a floored pay rises", async () => {
+  const dearer = { activityPayout: { base: 100_000, perMiss: 20_000 } };
+  const adds = (x: ReturnType<typeof pays>, season: number) =>
+    spendAdds(x.w.st, x.w.d, x.w.settings, { members: [member(1, "alpha")], records: x.w.rows as never }, { grant: x.w.st.admin!.freeMisses![0].at, person: "alpha" }, season);
+  const paid = pays(0, 1);
+  await paid.pay("alpha", 85_000, "pay", 2027);
+  paid.w.settings = dearer;
+  assert.equal(adds(paid, 2027), 15_000);
+  const unpaid = pays(0, 1);
+  unpaid.w.settings = dearer;
+  assert.equal(adds(unpaid, 2027), 20_000);
+  // 7 misses are 5,000 below 0: one fewer is worth 10,000, not 15,000; 9 are still at 0 with 8
+  assert.deepEqual([adds(pays(0, 7), 2027), adds(pays(0, 9), 2027)], [10_000, 0]);
+  const sheet = pays(2, 0, { grants: [grant("alpha", 2, 2029)] });
+  sheet.w.settings = dearer;
+  assert.equal(adds(sheet, 2026), 20_000);
+  sheet.w.settings = {};
+  sheet.use(2026);
+  await sheet.send("pay", 15_000, "alpha", 2026);
+  sheet.w.settings = dearer;
+  assert.equal(adds(sheet, 2026), 15_000);
+  assert.equal(sheet.w.st.admin!.freeSpends!.length, 1, "working it out uses nothing");
+});
+
+test("payout floored at 0: a used one adds what the pay really rises by, sent once", async () => {
+  const x = pays(0, 7);
+  assert.equal((await x.line(2027)).payout, 0);
+  x.use(2027);
+  assert.equal((await x.line(2027)).payout, 10_000);
+  assert.equal((await x.pay("alpha", 10_000, "pay", 2027)).status, 200);
+  assert.deepEqual([x.sent(), x.w.rows.map((w) => [w.amount, w.misses])], [[10_000], [[10_000, 6]]]);
+});
+
+test("the admin's confirm and /freemiss say the amount that season would add", async () => {
+  const x = await inventory();
+  x.row().settings = { ...(x.row().settings as object), activityPayout: { base: 100_000, perMiss: 20_000 } };
+  x.row().settings_rev = Number(x.row().settings_rev) + 1;
+  const asked = (await x.tap(buttons(await x.cmd())[0].custom_id)).message!;
+  assert.match(String(asked.content), /\(20,000 Tickets;/);
+  assert.match((await activityAdminData(x.slug))!.free.holders[0].open[0].effect, /\(20,000 Tickets;/);
 });
 
 test("the payouts tab leaves a used one's money out of Pay all, and hides it for a sheet season", () => {
