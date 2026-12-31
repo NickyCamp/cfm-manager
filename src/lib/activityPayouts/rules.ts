@@ -308,6 +308,8 @@ export function spentOn(r: Pick<PayoutRecord, "aliases" | "status" | "amount" | 
 }
 /** Marks the record of a past-seasons sheet year (owedRows): all of it is for used free misses, none of it a streak bonus. */
 export const SHEET_MARK = "owed:sheet";
+/** How many used free misses a record has paid for: what a row whose user is no longer listed still shows. */
+const spendsPaid = (r: PayoutRecord) => new Set(spentOn(r)).size;
 
 /** The streak bonus a record holds or may hold: sent, marked by hand, or still waiting for an answer. */
 export function recordedBonus(r: Pick<PayoutRecord, "aliases" | "status" | "amount" | "misses" | "pending_amount" | "pending_misses" | "base" | "per_miss">): number {
@@ -347,9 +349,11 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const failed = records.find((r) => r.status === "failed");
     // a paid season keeps the amounts it was paid with: only the activity can change what it's worth
     const rates = first ? { base: first.base, perMiss: first.per_miss } : o.rates;
-    // someone no longer listed: the record keeps the misses paid for, so the free ones it used go back on for the games missed
+    // someone no longer listed: the record keeps the misses paid for, so the free ones it used, from grants or put on afterwards,
+    // go back on for the games missed
     const goneFree = u ? 0 : freeUsed(first || records[0], (first || records[0]).misses);
-    const misses = u ? u.misses : (first || records[0]).misses + goneFree;
+    const goneSpent = u ? 0 : spendsPaid(first || records[0]);
+    const misses = u ? u.misses : (first || records[0]).misses + goneFree + goneSpent;
     // the final season pays no bonus, so none is pending or waiting on it
     const s = u && !o.final ? o.streaks?.get(u.key) : undefined;
     const count = u ? (o.final ? (o.endStreaks ?? o.streaks)?.get(u.key) : s) : undefined;
@@ -360,7 +364,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const bonus = first ? recorded : s?.known ? s.bonus : 0;
     // never more than were missed: a free miss pays nothing by itself
     const free = u ? Math.min(u.free ?? 0, misses) : goneFree;
-    const spent = u ? Math.min(u.spent ?? 0, misses - free) : 0;
+    const spent = u ? Math.min(u.spent ?? 0, misses - free) : goneSpent;
     const endFree = u ? Math.min(u.endFree ?? 0, misses - free - spent) : 0;
     const payout = u && !o.final ? payoutFor(misses - free - spent, rates) + bonus : paid;
     const fromSpends = u && !o.final ? payoutFor(misses - free - spent, rates) - payoutFor(misses - free, rates) : 0;
@@ -444,9 +448,11 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
     const paid = paidRecords.reduce((s, r) => s + r.amount, 0);
     const first = paidRecords[0];
     const failed = records.find((r) => r.status === "failed");
-    const misses = u?.misses ?? 0;
+    // someone no longer on the sheet: what was paid for, all of it used free misses
+    const goneSpent = u ? 0 : spendsPaid(first || records[0]);
+    const misses = u ? u.misses : goneSpent;
     const free = Math.min(u?.free ?? 0, misses);
-    const spent = Math.min(u?.spent ?? 0, misses - free);
+    const spent = u ? Math.min(u.spent ?? 0, misses - free) : goneSpent;
     const endFree = Math.min(u?.endFree ?? 0, misses - free - spent);
     // a season already paid on keeps the amount it was paid with
     const perMiss = first ? first.per_miss : o.perMiss;

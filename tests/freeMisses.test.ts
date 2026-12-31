@@ -20,7 +20,7 @@ import { depsForAdmin, FINAL_WHY, postPayouts, realDeps, SHEET_UNREAD } from "..
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
-import { DEFAULT_RATES, freeUsed, inMarkAll, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
+import { DEFAULT_RATES, freeUsed, remaining, inMarkAll, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { MissesCell, MissesTotal, UsedNote } from "../src/components/league/ActivityPayouts";
@@ -3213,6 +3213,22 @@ test("a past-seasons sheet that can't be read drops its own years only, and says
   paid.w.st.admin = { ...paid.w.st.admin, sheet: { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ name: "Alpha", team: "AAA", ea: "Alpha" }] } as never };
   const old = await paid.view(2026);
   assert.deepEqual([old.sheetNote, old.rows.map((r) => [r.name, r.paid, r.difference, r.canPay, r.canMark])], [SHEET_UNREAD, [["Alpha", 15_000, 0, false, false]]]);
+});
+
+test("a paid row whose user is no longer listed still shows the misses left, marked", async () => {
+  const x = pays(0, 1);
+  x.use(2027);
+  await x.pay("alpha", 100_000, "pay", 2027);
+  x.w.st.history!["2027"] = {};
+  const [r] = (await x.view(2027)).rows;
+  assert.deepEqual([r.key, r.misses, r.spent, remaining(r)], ["", 1, 1, { misses: 0, used: true }]);
+
+  const sheet = pays(1, 0);
+  sheet.use(2026);
+  await sheet.send("pay", 15_000, "alpha", 2026);
+  sheet.w.st.seed!.rows = [];
+  const [s] = (await sheet.view(2026)).rows;
+  assert.deepEqual([s.key, remaining(s)], ["", { misses: 0, used: true }]);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
