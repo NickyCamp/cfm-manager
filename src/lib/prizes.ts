@@ -9,7 +9,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { weekTitle } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
-import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekProtected, weekStartOf } from "@/lib/marketMode";
+import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, rulesForBook, weekProtected, weekStartOf } from "@/lib/marketMode";
 import { prizeProfit } from "@/lib/prizeProfit";
 import { weekTrades } from "@/lib/prizeTrades";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
@@ -105,7 +105,7 @@ export async function awardPrizes(leagueId: string, d: LeagueData, deps: AwardDe
         }
         const start = weekStartOf(settings, b, rules);
         const profit = history ? prizeProfit(history.trades.get(w.user) || [], history.voids, start) : Math.round(w.cash - start);
-        const prize = prizeFor(profit, rules);
+        const prize = prizeFor(profit, rulesForBook(rules, b));
         if (prize <= 0) continue;
         const { error } = await db.from("market_ledger").insert({
           league_id: leagueId, book: b, user_id: w.user, kind: "credit", market_key: key, amount: prize, cost: start, payout: Math.round(w.cash),

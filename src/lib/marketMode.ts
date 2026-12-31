@@ -81,6 +81,17 @@ export const prizeTable = (r: PrizeRules = DEFAULT_PRIZE_RULES) =>
   Array.from({ length: Math.floor(r.cap / PRIZE_STEP) }, (_, i) => ({ tickets: (i + 1) * PRIZE_STEP, profit: prizeThreshold(i + 1, r) }));
 export const PRIZE_TABLE = prizeTable();
 
+/** Playoff rounds (Nick, 2026-12-31): fewer games each round, so the profit needed for the top prize shrinks
+ *  with the games (Wild Card as normal, +9,000 for 15,000; Divisional +6,000; Conference +3,000; Super Bowl
+ *  +1,500) and the per-prop and per-game caps (moneylines included) grow by the same ratio (Divisional ×1.5,
+ *  Conference ×3, Super Bowl ×6). Game-week index: 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
+export const PLAYOFF_SCALE: Record<number, number> = { 18: 1, 19: 1.5, 20: 3, 22: 6 };
+export function rulesForWeek(r: PrizeRules, week: number | null | undefined): PrizeRules {
+  const s = week == null ? 1 : PLAYOFF_SCALE[week] ?? 1;
+  if (s === 1) return r;
+  return { ...r, top: r.top ? Math.round(r.top / s) : 0, perProp: Math.round(r.perProp * s), perGame: Math.round(r.perGame * s) };
+}
+
 /** The balance a weekly book started with. Recorded the first time anyone bets in that week
  *  (settings.prizeWeekStart), so a /prizerules change to the weekly amount applies from the next week nobody
  *  has bet in yet, never halfway through a week. */
@@ -99,6 +110,8 @@ export const weekProtected = (settings: Record<string, unknown> | null | undefin
 export const prizeBook = (season: number, week: number) => (season * 100 + week) * 10 + 2;
 export const isPrizeBook = (b: number) => b > 999_999 && b % 10 === 2;
 export const prizeBookWeek = (b: number) => Math.floor(b / 10) % 100;
+/** The rules for one weekly book: playoff rounds scale (rulesForWeek). */
+export const rulesForBook = (r: PrizeRules, b: number) => rulesForWeek(r, isPrizeBook(b) ? prizeBookWeek(b) : null);
 export const prizeBookYear = (b: number) => Math.floor(b / 1000);
 export const picksBook = (season: number) => season * 10 + 3;
 /** The season a book belongs to, whatever its kind. */

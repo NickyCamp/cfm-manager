@@ -15,7 +15,7 @@ import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
-import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, weekStartOf, weekProtected, type MarketMode, type PrizeRules } from "@/lib/marketMode";
+import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, rulesForBook, weekStartOf, weekProtected, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 
 export const START_CASH = 1000;
@@ -1115,7 +1115,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
       book: b, title: weekTitle(d, 1, prizeBookWeek(b)), start: startOf(b),
       cash: holdingsFailed ? 0 : userId ? Math.floor(cash.get(k2(b, userId)) ?? startOf(b)) : startOf(b),
       inBets: userId ? Math.round(inBets.get(k2(b, userId)) || 0) : 0,
-      profit, prize: why ? 0 : prizeFor(profit, rules), next: why ? null : nextPrize(profit, rules),
+      profit, prize: why ? 0 : prizeFor(profit, rulesForBook(rules, b)), next: why ? null : nextPrize(profit, rulesForBook(rules, b)),
       ...(why ? { unknown: why as "profit" | "balance" } : {}),
     };
   });
@@ -1151,7 +1151,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
       : !read ? "Couldn't read the league's weekly rules just now, so the standard ones are shown. Reload to try again." : undefined,
     positions: viewerPos.map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills, leaderboard,
-    prize: { weeks, rules, bookOfGame, picks, lastPrizes },
+    prize: { weeks, rules: books.length ? rulesForBook(rules, books[0]) : rules, bookOfGame, picks, lastPrizes },
   };
 }
 
