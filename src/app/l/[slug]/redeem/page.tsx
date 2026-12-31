@@ -87,7 +87,7 @@ function Event({ slug, viewer, e, catalog, use }: { slug: string; viewer: string
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>{wheel ? `Your wheel reward: ${mine.option}${mine.flip === "doubled" ? " (doubled)" : mine.flip === "busted" ? " (wiped by the coin flip)" : ""}` : `You picked ${mine.option}`}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} wheelWeek={wheel ? event.useByWeek : undefined} storeCaps={event.storeCaps} />
+          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} wheelWeek={wheel ? event.useByWeek : undefined} storeCaps={event.storeCaps} useBySeason={event.useBySeason} />
         </>
       )}
     </section>

@@ -57,15 +57,28 @@ export function seasonAtPost(now: SeasonNow, week: number): { season: number } |
 /** What an OTA of a wheel that follows the store's caps is refused with when the store's catalog can't be read. */
 export const STORE_CAPS_UNREAD = "Couldn't read the store's OTA caps, which this wheel follows. Try again in a minute.";
 
+/** The store season (1-based) whose rating cap a wheel that follows the store's caps takes (Nick, 2026-12-31): the season it is posted
+ *  for (`useBySeason`, a league year), not the one it was drafted or is used in. `eaYear`: the league year the last season of the
+ *  store's calendar (`starts`) belongs to, so a wheel posted in the playoffs has the next season's cap before the calendar does.
+ *  Undefined: no calendar (no season cap at all), or it can't be told, and then the season of the use decides. */
+export function wheelCapSeason(useBySeason: number | undefined, starts: readonly string[], eaYear: number | null | undefined): number | undefined {
+  if (!starts.length) return undefined;
+  if (useBySeason == null || eaYear == null) {
+    console.error(`redemptions: can't tell the season of a wheel's rating cap (use-by season ${useBySeason ?? "missing"}, league year ${eaYear ?? "unknown"}), so the season of the use decides`);
+    return undefined;
+  }
+  return Math.max(1, starts.length + useBySeason - eaYear);
+}
+
 /** The inventory as a wheel that follows the store's OTA caps goes by it: still no limits; every points item takes the store's season
- *  rating caps, and the limit per rating of the store's item with the same key (none there: the season cap only). The inventory's own
+ *  rating caps (those of season `capSeason`, wheelCapSeason; left out: of the season it is used in), and the limit per rating of the store's item with the same key (none there: the season cap only). The inventory's own
  *  caps don't count. */
-export function storeCapped(catalog: Catalog, store: Catalog): Catalog {
+export function storeCapped(catalog: Catalog, store: Catalog, capSeason?: number): Catalog {
   return {
     ...catalog,
     limits: [],
     seasonCaps: store.seasonCaps,
-    items: catalog.items.map((i) => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: pointsEffect(store, i.key)?.perAttribute ?? null, seasonCap: true } } : i)),
+    items: catalog.items.map((i) => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: pointsEffect(store, i.key)?.perAttribute ?? null, seasonCap: true, ...(capSeason == null ? {} : { capSeason }) } } : i)),
   };
 }
 

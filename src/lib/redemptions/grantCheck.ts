@@ -43,6 +43,8 @@ export type GrantContext = {
   storeCaps?: boolean;
   /** The league's store catalog, for a `storeCaps` wheel. null or left out: it couldn't be read, and no OTA of the wheel is used. */
   store?: Catalog | null;
+  /** The season whose cap such a wheel takes: the one it was posted for (wheel.ts wheelCapSeason). Left out: the season of the use. */
+  capSeason?: number;
 };
 
 export type GrantCheck =
@@ -110,7 +112,7 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
   // the effect saved with the use has the caps of the inventory it goes by (none for an uncapped wheel), so the check against Madden
   // has the same ones
   const storeCaps = Boolean(ctx.wheel && ctx.storeCaps), store = storeCaps ? ctx.store : null;
-  const catalog = !ctx.wheel ? own : store ? storeCapped(own, store) : uncapped(own);
+  const catalog = !ctx.wheel ? own : store ? storeCapped(own, store, ctx.capSeason) : uncapped(own);
   const kind = grantKind(grantKey, catalog);
   if (!kind) return no([`${label} can't be used from the site.`]);
   if (left < 1) return no([`You've used all of your ${label}.`]);
@@ -175,6 +177,6 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
   const effect = checked.details.effect;
   const stepped: UseDetails = key === DEV_STEP_KEY && effect?.kind === "dev" ? { ...checked.details, effect: { ...effect, from: [DEV_STEPS[people[0].dev]] } } : checked.details;
   // the store's season cap isn't the inventory's, which the check against Madden reads: the number is saved with the use
-  const details: UseDetails = store && season >= 1 && effect?.kind === "points" ? { ...stepped, ratingCap: otaSeasonCap(season, catalog) } : stepped;
+  const details: UseDetails = store && season >= 1 && effect?.kind === "points" ? { ...stepped, ratingCap: otaSeasonCap(ctx.capSeason ?? season, catalog) } : stepped;
   return { ok: true, itemKey: key, qty: 1, details };
 }

@@ -79,7 +79,8 @@ export function checkOtaUse(item: string | StoreItem, season: number, allocation
   const rule = pointsEffect(catalog, key);
   if (!rule) return [`${label} isn't an OTA.`];
   const capped = opts.capped !== false, seasonCapped = capped && rule.seasonCap && opts.seasonCap !== false;
-  const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING, perAttribute = capped ? rule.perAttribute : null, errors: string[] = [];
+  const capSeason = rule.capSeason ?? season;
+  const cap = seasonCapped ? otaSeasonCap(capSeason, catalog) : MAX_RATING, perAttribute = capped ? rule.perAttribute : null, errors: string[] = [];
   const allowed = new Set(attributesOf(rule, catalog));
   if (!allocations.length) return [`Say which player gets the ${label} points.`];
   if (allocations.length > rule.maxPlayers) errors.push(`One ${label} can be split across at most ${rule.maxPlayers} player${rule.maxPlayers === 1 ? "" : "s"} (this one has ${allocations.length}).`);
@@ -106,7 +107,7 @@ export function checkOtaUse(item: string | StoreItem, season: number, allocation
       if (perAttribute != null && pts > perAttribute) errors.push(`${attr} (${who}): +${pts} is over the +${perAttribute} limit per attribute for ${label}.`);
       const now = rating(attr);
       if (typeof now !== "number" || !Number.isFinite(now)) { errors.push(`${attr} (${who}): the current rating is missing.`); continue; }
-      if (now + pts > cap) errors.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${seasonCapped ? `season ${season}'s cap of ${cap}` : `the highest rating there is (${cap})`}.`);
+      if (now + pts > cap) errors.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${seasonCapped ? `season ${capSeason}'s cap of ${cap}` : `the highest rating there is (${cap})`}.`);
     }
   }
   if (total > rule.points) errors.push(`${label} gives ${rule.points} points; ${total} were added.`);

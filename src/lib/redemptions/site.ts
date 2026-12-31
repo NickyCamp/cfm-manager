@@ -51,13 +51,13 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
 // ---------- the league's season calendar ----------
 
 /** When the league's seasons start: what the redemption inventory's season limits and season rating cap go by. The store tracker keeps the
- *  calendar; it counts whether or not the store is on. Empty: the league has none. Throws when the settings can't be read: a failed read
- *  must never look like "no calendar" and drop the caps. */
-async function seasonStarts(leagueId: string): Promise<string[]> {
+ *  calendar; it counts whether or not the store is on. Empty: the league has none. `eaYear`: the league year its last season belongs to
+ *  (null: not recorded yet). Throws when the settings can't be read: a failed read must never look like "no calendar" and drop the caps. */
+async function seasonCalendar(leagueId: string): Promise<{ starts: string[]; eaYear: number | null }> {
   const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId).catch((e: Error) => { console.error("redemptions: season calendar", leagueId, e.message); return null; });
   if (!held) throw new RedemptionsUnavailable("Couldn't read the league's season calendar. Try again in a minute.");
-  const starts = (held.settings?.storeTracker as { seasonStarts?: unknown } | undefined)?.seasonStarts;
-  return Array.isArray(starts) ? starts.filter((s): s is string => typeof s === "string") : [];
+  const st = held.settings?.storeTracker as { seasonStarts?: unknown; eaYear?: unknown } | undefined;
+  return { starts: Array.isArray(st?.seasonStarts) ? st.seasonStarts.filter((s): s is string => typeof s === "string") : [], eaYear: Number.isInteger(st?.eaYear) ? (st!.eaYear as number) : null };
 }
 
 /** Deletes a draft, then takes down what it had posted (`unpost`). The post ids go with the row, so they are read first (a draft
@@ -168,6 +168,8 @@ export type ActionDeps = {
   db(leagueId: string): RedemptionDb;
   useDb(leagueId: string): GrantUseDb;
   seasonStarts(leagueId: string): Promise<string[]>;
+  /** The league year the calendar's last season belongs to; null or left out: not recorded (the synced league's year stands in). */
+  eaYear?(leagueId: string): Promise<number | null>;
   /** The league's redemption inventory; null when it can't be read (never throws): redeeming then goes by the built-in one. Left out
    *  (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog | null>;
@@ -183,7 +185,8 @@ export type ActionDeps = {
 export const realActionDeps: ActionDeps = {
   db: (leagueId) => redemptionDb(leagueId),
   useDb: (leagueId) => grantUseDb(leagueId),
-  seasonStarts: (leagueId) => seasonStarts(leagueId),
+  seasonStarts: async (leagueId) => (await seasonCalendar(leagueId)).starts,
+  eaYear: async (leagueId) => (await seasonCalendar(leagueId)).eaYear,
   catalog: (leagueId) => inventoryOrNull(leagueId),
   storeCatalog: (leagueId) => storeCapsCatalog(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
@@ -221,12 +224,13 @@ export type MemberTeam = { team: { id: number; abbr: string; name: string } | nu
 export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
   return answer(async () => {
     if (!team.team) return refuse(403, NO_TEAM_TEXT);
-    const [league, starts, own] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId)]);
+    const [league, starts, own, eaYear] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId), deps.eaYear?.(who.leagueId)]);
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
       season: seasonOk(league?.season) ? league.season : null,
       storeCatalog: async () => (await deps.storeCatalog?.(who.leagueId)) ?? null,
+      eaYear,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use", league.pulledAt) : null,
     });
@@ -337,6 +341,8 @@ export type UseData = {
   /** The member's redeemed uses: what the redemption limits count. */
   uses: RedeemedUse[];
   starts: string[];
+  /** The league year the last of `starts` belongs to: a capped wheel's cap season (wheel.ts wheelCapSeason). */
+  eaYear?: number | null;
   now: string;
   /** The league's redemption inventory: what the page's own checks go by. */
   catalog: Catalog;
@@ -352,7 +358,7 @@ export type RedeemPage =
   | { state: "unavailable"; error: string }
   | { state: "ready"; /** The signed-in user's id (their own), for keying what the page keeps per person. */ viewer: string; events: MemberEvent[]; /** The league's redemption inventory, for what each item does. */ catalog: Catalog; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
 
-async function loadUseData(slug: string, leagueId: string, discordId: string, starts: string[], events: MemberEvent[], catalog: Catalog): Promise<UseData> {
+async function loadUseData(slug: string, leagueId: string, discordId: string, calendar: { starts: string[]; eaYear: number | null }, events: MemberEvent[], catalog: Catalog): Promise<UseData> {
   const db = grantUseDb(leagueId);
   const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && pointsEffect(catalog, h.grantKey) != null));
   const league = await getLeagueData(slug).catch(() => null);
@@ -360,7 +366,7 @@ async function loadUseData(slug: string, leagueId: string, discordId: string, st
   const applied = await db.applied(discordId, league?.pulledAt ?? null);
   const wantsStore = events.some((e) => e.event.storeCaps && e.mine?.held.some((h) => h.left > 0 && !h.expired));
   const store = wantsStore ? { storeCatalog: await storeCapsCatalog(leagueId) } : {};
-  return { ...store, team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
+  return { ...store, team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts: calendar.starts, eaYear: calendar.eaYear ?? (seasonOk(league?.season) ? league.season.year : null), now: new Date().toISOString(), catalog };
 }
 
 /** The inventory the member's page goes by, read only when there is an event or a past use of theirs to describe. */
@@ -382,7 +388,7 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
     let use: UseData | null = null, useError: string | undefined;
     const catalog = await redeemPageCatalog(events, uses, () => inventoryOrDefault(leagueId));
     try {
-      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, await seasonStarts(leagueId), events, catalog);
+      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, await seasonCalendar(leagueId), events, catalog);
     } catch (e) {
       if (!(e instanceof RedemptionsUnavailable || e instanceof StoreUnavailable)) throw e;
       useError = e.message;

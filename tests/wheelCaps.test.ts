@@ -9,9 +9,10 @@ import { HeldGrants } from "../src/components/league/redemptions/HeldGrants";
 import { WheelEditor } from "../src/components/league/redemptions/WheelEditor";
 import { redeemCmd, type RedeemEnv } from "../src/lib/discord/redeemCommands";
 import { loadCalcRedeemed } from "../src/lib/redemptions/calcLoad";
-import { sourcePlan, type CalcGrant, type Redeemed, type ShapeStep, type SourceContext } from "../src/lib/redemptions/calcPlan";
+import { otaShape, sourcePlan, type CalcGrant, type Redeemed, type ShapeStep, type SourceContext } from "../src/lib/redemptions/calcPlan";
 import { loadEvents, loadRedemptions } from "../src/lib/redemptions/db";
 import { checkGrantUse, type GrantContext } from "../src/lib/redemptions/grantCheck";
+import { redeemPort } from "../src/lib/redemptions/discordPort";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { grantUseFor, type ActionDeps, type UseData } from "../src/lib/redemptions/site";
 import { storeCapsCatalog } from "../src/lib/redemptions/storeCaps";
@@ -23,8 +24,10 @@ import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { pointsEffect } from "../src/lib/store/catalogDoc/lookup";
 import type { Catalog } from "../src/lib/store/catalogDoc/types";
 import { RATING_KEY, type UseDetails } from "../src/lib/store/eligibility";
+import { otaSeasonCap } from "../src/lib/store/rules";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { limitRows } from "../src/lib/store/limits";
+import { planOtas, splitLeftover } from "../src/lib/store/plan";
 import type { QueueRow } from "../src/lib/store/queueText";
 import { verifyApplied, type VerifyDeps } from "../src/lib/store/verifyRun";
 import { RATING_KEYS } from "../src/lib/league/ratings";
@@ -298,4 +301,115 @@ test("the editor's box is unticked on a new wheel, and locked with a reason once
   const posted = edit({ publishedAt: POSTED.published_at, storeCaps: true });
   assert.match(box(posted), /disabled="".*checked=""|checked="".*disabled=""/);
   assert.match(posted, /Posted, so this can&#x27;t change\./);
+});
+
+// ---------- whose season's cap: the one the wheel was posted for ----------
+
+// the calendar's third season belongs to league year 2027 (S3, cap 91); a wheel posted in its playoffs runs to 2028, season 4 (cap 95)
+const FOR_S4 = () => capsRow({ use_by_season: 2028 });
+const PLAYOFFS = { year: 2027, stage: 1, week: 19 };
+const S4_STARTS = [...STARTS, "2026-12-05T05:00:00.000Z"];
+
+test("a wheel posted in season 3's playoffs takes season 4's cap, used then or in season 4, and that cap is saved", async () => {
+  for (const when of [{ starts: STARTS, eaYear: 2027, season: PLAYOFFS }, { starts: S4_STARTS, eaYear: 2028, season: { year: 2028, stage: 1, week: 2 } }, { starts: STARTS, eaYear: null, season: PLAYOFFS }]) {
+    const { w, ota } = await holder([FOR_S4()]);
+    assert.match(refusal(await ota(OTA, { AWR: 6 }, when)), /90 \+ 6 = 96 is over season 4's cap of 95/);
+    assert.equal(w.tables.redemption_uses.length, 0);
+    assert.equal(refusal(await ota(OTA, { AWR: 5 }, when)), "allowed"); // past season 3's 91
+    const d = w.tables.redemption_uses[0].details as UseDetails;
+    assert.equal(d.ratingCap, 95);
+  }
+});
+
+test("a wheel posted for season 3 keeps season 3's cap when it is used in season 4", async () => {
+  const { w, ota } = await holder();
+  await w.assign(ME, { reward: SMALL });
+  assert.match(refusal(await ota(OTA, { AWR: 2 }, { starts: S4_STARTS, eaYear: 2028 })), /over season 3's cap of 91/);
+});
+
+test("a posted wheel with no season on it goes by the season of the use, and says so in the log", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const { ota } = await holder([capsRow({ use_by_season: null })]);
+  assert.match(refusal(await ota(OTA, { AWR: 2 }, { eaYear: 2027 })), /over season 3's cap of 91/);
+  assert.match(String(logged.mock.calls[0].arguments[0]), /use-by season missing/);
+});
+
+test("the site's use and /redeem's preview take the posted season's cap too", async () => {
+  const { w } = await holder([FOR_S4()]);
+  const deps: ActionDeps = {
+    db: () => w.rdb, useDb: () => w.useDb, seasonStarts: async () => STARTS, eaYear: async () => 2027, catalog: async () => DEFAULT_REDEMPTION_CATALOG, storeCatalog: async () => DEFAULT_CATALOG,
+    leagueData: async () => null, now: w.now, picked: () => {}, used: () => {},
+  };
+  const port = (eaYear: number | null, d: ActionDeps) => redeemPort({ ...d, eaYear: async () => eaYear, client: w.client, member: async () => ({ ok: false }) as never, team: async () => ({ team: null, players: [] }) });
+  const who = { leagueId: LEAGUE, discordId: ME, userId: "u" };
+  assert.equal((await port(2027, deps).useContext("test", who)).eaYear, 2027);
+  // the tracker hasn't recorded its year yet: the synced league's stands in
+  assert.equal((await port(null, { ...deps, leagueData: async () => ({ season: PLAYOFFS, players: [] }) as never }).useContext("test", who)).eaYear, 2027);
+
+  const env = {
+    port: {
+      who: async () => ({ ok: true, who }),
+      data: async () => ({ events: await loadEvents(LEAGUE, { publishedOnly: true }, w.client), picks: await loadRedemptions(LEAGUE, ME, w.client), uses: [] }),
+      team: async () => ({ team: { id: 1, abbr: "AAA", name: "A" }, players: [...squad().values()] }),
+      catalog: async () => DEFAULT_REDEMPTION_CATALOG, storeCatalog: async () => DEFAULT_CATALOG,
+      useContext: async () => ({ pending: [], applied: [], uses: [], starts: STARTS, eaYear: 2027 }),
+    },
+    slugFor: async () => "test", now: w.now, base: "https://example.test", newId: () => "abcdef01234567890001",
+  } as unknown as RedeemEnv;
+  const said = async (ratings: string) => {
+    const options = [{ name: "item", value: OTA }, { name: "player", value: "1" }, { name: "ratings", value: ratings }];
+    return JSON.stringify(await redeemCmd({ guild_id: CFG.guildId, member: { user: { id: ME } }, data: { name: "redeem", options: [{ type: 1, name: "use", options }] } } as never, "test", env));
+  };
+  assert.match(await said("AWR+6"), /over season 4's cap of 95/);
+  assert.match(await said("AWR+5"), /Use \*\*OTA-XL\*\*/);
+
+  const use = await grantUseFor({ leagueId: LEAGUE, discordId: ME }, "test", { eventId: WHEEL, optionItemId: OTA, requestId: uuid(720), players: [{ id: 1, add: { AWR: 5 } }] },
+    { team: { id: 1, abbr: "AAA", name: "A" }, players: [...squad().values()] }, deps);
+  assert.equal(use.status, 200);
+  assert.equal((w.tables.redemption_uses[0].details as UseDetails).ratingCap, 95);
+});
+
+test("the calculator takes the posted season's cap: what it offers, plans and shares", async () => {
+  const { w } = await holder([FOR_S4()]);
+  const calc = await loadCalcRedeemed(LEAGUE, ME, { playerId: 1, starts: STARTS, eaYear: 2027, now: w.now() }, w.client as never);
+  assert.ok(calc.ok, calc.ok ? "" : calc.error);
+  assert.deepEqual(calc.items.map((i) => i.capSeason), [4, 4]);
+
+  const now = "2026-12-10T00:00:00.000Z";
+  const xl = (capSeason?: number): CalcGrant => ({ eventId: WHEEL, optionItemId: uuid(10), grantKey: "ota_xl", label: "OTA-XL", event: "Spin", useBy: null, week: 10, wheel: true, storeCaps: true, left: 1, ...(capSeason ? { capSeason } : {}) });
+  const p = { id: 1, name: "Player One", pos: "WR", dev: 0, ratings: { AWR: 88, CAT: 70 } };
+  const mate = { id: 2, name: "Player Two", pos: "WR", dev: 0, ratings: { AWR: 92, CAT: 70 } };
+  const ctx = (g: CalcGrant): SourceContext => ({ season: 3, player: p, teammates: [mate], catalog: DEFAULT_CATALOG, held: [], ubIds: {}, limits: [], startDay: false,
+    redeemed: { ok: true, items: [g], catalog: DEFAULT_REDEMPTION_CATALOG, uses: [], starts: STARTS, now, devWaiting: false } });
+  const planned = (g: CalcGrant, pts: number) => otaShape({ position: "WR", ratings: p.ratings, increases: { AWR: pts }, season: 3, catalog: DEFAULT_CATALOG }, ctx(g));
+  const s4 = planned(xl(4), 7);
+  assert.deepEqual([s4.plan.blockers, s4.swapped, s4.plan.items.map((i) => [i.key, i.add])], [[], true, [["grant~0", { AWR: 7 }]]]);
+  assert.match(planned(xl(), 7).plan.blockers.join(" "), /over season 3's cap of 91/);
+
+  const step: ShapeStep = { kind: "ota", key: "ota_xl", label: "OTA-XL", price: 0, add: { AWR: 7 } };
+  const made = sourcePlan([step], ctx(xl(4)))!;
+  assert.equal(made.steps[0].options.find((o) => o.type === "redeemed")!.rules, "Wheel rules: season 4 cap 95, any amount on one rating, no limits");
+  const shared = (g: CalcGrant, pts: number) => {
+    const c = ctx(g), one = sourcePlan([{ ...step, add: { AWR: 2 } }], c, { 0: `redeemed:${g.optionItemId}` })!;
+    return splitLeftover(one.picked.plan, p, mate, { AWR: pts }, 3, one.picked.catalog);
+  };
+  assert.deepEqual(shared(xl(4), 3).blockers, []);
+  assert.match(shared(xl(4), 4).blockers.join(" "), /over season 4's cap of 95/);
+  assert.match(shared(xl(), 3).blockers.join(" "), /over season 3's cap of 91/);
+});
+
+test("a plan of store OTAs and a wheel OTA with another season's cap: the lower cap's goes first and stops there", () => {
+  for (const [capSeason, now, top, low] of [[4, 88, 95, "store"], [2, 84, 91, "wheel"]] as const) {
+    const ota = storeCapped(DEFAULT_REDEMPTION_CATALOG, DEFAULT_CATALOG, capSeason).items.find((i) => i.key === "ota")!;
+    const catalog: Catalog = { ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, { ...ota, key: "grant~0", enabled: false, builtin: false }] };
+    const plan = (AWR: number) => planOtas({ position: "WR", ratings: { AWR: now }, increases: { AWR }, season: 3, catalog, held: { ota: 1, "grant~0": 1 } });
+    const both = plan(top - now);
+    assert.deepEqual(both.blockers, []);
+    // +4 per rating each, so it takes both; the one with the lower cap runs first and never passes it
+    assert.deepEqual(both.items.map((i) => i.key), low === "store" ? ["ota", "grant~0"] : ["grant~0", "ota"]);
+    let rating: number = now;
+    for (const i of both.items) { rating += i.add.AWR ?? 0; assert.ok(rating <= otaSeasonCap(i.key === "ota" ? 3 : capSeason, DEFAULT_CATALOG), `${i.key} takes him to ${rating}`); }
+    assert.equal(rating, top);
+    assert.match(plan(top - now + 1).blockers.join(" "), new RegExp(`over season ${capSeason === 4 ? 4 : 3}'s cap of ${top}`));
+  }
 });

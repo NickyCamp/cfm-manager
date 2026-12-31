@@ -5,6 +5,7 @@ import { OTA_MAX_PLAYERS } from "@/lib/store/catalogDoc/codes";
 import { isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import type { PlayerInfo } from "@/lib/store/eligibility";
+import { otaSeasonCap } from "@/lib/store/rules";
 import { canShareLeftover, heldCounts, increasesFromRatings, noRoom, planDev, planOtas, runSteps, shortOf, splitLeftover, type DevPlan, type OtaPlan, type RunStep } from "@/lib/store/plan";
 import type { CalcMine } from "@/lib/store/site";
 import { devShape, otaShape, shapeOf, sourcePlan, type ShapeStep, type SourceContext, type SourcePlan } from "./calcPlan";
@@ -151,11 +152,13 @@ export function calcPanel(input: PanelInput): Panel {
   if (christmasOn && !empty) blockers.push(`Christmas Bonus rules are local only on this page: this plan ignores season ${season}'s cap of ${cap}, but buying and using still enforce it, so it can't be run from here.`);
   // the second player's points may pass the season cap only on a redeemed item that has none
   const uncapped = mixed != null && base.items.some((it) => { const e = pointsEffect(plan.catalog, it.key); return it.leftover > 0 && e != null && !e.seasonCap && Math.min(OTA_MAX_PLAYERS, e.maxPlayers) > 1; });
+  // or a higher one of its own (a capped wheel reward posted for a later season)
+  const ownCaps = !mixed ? [] : base.items.flatMap((it) => { const e = pointsEffect(plan.catalog, it.key); return it.leftover > 0 && e?.capSeason != null && e.seasonCap ? [otaSeasonCap(e.capSeason, plan.catalog)] : []; });
   const unpicked = Boolean(mixed && !mixed.complete);
   return {
     ...plan, ...rest, redeemedFailed, cost, blockers, empty, unpicked,
     otaLeft: base.leftover - base.items.reduce((a, i) => a + (i.boost ? i.leftover : 0), 0),
     canRun: !empty && !unpicked && blockers.length === 0 && !stale, // not while the items and Tickets shown are out of date
-    effectiveCap: christmasOn || uncapped ? 99 : cap,
+    effectiveCap: christmasOn || uncapped ? 99 : Math.max(cap, ...ownCaps),
   };
 }

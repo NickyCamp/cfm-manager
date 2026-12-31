@@ -9,12 +9,13 @@ import { devWaiting, grantKind } from "./grantCheck";
 import { memberEvents } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import { inventoryOrNull } from "./inventoryDb";
+import { wheelCapSeason } from "./wheel";
 
 export const REDEEMED_UNREAD = "Couldn't load your redeemed items just now, so this plan uses store items only. You can still use them on the Redeem page.";
 /** The calc route has 30 s for everything. */
 const WAIT_MS = 8000;
 
-async function read(leagueId: string, discordId: string, o: { playerId: number; starts: string[]; now: Date }, client: () => SupabaseClient): Promise<CalcRedeemed> {
+async function read(leagueId: string, discordId: string, o: { playerId: number; starts: string[]; eaYear?: number | null; now: Date }, client: () => SupabaseClient): Promise<CalcRedeemed> {
   const none: CalcRedeemed = { ok: true, items: [], catalog: DEFAULT_REDEMPTION_CATALOG, uses: [], starts: o.starts, now: o.now.toISOString(), devWaiting: false };
   const events = await loadEvents(leagueId, { publishedOnly: true }, client);
   if (!events.length) return none;
@@ -29,7 +30,7 @@ async function read(leagueId: string, discordId: string, o: { playerId: number; 
     if (h.left < 1 || h.expired || !["ota", "dev", "dev_step"].includes(grantKind(h.grantKey, catalog) ?? "")) return [];
     return [{
       eventId: event.id, optionItemId: h.optionItemId, grantKey: h.grantKey, label: h.label, event: event.title, useBy: h.useBy, left: h.left,
-      ...(event.useBySuperBowl ? { superBowl: true } : {}), ...(event.kind === "wheel" ? { wheel: true, week: event.useByWeek, ...(event.storeCaps ? { storeCaps: true } : {}) } : {}), ...(h.unlocked ? { unlocked: true } : {}), ...(h.returned ? { returned: true } : {}),
+      ...(event.useBySuperBowl ? { superBowl: true } : {}), ...(event.kind === "wheel" ? { wheel: true, week: event.useByWeek, ...(event.storeCaps ? { storeCaps: true, capSeason: wheelCapSeason(event.useBySeason, o.starts, o.eaYear) } : {}) } : {}), ...(h.unlocked ? { unlocked: true } : {}), ...(h.returned ? { returned: true } : {}),
     }];
   }));
   if (!items.length) return none;
@@ -38,7 +39,7 @@ async function read(leagueId: string, discordId: string, o: { playerId: number; 
 }
 
 export async function loadCalcRedeemed(
-  leagueId: string, discordId: string, o: { playerId: number; starts: string[]; now?: Date; waitMs?: number }, client: () => SupabaseClient = supabaseAdmin,
+  leagueId: string, discordId: string, o: { playerId: number; starts: string[]; eaYear?: number | null; now?: Date; waitMs?: number }, client: () => SupabaseClient = supabaseAdmin,
 ): Promise<CalcRedeemed> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

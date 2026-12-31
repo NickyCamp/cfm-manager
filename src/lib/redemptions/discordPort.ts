@@ -38,11 +38,11 @@ export function redeemPort(d: PortDeps = realDeps): RedeemPort {
     catalog: async (who) => (d.catalog ? d.catalog(who.leagueId) : DEFAULT_REDEMPTION_CATALOG),
     storeCatalog: async (who) => (await d.storeCatalog?.(who.leagueId)) ?? null,
     async useContext(slug, who) {
-      const [starts, league] = await Promise.all([d.seasonStarts(who.leagueId), d.leagueData(slug)]);
+      const [starts, league, eaYear] = await Promise.all([d.seasonStarts(who.leagueId), d.leagueData(slug), d.eaYear?.(who.leagueId)]);
       const db = d.useDb(who.leagueId);
       const [pending, uses] = await Promise.all([db.pending(who.discordId), db.limitUses(who.discordId)]);
       const applied = await db.applied(who.discordId, league?.pulledAt ?? null);
-      return { starts, pending, applied, uses };
+      return { starts, eaYear: eaYear ?? league?.season?.year ?? null, pending, applied, uses };
     },
     waiting: (who) => loadMemberPendingUses(who.leagueId, who.discordId, d.client),
     pick: (who, eventId, optionId) => pickFor(who, { eventId, optionId }, d),

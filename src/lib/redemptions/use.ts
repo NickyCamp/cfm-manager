@@ -11,7 +11,7 @@ import { checkGrantUse, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
-import { asOfUseBy, type SeasonNow } from "./wheel";
+import { asOfUseBy, wheelCapSeason, type SeasonNow } from "./wheel";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
 export const GRANT_PREFIX = "grant:";
@@ -76,6 +76,9 @@ export type UseGrantInput = GrantRequest & {
   /** Reads the store's catalog, asked only for a wheel that follows the store's OTA caps (storeCaps.ts). null, a throw or left out: it
    *  couldn't be read, and no OTA of such a wheel is used. */
   storeCatalog?: () => Promise<Catalog | null>;
+  /** The league year the last season of `starts` belongs to (the store tracker's), for such a wheel's cap season (wheel.ts
+   *  wheelCapSeason). null or left out: the synced league's year (`season`). */
+  eaYear?: number | null;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
 
@@ -114,10 +117,11 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
       const wheel = event.kind === "wheel", storeCaps = wheel && Boolean(event.storeCaps);
       const store = storeCaps ? await Promise.resolve(input.storeCatalog?.()).catch(() => null) : null;
+      const capSeason = storeCaps ? wheelCapSeason(event.useBySeason, input.starts, input.eaYear ?? input.season?.year) : undefined;
       const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
       const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units, as: input.as },
-        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread, ...(wheel ? { wheel } : {}), ...(storeCaps ? { storeCaps, store } : {}) });
+        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread, ...(wheel ? { wheel } : {}), ...(storeCaps ? { storeCaps, store, capSeason } : {}) });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
       if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog, input.fromSite));
 

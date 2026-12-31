@@ -27,6 +27,8 @@ export type CalcGrant = {
   wheel?: boolean; week?: number;
   /** Its wheel follows the store's OTA caps. */
   storeCaps?: boolean;
+  /** The season whose cap it then takes (wheel.ts wheelCapSeason); left out: the season being planned. */
+  capSeason?: number;
   left: number;
 };
 export type Redeemed = {
@@ -118,8 +120,8 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** The inventory this line is used by: a wheel reward has no limits, and no rating caps unless its wheel follows the store's (`store`:
  *  the store's catalog; when that couldn't be read, the panel runs nothing). */
-const rulesFor = (g: Pick<CalcGrant, "wheel" | "storeCaps">, r: Pick<Redeemed, "catalog">, store: Catalog): Catalog =>
-  (!g.wheel ? r.catalog : g.storeCaps ? storeCapped(r.catalog, store) : uncapped(r.catalog));
+const rulesFor = (g: Pick<CalcGrant, "wheel" | "storeCaps" | "capSeason">, r: Pick<Redeemed, "catalog">, store: Catalog): Catalog =>
+  (!g.wheel ? r.catalog : g.storeCaps ? storeCapped(r.catalog, store, g.capSeason) : uncapped(r.catalog));
 
 function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned" | "week">): string {
   if (g.unlocked) return "unlocked by an admin";
@@ -166,7 +168,7 @@ function storeRules(key: string, ctx: Pick<SourceContext, "catalog" | "season" |
 function redeemedRules(g: CalcGrant, key: string, ctx: Pick<SourceContext, "season" | "redeemed" | "catalog">): string {
   const catalog = rulesFor(g, ctx.redeemed, ctx.catalog), ota = pointsEffect(catalog, key), limits = limitNames(catalog, [key, g.grantKey]);
   const seasoned = ctx.redeemed.starts.length > 0 && ctx.season >= 1;
-  const parts = ota ? [ota.seasonCap && seasoned ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, catalog)}` : "no season cap", perRating(ota.perAttribute)] : [];
+  const parts = ota ? [ota.seasonCap && seasoned ? `season ${ota.capSeason ?? ctx.season} cap ${otaSeasonCap(ota.capSeason ?? ctx.season, catalog)}` : "no season cap", perRating(ota.perAttribute)] : [];
   if (g.wheel) return `Wheel rules: ${[...parts, "no limits"].join(", ")}`;
   // the redemption inventory's, the same for every event (the events' own switches are unused since migration 0027)
   return `Redemption rules: ${[...parts, "not counted toward store limits", ...(limits.length ? [`counts toward the redemption ${limits.join(", ")} limit`] : [])].join(", ")}`;

@@ -77,7 +77,7 @@ export function WheelEditor({ slug, items, wheel, locked = false, weekHeld = nul
         <input type="checkbox" checked={posted ? Boolean(wheel!.storeCaps) : storeCaps} disabled={posted} aria-describedby="wh-caps-why" onChange={(e) => setStoreCaps(e.target.checked)} /> Follow the store&apos;s OTA caps
       </label>
       <p className="muted small" id="wh-caps-why">
-        {posted ? "Posted, so this can't change." : "OTAs stop at the store's season cap and limit per rating. Store limits don't count. Locked once posted."}
+        {posted ? "Posted, so this can't change." : "OTAs stop at the store's limit per rating and at the season cap of the season the wheel is posted for (posted in the playoffs or offseason, that's next season). Store limits don't count. Locked once posted."}
       </p>
 
       {weekHeld && (

@@ -166,16 +166,20 @@ export function increasesFromRatings(a: { keys: readonly string[]; target: numbe
 // ---------- the flow: can these OTAs deliver these increases? ----------
 
 /** Splits `demand` (points per attribute) over `bins` (each OTA's points, per-attribute limit and which attributes it takes; all of them
- *  when not said). `room`: the most per attribute the season-capped bins (`capped`) can add between them. Returns points[bin][attribute]
- *  or null. */
-function split(demand: number[], bins: { points: number; per: number; takes?: boolean[]; capped?: boolean }[], room?: number[]): number[][] | null {
-  // the capped bins draw on each attribute through one shared, narrower node; only needed when the season cap can bind
-  const held = room != null && bins.some((b) => b.capped) && demand.some((d, a) => d > room[a]);
-  const A = demand.length, C = held ? A : 0, B = bins.length, N = A + C + B + 2, S = A + C + B, T = S + 1, first = A + C;
+ *  when not said). A bin with a `cap` can't take a rating past it: with `now` (the ratings), what such bins add between them stops
+ *  there. Returns points[bin][attribute] or null. */
+function split(demand: number[], bins: { points: number; per: number; takes?: boolean[]; cap?: number }[], now?: number[]): number[][] | null {
+  // the capped bins draw on each attribute through a shared, narrower node, one per cap, the higher cap's feeding the lower's (there is
+  // more than one only with a wheel reward that takes another season's cap); only needed when a cap can bind
+  const caps = now ? [...new Set(bins.flatMap((b) => (b.cap == null ? [] : [b.cap])))].sort((x, y) => x - y) : [];
+  const roomOf = (l: number, a: number) => Math.max(0, caps[l] - now![a]);
+  const held = caps.length > 0 && demand.some((d, a) => d > roomOf(0, a));
+  const A = demand.length, L = held ? caps.length : 0, C = L * A, B = bins.length, N = A + C + B + 2, S = A + C + B, T = S + 1, first = A + C;
   const cap: number[][] = Array.from({ length: N }, () => new Array(N).fill(0));
   demand.forEach((d, a) => { cap[S][a] = d; });
-  if (held) demand.forEach((_, a) => { cap[a][A + a] = room![a]; });
-  const from = (b: (typeof bins)[number], a: number) => (held && b.capped ? A + a : a);
+  const node = (l: number, a: number) => A + l * A + a;
+  for (let l = 0; l < L; l++) demand.forEach((_, a) => { cap[l === L - 1 ? a : node(l + 1, a)][node(l, a)] = roomOf(l, a); });
+  const from = (b: (typeof bins)[number], a: number) => (held && b.cap != null ? node(caps.indexOf(b.cap), a) : a);
   const most = (b: (typeof bins)[number], a: number) => (b.takes?.[a] === false ? 0 : Math.min(b.per, demand[a]));
   bins.forEach((b, j) => { for (let a = 0; a < A; a++) cap[from(b, a)][first + j] = most(b, a); cap[first + j][T] = b.points; });
   const total = demand.reduce((x, y) => x + y, 0);
@@ -211,7 +215,11 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   const { position, ratings, season, catalog = DEFAULT_CATALOG } = input;
   // the kinds this player can use; a turned-off one only as far as the member holds it
   const usable = otaItems(catalog).filter((k) => positionAllows(position, k.rule.positions) && !k.item.archived && (k.item.enabled || Math.floor(input.held?.[k.key] ?? 0) > 0));
-  const seasonCap = input.noSeasonCap ? MAX_RATING : otaSeasonCap(season, catalog);
+  // a kind's ceiling: the cap of the season being planned, or of its own (a capped wheel reward's: the season the wheel was posted for)
+  const seasonOfKind = (k: OtaKind) => k.rule.capSeason ?? season;
+  const capOf = (k: OtaKind) => (input.noSeasonCap || !k.rule.seasonCap ? MAX_RATING : otaSeasonCap(seasonOfKind(k), catalog));
+  /** The one of `list` that takes a rating highest (all of them season-capped). */
+  const highest = (list: OtaKind[]) => list.reduce((a, b) => (capOf(b) > capOf(a) ? b : a));
   const boosts = boostOptions(catalog, input.held);
   const notes = [...boosts.notes];
   const withNotes = (plan: OtaPlan): OtaPlan => (notes.length ? { ...plan, notes } : plan);
@@ -236,9 +244,9 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     if (typeof now !== "number" || !Number.isFinite(now)) { blockers.push(`${attr} (${RATING_NAMES[attr]}): the current rating isn't in the league data yet, so an OTA can't be planned for it.`); continue; }
     // each OTA has its own ceiling: one with no season cap takes a rating past it, and so does a stat upgrade (what OTAs alone
     // can't reach of it is judged with the upgrades below)
-    const bound = !boosting && takers.every((k) => k.rule.seasonCap), cap = bound ? seasonCap : MAX_RATING;
+    const bound = !boosting && takers.every((k) => k.rule.seasonCap), top = bound ? highest(takers) : null, cap = top ? capOf(top) : MAX_RATING;
     const room = cap - now;
-    if (pts > room) blockers.push(`${attr} (${RATING_NAMES[attr]}): ${now} + ${pts} = ${now + pts} is over ${bound ? `season ${season}'s cap of ${cap}` : `the highest rating there is (${cap})`}${room > 0 ? ` (most +${room})` : ` (already at the cap)`}.`);
+    if (pts > room) blockers.push(`${attr} (${RATING_NAMES[attr]}): ${now} + ${pts} = ${now + pts} is over ${top ? `season ${seasonOfKind(top)}'s cap of ${cap}` : `the highest rating there is (${cap})`}${room > 0 ? ` (most +${room})` : ` (already at the cap)`}.`);
     const n = Math.min(Math.round(pts), Math.max(0, room));
     if (n > 0) planned[attr] = (planned[attr] || 0) + n;
   }
@@ -266,8 +274,8 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   const kinds = usable.filter((k) => chosenKinds.has(k));
   const held = kinds.map(heldOfKind);
   const takes = (k: OtaKind) => attrs.map((a) => k.attributes.has(a));
-  const binOf = (k: OtaKind) => ({ points: k.rule.points, per: per(k), takes: takes(k), capped: k.rule.seasonCap && !input.noSeasonCap });
-  const underCap = attrs.map((a) => Math.max(0, seasonCap - (have(a) as number)));
+  const binOf = (k: OtaKind) => ({ points: k.rule.points, per: per(k), takes: takes(k), ...(k.rule.seasonCap && !input.noSeasonCap ? { cap: capOf(k) } : {}) });
+  const ratingsNow = attrs.map((a) => have(a) as number);
   // no kind is ever needed more times than there are points to put on it, at the most one OTA of that kind can take
   const most = kinds.map((k, j) => { const n = Math.ceil(T / Math.min(k.rule.points, per(k))); return k.item.enabled ? n : Math.min(n, held[j]); });
 
@@ -279,8 +287,9 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   const boosting = attrs.map((a) => boosts.options.some((o) => (o.add[a] ?? 0) > 0));
   /** What OTAs can add to a rating. They go on before any upgrade, so an upgrade takes none of this room. */
   const otaRoom = (i: number) => {
-    const bound = kinds.filter((k) => k.attributes.has(attrs[i])).every((k) => k.rule.seasonCap);
-    return boostOnly[i] ? 0 : Math.max(0, (bound ? seasonCap : MAX_RATING) - (have(attrs[i]) as number));
+    if (boostOnly[i]) return 0;
+    const takers = kinds.filter((k) => k.attributes.has(attrs[i]));
+    return Math.max(0, (takers.every((k) => k.rule.seasonCap) ? capOf(highest(takers)) : MAX_RATING) - (have(attrs[i]) as number));
   };
   /** A rating OTAs alone can't take as far as asked: only a stat upgrade gets the rest. */
   const beyondOtas = demand.map((d, i) => boostOnly[i] || d > otaRoom(i));
@@ -367,7 +376,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
         const score: Candidate["score"] = [short, spend + buyCost, value + price, capacity - need + waste, used + counts.reduce((a, c) => a + c, 0)];
         if (!better(score, best?.score ?? null) || !fits(counts, units)) return;
         const bins = kinds.flatMap((k, j) => new Array(counts[j]).fill(binOf(k)));
-        if (!split(rest, bins, underCap)) return;
+        if (!split(rest, bins, ratingsNow)) return;
         best = { counts: [...counts], boosts: [...boostCounts], score };
         return;
       }
@@ -423,6 +432,10 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     })
     .sort((a, b) => Number(b.fromHeld) - Number(a.fromHeld));
   const open = forOtas(gained);
+  const stopsAt = (attr: string) => {
+    const top = highest(kinds.filter((k) => k.attributes.has(attr)));
+    return `OTAs stop at season ${seasonOfKind(top)}'s cap of ${input.noSeasonCap ? MAX_RATING : otaSeasonCap(seasonOfKind(top), catalog)}`;
+  };
   // what neither the upgrades nor the OTAs can add: said, with what is in the way
   attrs.forEach((a, i) => {
     const got = Math.min(gained[a] ?? 0, demand[i]) + open[i];
@@ -439,12 +452,12 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     const why = full ? ` ${full}` : cut.length ? ` ${[...new Set(cut)].join(", ")}: too many stat upgrades to compare at once. Aim for fewer rating points.` : past ? ` Another would take a rating past ${MAX_RATING}.` : "";
     const what = boostOnly[i]
       ? (got ? `the store's stat upgrades only give +${got} of +${demand[i]} here.` : `no stat upgrade can add +${demand[i]} here.`)
-      : `${got ? `only +${got} of +${demand[i]} can be added here` : `nothing can add +${demand[i]} here`}: OTAs stop at season ${season}'s cap of ${seasonCap}.`;
+      : `${got ? `only +${got} of +${demand[i]} can be added here` : `nothing can add +${demand[i]} here`}: ${stopsAt(a)}.`;
     blockers.push(`${a} (${RATING_NAMES[a]}): ${what}${why}`);
   });
 
   const bins = kinds.flatMap((k, j) => new Array(chosen.counts[j]).fill(null).map(() => k));
-  const alloc = split(open, bins.map(binOf), underCap)!;
+  const alloc = split(open, bins.map(binOf), ratingsNow)!;
   const left = new Map(kinds.map((k, j) => [k.key, held[j]] as const));
   const items: PlanItem[] = bins.map(({ key, item, rule }, j) => {
     const add: Record<string, number> = {};
@@ -454,10 +467,10 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     if (fromHeld) left.set(key, (left.get(key) ?? 0) - 1);
     return { key, label: item.label, price: item.price, fromHeld, add, points, leftover: rule.points - points };
   });
-  // run order: season-capped OTAs first (they can't go on once an uncapped one has passed the cap), then held ones
+  // run order: the lowest season cap first and uncapped OTAs last (one can't go on once another has passed its cap), then held ones
   const order = kinds.map((k) => k.key);
-  const capped = (i: PlanItem) => Number(kinds[order.indexOf(i.key)].rule.seasonCap);
-  items.sort((a, b) => capped(b) - capped(a) || Number(b.fromHeld) - Number(a.fromHeld) || order.indexOf(a.key) - order.indexOf(b.key));
+  const ceiling = (i: PlanItem) => { const k = kinds[order.indexOf(i.key)]; return k.rule.seasonCap ? otaSeasonCap(seasonOfKind(k), catalog) : MAX_RATING + 1; };
+  items.sort((a, b) => ceiling(a) - ceiling(b) || Number(b.fromHeld) - Number(a.fromHeld) || order.indexOf(a.key) - order.indexOf(b.key));
 
   // the rules have the last word: anything checkOtaUse refuses is a blocker, not a plan
   for (const it of items) {
@@ -524,7 +537,15 @@ export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wante
   const refuse = (): OtaPlan => ({ ...plan, blockers: [...plan.blockers, ...bad] });
   const who = b.name || "The second player";
   if (a.id === b.id || [plan.second, ...(plan.more ?? [])].some((s) => s?.id === b.id)) { bad.push("Pick a different player for the leftover: this one is already in the plan."); return refuse(); }
-  const merged = cleanAdd(wanted), seasonCap = noSeasonCap ? MAX_RATING : otaSeasonCap(season, catalog);
+  const merged = cleanAdd(wanted);
+  // as in planOtas: an OTA's own cap season where it has one
+  const seasonOfRule = (rule: PointsEffect) => rule.capSeason ?? season;
+  const capOf = (rule: PointsEffect) => (noSeasonCap ? MAX_RATING : otaSeasonCap(seasonOfRule(rule), catalog));
+  /** The season whose cap is the highest of the season-capped `rules`, and that cap (none: the season being planned). */
+  const topOf = (rules: PointsEffect[]) => {
+    const top = rules.filter((r) => r.seasonCap).sort((x, y) => capOf(y) - capOf(x))[0];
+    return { season: top ? seasonOfRule(top) : season, cap: top ? capOf(top) : noSeasonCap ? MAX_RATING : otaSeasonCap(season, catalog) };
+  };
   // the OTAs whose leftover b can take (an OL-OTA's only if b is an offensive lineman), most leftover first
   const bins = plan.items.flatMap((it, index) => { const rule = pointsEffect(catalog, it.key); return it.leftover > 0 && shareable(rule, b.pos, it) ? [{ it, index, rule, attributes: new Set(attributesOf(rule, catalog)) }] : []; })
     .sort((x, y) => y.it.leftover - x.it.leftover || x.index - y.index);
@@ -536,8 +557,9 @@ export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wante
     const now = b.ratings[attr];
     if (typeof now !== "number" || !Number.isFinite(now)) { bad.push(`${attr} (${who}): the current rating isn't in the league data yet.`); continue; }
     // past the season cap only on an OTA that has none (or under Christmas Bonus rules, which have no season cap)
-    const past = noSeasonCap || bins.some((x) => !x.rule.seasonCap && x.attributes.has(attr)), cap = past ? MAX_RATING : seasonCap;
-    if (now + pts > cap) { bad.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${past ? `the highest rating there is (${cap})` : `season ${season}'s cap of ${cap}`}${cap - now > 0 ? ` (most +${cap - now})` : " (already at the cap)"}.`); continue; }
+    const takers = bins.filter((x) => x.attributes.has(attr)).map((x) => x.rule);
+    const past = noSeasonCap || takers.some((r) => !r.seasonCap), top = topOf(takers), cap = past ? MAX_RATING : top.cap;
+    if (now + pts > cap) { bad.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${past ? `the highest rating there is (${cap})` : `season ${top.season}'s cap of ${cap}`}${cap - now > 0 ? ` (most +${cap - now})` : " (already at the cap)"}.`); continue; }
     demandOf[attr] = pts;
   }
   if (bad.length) return refuse();
@@ -552,10 +574,11 @@ export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wante
     bad.push(`${who} can take ${room} of the leftover points, and ${total} were asked for${olLeft > 0 && !isOffensiveLine(b.pos) ? ` (${olLeft} of the leftover is on an OL-OTA, which is only for offensive linemen)` : ""}.`);
     return refuse();
   }
-  const shareBins = bins.map(({ it, rule, attributes }) => ({ points: it.leftover, per: rule.perAttribute ?? it.leftover, takes: attrs.map((x) => attributes.has(x)), capped: rule.seasonCap && !noSeasonCap }));
-  const flow = split(demand, shareBins, attrs.map((x) => Math.max(0, seasonCap - b.ratings[x])));
+  const shareBins = bins.map(({ it, rule, attributes }) => ({ points: it.leftover, per: rule.perAttribute ?? it.leftover, takes: attrs.map((x) => attributes.has(x)), ...(rule.seasonCap && !noSeasonCap ? { cap: capOf(rule) } : {}) }));
+  const flow = split(demand, shareBins, attrs.map((x) => b.ratings[x]));
   if (!flow) {
-    if (split(demand, shareBins)) bad.push(noSeasonCap ? `Those points would take ${who} past the highest rating there is (${seasonCap}). Put fewer on the ratings near 99.` : `Those points would take ${who} past season ${season}'s cap of ${seasonCap} on an OTA that has it. Put fewer on the ratings near the cap.`);
+    const top = topOf(bins.map((x) => x.rule));
+    if (split(demand, shareBins)) bad.push(noSeasonCap ? `Those points would take ${who} past the highest rating there is (${MAX_RATING}). Put fewer on the ratings near 99.` : `Those points would take ${who} past season ${top.season}'s cap of ${top.cap} on an OTA that has it. Put fewer on the ratings near the cap.`);
     else bad.push(`Those points don't fit the leftover: each OTA puts at most +${Math.max(...bins.map(({ rule }) => rule.perAttribute ?? 0))} on one rating of a player (unless it's an XL), so spread them over more ratings or use fewer.`);
     return refuse();
   }

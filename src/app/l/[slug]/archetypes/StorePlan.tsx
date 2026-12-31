@@ -187,7 +187,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           ) : (
             <>
               <p className="muted small" style={{ margin: 0 }}>
-                {otaLeft} point{otaLeft === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
+                {otaLeft} point{otaLeft === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap !== store.cap ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
                 {second && usable < otaLeft ? ` ${otaLeft - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
