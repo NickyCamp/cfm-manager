@@ -3090,7 +3090,7 @@ test("sheet season: a use recorded on another row's payment isn't paid or marked
   assert.equal((await x.mark("bravo", 15_000, 2026)).status, 200);
   (x.w.rows[0].aliases as string[]).push(`spent:15000:${x.w.st.admin!.freeSpends![0].id}`);
   const r = await x.line(2026);
-  assert.deepEqual([r.payout, r.canPay, r.canMark], [15_000, false, false]);
+  assert.deepEqual([r.payout, r.canPay, r.canMark, r.heldBack], [15_000, false, false, true]);
   assert.match(r.note, /already recorded as paid on another row/);
   assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 409);
   assert.deepEqual(x.sent(), []);

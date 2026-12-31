@@ -828,16 +828,13 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
 /** What can still be counted without the past-seasons sheet. A grant for one of its seasons (from before the tracker's) may have
  *  gone on a miss there, so it's left out rather than moved to a later season's and paid again. A free miss put on one of the sheet's
  *  misses is still gone from its grant. */
-function withoutSheet(st: ActivityState, grants: FreeGrant[], spends: FreeSpend[]): { grants: FreeGrant[]; spends: FreeSpend[] } {
+function withoutSheet(st: ActivityState, grants: FreeGrant[], spends: FreeSpend[]): FreeGrant[] {
   const first = Math.min(...countedByTracker(st));
   const gone = spends.filter((s) => !s.undone && !s.released && s.season < first);
-  return {
-    grants: grants.filter((g) => g.season >= first).map((g) => {
-      const used = gone.filter((s) => s.grant === g.at && s.person === g.person).length;
-      return used ? { ...g, count: Math.max(0, g.count - used) } : g;
-    }),
-    spends: spends.filter((s) => s.season >= first),
-  };
+  return grants.filter((g) => g.season >= first).map((g) => {
+    const used = gone.filter((s) => s.grant === g.at && s.person === g.person).length;
+    return used ? { ...g, count: Math.max(0, g.count - used) } : g;
+  });
 }
 
 /** The free misses ledger. Never throws: when it can't be worked out, none are free and `note` says so. `members`: for the
@@ -861,8 +858,7 @@ export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readon
     const linked = [...accounts.values()].flatMap((tags) => tags.slice(1).map((t) => [tags[0], t] as const));
     let sheetUnread = false;
     const entries = freeEntries(st, d, () => { sheetUnread = true; });
-    const counted = sheetUnread ? withoutSheet(st, grants, spends) : { grants, spends };
-    const ledger = freeLedger(counted.grants, entries, [...marks, ...linked], cycleEnd(st, d), freePins(records, members), counted.spends);
+    const ledger = freeLedger(sheetUnread ? withoutSheet(st, grants, spends) : grants, entries, [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends);
     // nothing is released for good on part of the picture
     return sheetUnread ? { ledger: { ...ledger, idle: new Set<string>() }, note: [note, SHEET_FREE_UNREAD].filter(Boolean).join(" "), sheetUnread } : { ledger, note };
   } catch (e) {
