@@ -416,8 +416,9 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       canPay: open && here && (status === "unpaid" || status === "failed"),
       canPayDifference: open && here && difference > 0 && sameAccount,
       // recording a payment sends nothing, so it's open for someone who has left
-      // and for a difference Pay can't send (another Discord account or none on record, or they've left), so it doesn't show owed forever
-      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
+      // and for a difference Pay can't send (another Discord account or none on record, or they've left), so it doesn't show owed
+      // forever. A used free miss's difference can be sent or recorded, as the admin chooses.
+      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && (spendDue || !(here && sameAccount)))),
     };
   };
   const rows = o.users.map((u) => {
@@ -474,7 +475,8 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
       note: notes.filter(Boolean).join(" "),
       canPay: open && here && (status === "unpaid" || status === "failed"),
       canPayDifference: open && here && difference > 0 && sameAccount,
-      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
+      // everything owed here is a used free miss's, so it can be sent or recorded, as the admin chooses
+      canMark: open && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || difference > 0),
     };
   };
   const rows = o.users.flatMap((u) => {

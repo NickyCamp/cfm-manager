@@ -3125,6 +3125,28 @@ test("the bulk mark by hand leaves a used one's difference on a paid season to i
   assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /const unmarked = view\?\.rows\.filter\(inMarkAll\)/);
 });
 
+test("pay: a used one's difference that could be sent can be marked paid by hand instead, once", async () => {
+  const x = pays(0, 1);
+  await x.pay("alpha", 85_000, "pay", 2027);
+  const a = x.use(2027);
+  assert.deepEqual(pick(await x.line(2027), "canPayDifference", "canMark"), [true, true]);
+  assert.equal((await x.mark("alpha", 15_000, 2027)).status, 200);
+  assert.deepEqual([x.w.rows.map((w) => [w.amount, w.misses]), x.marks(), paidOf(x, a.id)], [[[100_000, 0]], [`spent:100000:${a.id}`], [a.id]]);
+  assert.equal((await x.mark("alpha", 15_000, 2027)).status, 409);
+  assert.equal((await x.send("difference", 15_000, "alpha", 2027)).status, 409);
+  assert.deepEqual(x.sent(), [85_000]);
+});
+
+test("sheet season: a second one's difference can be marked paid by hand too", async () => {
+  const x = pays(2, 0, { grants: [grant("alpha", 2, 2029)] });
+  x.use(2026);
+  await x.send("pay", 15_000, "alpha", 2026);
+  x.use(2026);
+  assert.deepEqual(pick(await x.line(2026), "canPayDifference", "canMark"), [true, true]);
+  assert.equal((await x.mark("alpha", 15_000, 2026)).status, 200);
+  assert.deepEqual([x.w.rows.map((w) => [w.amount, w.misses]), x.sent(), (await x.line(2026)).difference], [[[30_000, 2]], [15_000], 0]);
+});
+
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
   const st = state([]);
   assert.match(spendEffect(st, { activityPayout: { base: 100_000, perMiss: 20_000 } }, 2027), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);
