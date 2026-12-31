@@ -25,6 +25,12 @@ test("settings: pickMoves move too; running it again changes nothing; nothing to
   assert.equal(settingsOnNewTeamIds(s, new Map()), null);
 });
 
+test("settings: the trades approved proposals were recorded as follow the teams", () => {
+  const once = settingsOnNewTeamIds({ proposalPicks: { a: "2027-01-01T00:00:00.000Z:1-2", b: "moves", c: "unmatched" } }, m)!;
+  assert.deepEqual(once.proposalPicks, { a: "2027-01-01T00:00:00.000Z:1001-1002", b: "moves", c: "unmatched" });
+  assert.equal(settingsOnNewTeamIds(once, m), null, "already on the new ids");
+});
+
 test("pick ledger: a recorded pick move still moves the pick after the renumbering", () => {
   const d = smallLeague();
   const [a, b] = d.teams;

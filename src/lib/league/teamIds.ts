@@ -85,16 +85,26 @@ export function remapHistoryTeams(h: LeagueHistory, m: Map<number, number>): Lea
   return { ...h, events: h.events.map((e) => remapEvent(e, m)) };
 }
 
+/** A trade key (`at:idA-idB`) on the new ids; anything else comes back as it is. */
+function remapTradeKey(key: string, r: (id: number) => number) {
+  const cut = key.lastIndexOf(":");
+  const ids = key.slice(cut + 1).split("-").map(Number);
+  return cut >= 0 && ids.length === 2 && ids.every(Number.isFinite) ? `${key.slice(0, cut)}:${ids.map(r).sort((a, b) => a - b).join("-")}` : key;
+}
+
+/** settings.proposalPicks (picks.ts) moved onto the new team ids: the trade keys it names. */
+export function remapProposalPicks(done: Record<string, string>, m: Map<number, number>): Record<string, string> {
+  const r = re(m);
+  return Object.fromEntries(Object.entries(done).map(([id, key]) => [id, remapTradeKey(key, r)]));
+}
+
 /** settings.tradePicks moved onto the new team ids: the trade keys (`at:idA-idB`) and the receiving team ids. */
 export function remapTradePicks(tp: TradePicks | undefined, m: Map<number, number>): TradePicks | undefined {
   if (!tp || !m.size) return tp;
   const r = re(m);
   const out: TradePicks = {};
   for (const [key, got] of Object.entries(tp)) {
-    const cut = key.lastIndexOf(":");
-    const ids = key.slice(cut + 1).split("-").map(Number);
-    const k = cut >= 0 && ids.length === 2 && ids.every(Number.isFinite)
-      ? `${key.slice(0, cut)}:${ids.map(r).sort((a, b) => a - b).join("-")}` : key;
+    const k = remapTradeKey(key, r);
     out[k] = Object.fromEntries(Object.entries(got).map(([team, picks]) => [String(r(Number(team))), picks]));
   }
   return out;

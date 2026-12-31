@@ -7,6 +7,7 @@ import { saveSuspension } from "../src/lib/marketStore";
 import { packChannelsCmd } from "../src/lib/discord/packChannels";
 import { settingsRevAvailable, updateSettings, type SettingsResult } from "../src/lib/leagueSettingsCore";
 import { recordTradePicks } from "../worker/tradePicks";
+import { diffLeague } from "../src/lib/league/history";
 
 const refused: SettingsResult = { ok: false, changed: false, settings: null, error: "write failed" };
 
@@ -44,14 +45,16 @@ test("the worker says so when a synced trade's picks couldn't be saved", async (
   next.players.find((p) => p.id === 101)!.team = 2;
   next.players.find((p) => p.id === 102)!.team = 1;
   const proposals = { x: { id: "x", at: prev.pulledAt, a: "CAR", b: "LA", pa: [101], pb: [102], query: { ka: "2028-1" }, by: "m", picks: { a: [], b: [] }, messageId: null, yes: [], no: [], status: "approved" as const } };
+  const events = diffLeague(prev, next, next.pulledAt, { approved: new Set([101, 102]) });
   const lines: string[] = [];
   const log = (s: string) => { lines.push(s); };
-  assert.equal(await recordTradePicks(proposals, prev, next, log, async () => refused), null);
-  assert.deepEqual(lines, ["- Pick tracker: picks couldn't be saved; record them on the Draft picks page."]);
+  assert.equal(await recordTradePicks(next, events, log, async () => refused), null);
+  assert.deepEqual(lines, ["- Pick tracker: approved trades' picks couldn't be saved; the next sync tries again."]);
 
   const db = fakeLeagues("picks");
+  await updateSettings(db.client(), "picks", (s) => ({ ...s, tradeChannels: { proposals } }));
   lines.length = 0;
-  const saved = await recordTradePicks(proposals, prev, next, log, (mutate) => updateSettings(db.client(), "picks", mutate));
+  const saved = await recordTradePicks(next, events, log, (mutate) => updateSettings(db.client(), "picks", mutate));
   assert.equal(Object.keys((saved as Row).tradePicks as Row).length, 1);
   assert.deepEqual(lines, ["- Pick tracker: picks from 1 approved trade recorded."]);
 });

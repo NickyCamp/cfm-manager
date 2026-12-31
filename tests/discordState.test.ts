@@ -154,6 +154,25 @@ test("trade vote: a picture that can't be downloaded in time doesn't stop the ap
   assert.equal(x.approvals().length, 1);
 });
 
+test("trade vote: picks recorded at approval are noted, so the sync's catch-up leaves them alone", async () => {
+  const x = voting(["a", "b"]);
+  x.trades().proposals!.p1 = { ...x.trades().proposals!.p1, pa: [], pb: [], query: { ka: "2028-1" } };
+  await x.tap();
+  assert.equal((x.settings().pickMoves as unknown[]).length, 1);
+  assert.deepEqual(x.settings().proposalPicks, { p1: "moves" });
+});
+
+test("trade vote: picks written onto a trade a sync had already seen are noted against it", async () => {
+  const x = voting(["a", "b"]);
+  const at = new Date(Date.now() + DAY).toISOString();
+  const event = (p: number, from: number, to: number) => ({ id: `${p}`, kind: "trade", at, wk: { year: 2027, stage: 1, week: 1, title: "Week 2" }, p, name: "A", pos: "WR", age: 25, ovr: 80, dev: 0, from, to });
+  writeData(`${x.slug}.history`, { version: 1, trackedSince: at, events: [event(101, 1, 2), event(102, 2, 1)] });
+  x.trades().proposals!.p1 = { ...x.trades().proposals!.p1, query: { ka: "2028-1" } };
+  await x.tap();
+  assert.deepEqual(Object.keys(x.settings().tradePicks as Row), [`${at}:1-2`]);
+  assert.deepEqual(x.settings().proposalPicks, { p1: `${at}:1-2` });
+});
+
 // ---------- /set ----------
 
 test("/set: a save that fails renames, posts and settles nothing", async () => {

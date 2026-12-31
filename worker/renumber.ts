@@ -3,7 +3,7 @@
 // no team has any more (every team would look like it owns its own picks again), results an admin forced with /set would
 // name no team, and the activity counts would lose who played.
 
-import { remapPickMoves, remapTradePicks } from "../src/lib/league/teamIds";
+import { remapPickMoves, remapProposalPicks, remapTradePicks } from "../src/lib/league/teamIds";
 import type { TradePicks } from "../src/lib/league/history";
 import type { PickMove } from "../src/lib/league/picks";
 import type { ForcedGames } from "../src/lib/discord/forceResult";
@@ -47,13 +47,15 @@ export function settingsOnNewTeamIds(s: Record<string, unknown>, m: Map<number, 
   if (!m.size) return null;
   const tp = s.tradePicks as TradePicks | undefined;
   const moves = s.pickMoves as PickMove[] | undefined;
+  const done = s.proposalPicks as Record<string, string> | undefined;
   const forced = s.forcedGames as ForcedGames | undefined;
   const activity = s.activity as ActivityState | undefined;
   const cpu = s.cpuGames;
-  if (!tp && !moves?.length && !forced && !activity && !cpu) return null;
+  if (!tp && !moves?.length && !done && !forced && !activity && !cpu) return null;
   const out = { ...s };
   if (tp) out.tradePicks = remapTradePicks(tp, m);
   if (moves?.length) out.pickMoves = remapPickMoves(moves, m);
+  if (done) out.proposalPicks = remapProposalPicks(done, m);
   if (forced) out.forcedGames = movedForces(forced, m);
   if (activity) out.activity = movedActivity(activity, m);
   if (cpu) out.cpuGames = movedCpuGames(cpu, m);

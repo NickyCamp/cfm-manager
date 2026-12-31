@@ -426,7 +426,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   const built = await buildLeague(lg, files, log, approvedTradePlayers(lg.settings?.tradeChannels), saveRaw, MODE === "force");
   if (built) await postDiscordUpdates(lg, built.prev, built.data, log, clock);
   if (built) {
-    const picked = await recordTradePicks(lg.settings?.tradeChannels?.proposals, built.prev, built.data, log, (mutate) => updateSettings(db, lg.id, mutate));
+    const picked = await recordTradePicks(built.data, built.history.events, log, (mutate) => updateSettings(db, lg.id, mutate));
     if (picked) lg.settings = picked as League["settings"];
   }
   if (built) await postTradeTransactions(lg, built.prev, built.data, log, clock);

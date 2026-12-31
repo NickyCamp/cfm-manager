@@ -21,7 +21,7 @@ export function approvedTradePlayers(st: Pick<TradeChannels, "proposals"> | null
 }
 
 /** Trades seen in this sync (players who moved directly between the same two teams), each with the
- *  admin-approved proposal it matches, if any. Also used by the worker to give the pick tracker their picks. */
+ *  admin-approved proposal it matches, if any. */
 export function syncedTrades(prev: LeagueData | null, next: LeagueData, proposals: TradeChannels["proposals"]) {
   if (!prev || prev.pulledAt === next.pulledAt) return [];
   const teams = new Map(next.teams.map((t) => [t.id, t]));

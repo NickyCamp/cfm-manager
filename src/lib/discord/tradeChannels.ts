@@ -18,7 +18,7 @@ import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import { buildTradeData, parseTrade } from "@/lib/league/tradeData";
 import { loadPickLedger, ownedPicks } from "@/lib/league/pickLedgerLoad";
-import { planApprovalPicks, type PickMove } from "@/lib/league/picks";
+import { planApprovalPicks, type PickMove, type ProposalPicks } from "@/lib/league/picks";
 import type { TradePicks } from "@/lib/league/history";
 import { overCap, parsePickParam, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
@@ -556,15 +556,19 @@ async function recordApprovedPicks(leagueId: string, slug: string, p: TradePropo
     const plan = d && (picksOnly || hist) ? planApprovalPicks(p, d.teams, hist?.events || [], (row?.settings?.tradePicks as TradePicks | undefined) || {}) : null;
     if (!plan) return picksOnly ? "picks-manual" : "none"; // with players, a later sync records them
     const r = await updateLeagueSettings(leagueId, (s) => {
+      // noted as recorded, so a commissioner undoing it isn't undone by the next sync's catch-up (planPickCatchUp)
+      const done = (value: string) => { s.proposalPicks = { ...(s.proposalPicks as ProposalPicks | undefined), [p.id]: value }; };
       if (plan.kind === "moves") {
         const list = ((s.pickMoves as PickMove[] | undefined) || []).filter((m) => m.ref !== p.id);
         s.pickMoves = [...list, ...plan.moves];
+        done("moves");
         return s;
       }
       const all = { ...((s.tradePicks as TradePicks | undefined) || {}) };
       if (all[plan.key]) return null; // never replace picks a commissioner (or the worker) already recorded
       all[plan.key] = plan.got;
       s.tradePicks = all;
+      done(plan.key);
       return s;
     });
     if (!r.ok) { console.error("approved picks not recorded", r.error); return picksOnly ? "picks-manual" : "none"; }
