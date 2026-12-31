@@ -17,7 +17,7 @@ import { helpReply } from "../src/lib/discord/help";
 import { runCommand } from "../src/lib/discord/handlers";
 import type { Member, PayoutRecord } from "../src/lib/activityPayouts/rules";
 import { depsForAdmin, FINAL_WHY, postPayouts, realDeps } from "../src/lib/activityPayouts/api";
-import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
+import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
 import { DEFAULT_RATES, freeUsed, inPayAll, offersPlaysAs, payoutRows, recordedBonus } from "../src/lib/activityPayouts/rules";
@@ -2996,6 +2996,33 @@ test("pay: a payment or a mark that takes in a used one waits its turn with an u
   for (const out of [await x.send("pay", 15_000, "alpha", 2026), await x.mark("alpha", 15_000, 2026)]) assert.deepEqual([out.status, out.body.error], [409, PAYMENT_BUSY]);
   assert.equal(x.w.rows.length, 0);
   assert.equal((await x.send("pay", 100_000, "alpha", 2027)).status, 200);
+});
+
+test("pay: a season's payment notes its own season's used ones only", async () => {
+  const x = pays(1, 1, { grants: [grant("alpha", 2, 2029)] });
+  const a = x.use(2026), b = x.use(2027);
+  assert.equal((await x.pay("alpha", 100_000, "pay", 2027)).status, 200);
+  assert.deepEqual([x.marks(), paidOf(x, a.id), paidOf(x, b.id)], [[`spent:100000:${b.id}`], [], [b.id]]);
+});
+
+test("pay: a bonus marked by hand doesn't take the miss's pay as sent", async () => {
+  const x = pays(0, 1);
+  x.w.settings = THREE_UP;
+  await x.pay("alpha", 85_000, "pay", 2027);
+  x.use(2027);
+  x.w.noWallet = true;
+  assert.equal((await bonusMarkOf(x, 10_000, 2027)).status, 200);
+  assert.deepEqual([x.marks(), (await x.line(2027)).difference], [[], 15_000]);
+});
+
+test("sheet season: two sheet rows of one person are one, and a payment stays listed once their row is gone", async () => {
+  const x = pays(1, 0);
+  x.w.st.seed!.rows.push({ ...sheetRow("Alpha2", "BBB", [2]), ea: "Alpha" });
+  assert.deepEqual(sheetUsers(x.w.st, x.w.d, 2026).map((u) => [u.key, u.missed, u.teams]), [["alpha", 3, ["AAA", "BBB"]]]);
+  x.use(2026);
+  await x.send("pay", 15_000, "alpha", 2026);
+  x.w.st.seed!.rows = [];
+  assert.deepEqual((await x.view(2026)).rows.map((r) => [r.name, r.paid, r.status, r.canPay, r.canPayDifference]), [["Alpha", 15_000, "paid", false, false]]);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
