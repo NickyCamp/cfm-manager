@@ -592,6 +592,34 @@ test("/set disconnect winner changed on a playoff game while off says nothing ab
   assert.match(r.said, /Disconnect winner set: \*\*Miami Dolphins\*\* \(for tracking\)\./);
 });
 
+// what the tracker says when it couldn't do its part is kept: only its "playoffs don't count" sentence would be said twice
+test("/set on a playoff game while off keeps the tracker's busy and couldn't-check notes", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const [kind, games, args] of SETS) {
+    const busy = setting({ activityPlayoffs: false });
+    await busy.sync();
+    edit(busy, (s) => { s.lock_activity = new Date().toISOString(); });
+    assert.match((await slashSet(busy, 4, kind, data(18, games), args)).reply, /Activity tracking was busy/, kind);
+    const unread = setting({ activityPlayoffs: false });
+    await unread.sync();
+    unread.use({ ...data(18, games), overlaysUnread: true });
+    const reply = await setForce(unread.lg() as never, data(18, games), { game: 4, kind, team: "team" in args ? args.team : null, activity: "activity" in args ? args.activity : undefined, by: "an admin" });
+    assert.match(reply, /Activity tracking couldn't be checked just now/, kind);
+  }
+});
+
+test("/set on a playoff game while off keeps the couldn't-update note", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const [kind, games, args] of SETS.filter(([k]) => k !== "played")) {
+    const x = setting({ activityPlayoffs: false });
+    // game 4 was played, so there's a record of it for the /set to change
+    x.use(data(18, { g4: { final: true } }));
+    await x.sync();
+    x.failSave(x.changes("activity"));
+    assert.match((await slashSet(x, 4, kind, data(18, games), args)).reply, /The activity tracker couldn't be updated just now/, kind);
+  }
+});
+
 test("/set on a regular season game while off still says, posts and redraws as before", async () => {
   const x = setting({ activityPlayoffs: false });
   await x.sync();

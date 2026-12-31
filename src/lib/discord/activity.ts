@@ -161,6 +161,8 @@ function withPlayoffRule(st: ActivityState, settings: Record<string, unknown> | 
   return rest;
 }
 export const PLAYOFFS_OFF = " Playoff games don't count for activity in this league.";
+/** activityAfterForce's answer for a reply that has already said a playoff game doesn't count: its other notes are kept. */
+export const afterForceNote = (off: boolean, after: string) => (off && after === PLAYOFFS_OFF ? "" : after);
 /** Whether /set should say a game counts for nothing: a playoff one, with playoffs switched off. */
 export const playoffGameOff = (settings: Record<string, unknown> | null | undefined, g: Pick<Game, "stage" | "week">) =>
   !playoffsCount(settings) && g.stage === 1 && g.week > REG_SEASON_LAST_WEEK;

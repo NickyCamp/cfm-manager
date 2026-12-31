@@ -18,7 +18,7 @@ import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { readGameChannels } from "./gameChannels";
 import type { LinkedLeague } from "./links";
 import { dc } from "./rest";
-import { activityAfterForce, activityTeams, PLAYOFFS_OFF, playoffGameOff } from "./activity";
+import { activityAfterForce, activityTeams, afterForceNote, PLAYOFFS_OFF, playoffGameOff } from "./activity";
 
 // "dc" (/set disconnect, Nick 2026-11-19): the game disconnected and the users won't replay it, so both
 // get a game played even if it sims. Its bets are voided like a force's (Nick: "Disconnects should also void
@@ -255,9 +255,9 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
   }
   await settleNow(lg);
   const counted = acts.length ? ` Activity: a game played for ${acts.map((t) => `${t.abbr}${t.user ? ` (${t.user})` : ""}`).join(" and ")}.` : missLine;
-  // the tracker's record is kept up either way; off, its answer would only say the same again
+  // the tracker's record is kept up either way
   const after = await activityAfterForce(lg.slug, g.id);
-  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out${vsCpu}.${off ? PLAYOFFS_OFF : counted}${note}${off ? "" : after} Undo with \`/set remove\`.`;
+  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out${vsCpu}.${off ? PLAYOFFS_OFF : counted}${note}${afterForceNote(off, after)} Undo with \`/set remove\`.`;
 }
 
 /** /set disconnect: both users get a game played; the result stands as EA reports it. Replaces a force on the game.
@@ -293,7 +293,7 @@ async function setDisconnect(lg: LinkedLeague, d: LeagueData, pick: Pick, by: st
   await settleNow(lg); // void its bets right away
   const after = await activityAfterForce(lg.slug, g.id);
   const result = off ? `${PLAYOFFS_OFF.trim()} Its bets are voided (stakes back).` : "Both users get a game played for activity, even if it sims, and its bets are voided (stakes back).";
-  return `**Disconnect** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}${winner ? `, winner ${winner.abbr}` : ""}. ${result}${prev && prev.kind !== "dc" ? ` Replaced the ${describeForce(d, prev)}.` : ""}${note}${off ? "" : after} Undo with \`/set remove\`.`;
+  return `**Disconnect** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}${winner ? `, winner ${winner.abbr}` : ""}. ${result}${prev && prev.kind !== "dc" ? ` Replaced the ${describeForce(d, prev)}.` : ""}${note}${afterForceNote(off, after)} Undo with \`/set remove\`.`;
 }
 
 /** /set played: the game was played by both users but EA never said so before the advance (activity showed it
@@ -315,7 +315,7 @@ async function setPlayed(lg: LinkedLeague, d: LeagueData, pick: Pick, by: string
   const off = playoffGameOff(lg.settings, g);
   const after = await activityAfterForce(lg.slug, g.id);
   const result = off ? `/audit includes it; bets stand.${PLAYOFFS_OFF}` : `It counts as a game played${users.length ? ` for ${users.join(" and ")}` : ""} and /audit includes it; bets stand.`;
-  return `**Played** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} ${g.as} @ ${home.abbr} ${g.hs}. ${result}${prev ? ` Replaced the ${describeForce(d, prev)} (bets it voided stay refunded).` : ""}${note}${off ? "" : after} Undo with \`/set remove\`.`;
+  return `**Played** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} ${g.as} @ ${home.abbr} ${g.hs}. ${result}${prev ? ` Replaced the ${describeForce(d, prev)} (bets it voided stay refunded).` : ""}${note}${afterForceNote(off, after)} Undo with \`/set remove\`.`;
 }
 
 export async function removeForce(lg: LinkedLeague, d: LeagueData, a: { game: unknown }): Promise<string> {
