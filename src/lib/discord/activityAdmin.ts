@@ -12,7 +12,7 @@
 //  - Free misses (Nick, 2026-12-30): prizes that each cancel a miss for the payout and the No Miss streak
 //    (activityPayouts/freeMisses.ts). Granted and removed here; what's still held shows here too.
 //  - A held free miss put on an old miss (freeMiss.ts), for a member; and undoing one, which only admins can.
-//  - Playoffs: whether playoff games count for activity (leagues.settings.activityPlayoffs; switched on the panel's Activity tab).
+//  - Playoffs: how playoff games count for activity (leagues.settings.activityPlayoffs; picked on the panel's Activity tab).
 //  - Final season of the cycle: it has no payout, and once it's over the free misses still held clear earlier misses (numbers only).
 // Everything is saved in leagues.settings.activity.admin (activity.ts reads it), logged, noted in
 // #activity-tracker-week, and the counts and charts are redone right away.
@@ -23,7 +23,7 @@ import { leagueBySlug } from "./links";
 import { grantsOf, isGrant, isSpend, MAX_FREE, spendsOf, type FreeGrant, type FreeSpend } from "@/lib/activityPayouts/freeMisses";
 import { outside, seasonName, spendAdds, spendEffect, spendEnv, spendFreeMiss, type Outside } from "./freeMiss";
 import { PAYMENT_BUSY, paidSpends, payoutLock } from "@/lib/activityPayouts/paidOn";
-import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow, type Written } from "./activity";
+import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, PLAYOFF_RULE, readActivity, seasonList, type ActivityAdmin, type ActivityState, type PlayoffChoice, type Sheet, type SheetRow, type Written } from "./activity";
 import { LOCK_UNREAD } from "./lock";
 
 const MAX_WEEK = 23; // stage-1 weeks: regular season 0–17, playoffs after
@@ -43,8 +43,8 @@ export type ActivityAdminData = {
   tags: string[];
   games: { id: number; w: number; final: boolean; score: string | null; sides: { abbr: string; who: string | null; s: "P" | "M" | null; fix: "P" | "M" | "none" | null }[] }[];
   log: NonNullable<ActivityAdmin["log"]>;
-  /** Whether playoff games count for activity. */
-  playoffs: boolean;
+  /** How playoff games count for activity. */
+  playoffs: PlayoffChoice;
   free: {
     /** Who can be granted one. */
     people: { key: string; name: string; team: string }[];
@@ -98,7 +98,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
         const t = d.teams.find((x) => x.id === id)!;
         const x = rec?.by[String(id)];
         const fix = (st.admin?.fixes || []).find((f) => f.game === String(g.id) && f.year === year && f.team === t.abbr)?.s ?? null;
-        return { abbr: t?.abbr ?? "?", who: x ? activityView.personOf(st, d, id, x.u, rec!.wk).name : null, s: x && !activityView.notCounted(st, rec!.wk) ? x.s : null, fix };
+        return { abbr: t?.abbr ?? "?", who: x ? activityView.personOf(st, d, id, x.u, rec!.wk).name : null, s: x && activityView.countsSide(st, rec!.wk, x.s) ? x.s : null, fix };
       }),
     };
   });
@@ -110,7 +110,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
     changes: (st.admin?.changes || []).map((c) => ({ ...c, label: `${c.team} → ${c.name} from ${c.year} ${wkLabel(d, c.week)}${c.before ? ` (earlier games: ${c.before})` : ""}` })),
     cpu: (st.admin?.cpu || []).map((c) => ({ ...c, label: `${c.team} CPU ${c.year} ${wkLabel(d, c.from)}${c.to == null ? " on" : c.to === c.from ? " only" : ` to ${wkLabel(d, c.to)}`}` })),
     fixes: (st.admin?.fixes || []).map((f) => ({ ...f, label: `${gameName(f.game)} · ${f.team}: ${f.s === "P" ? "played" : f.s === "M" ? "missed" : "doesn't count"}` })),
-    games, log: st.admin?.log || [], free, playoffs: !st.playoffsOff,
+    games, log: st.admin?.log || [], free, playoffs: st.playoffRule ?? "all",
     users: activityView.cycleRows(d, st).rows.filter((r) => r.key).map((r) => ({ key: r.key!, name: r.user, tag: r.tag ?? null, team: r.teamAbbr, renamed: Boolean(st.admin?.display?.[r.key!]) }))
       .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name)),
     tags: [...new Set([...d.teams.map((t) => t.user), ...Object.values(st.owners || {}), ...Object.values(st.games).flatMap((r) => Object.values(r.by).map((x) => x.u))]
@@ -208,6 +208,9 @@ export const UNDO_PAID = "A payment already included the pay or streak bonus thi
 export const GRANT_PAID = "A payment already included the pay or streak bonus a free miss from this grant added, so it can't be removed.";
 export const PAID_UNCHECKED = "Couldn't check the payments just now, so nothing was changed. Try again in a minute.";
 export const ENTRY_UNREAD = "A saved free miss entry can't be read, so the payments can't be checked and nothing was changed. Remove that entry first.";
+
+/** A playoff choice sent by the panel, or undefined. */
+const playoffPick = (x: unknown) => (typeof x === "string" && Object.hasOwn(PLAYOFF_RULE, x) ? (x as PlayoffChoice) : undefined);
 
 /** POST { action: "activity", op, ... } from the admin panel. */
 export async function activityAdminAction(slug: string, by: string, b: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
@@ -309,7 +312,10 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         if (s !== "auto") A.fixes.push({ game: String(g.id), year, team: t.abbr, s: s as "P" | "M" | "none", at, by });
         dirty(st, [String(g.id)]);
         const name = `${teamAbbr(d, g.away)} @ ${teamAbbr(d, g.home)} (${wkLabel(d, g.week)})`;
-        const off = activityView.notCounted(st, activityView.wkOf(g.stage, g.week)) ? " Playoff games don't count for activity right now, so this changes no count." : "";
+        const rule = activityView.ruleFor(st, activityView.wkOf(g.stage, g.week));
+        const off = !rule.played && !rule.missed ? " Playoff games don't count for activity right now, so this changes no count."
+          : s === "P" && !rule.played ? " Playoff games played don't count for activity right now, so this adds no game played."
+            : s === "M" && !rule.missed ? " Playoff misses don't count for activity right now, so this adds no miss." : "";
         return (s === "auto" ? `${name}: ${t.abbr}'s side counts the usual way again.` : `${name}: ${t.abbr}'s side is set to **${s === "P" ? "played" : s === "M" ? "missed" : "doesn't count"}**.`) + off;
       }
       case "sheet": {
@@ -395,10 +401,11 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         return `**${season.label}** (${season.year}) is marked as the cycle's final season: it has no payout, and once it's over, free misses still held clear earlier misses (numbers only).`;
       }
       case "playoffs": {
-        if (typeof b.on !== "boolean") return { error: "Say whether playoff games count." };
-        if (b.on === !st.playoffsOff) return { error: `Playoff games already ${b.on ? "count" : "don't count"}. Reload the page.` };
-        if (b.on) delete st.playoffsOff; else st.playoffsOff = true;
-        return b.on ? "Playoff games **count** for activity again: the saved ones are back in the counts." : "Playoff games **don't count** for activity now: no game played and no miss. Regular season only.";
+        const choice = playoffPick(b.choice);
+        if (!choice) return { error: "Pick how playoff games count." };
+        if (choice === (st.playoffRule ?? "all")) return { error: "That's already how playoff games count. Reload the page." };
+        if (choice === "all") delete st.playoffRule; else st.playoffRule = choice;
+        return PLAYOFF_RULE[choice].saved;
       }
       default:
         return { error: "Unknown activity action." };
@@ -407,5 +414,5 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
     settings = lg.settings || {};
     read = await outside(lg.id, spendEnv);
     return write();
-  }, { error: LOCK_UNREAD }) : undefined, op === "playoffs" && typeof b.on === "boolean" ? { playoffs: b.on } : {});
+  }, { error: LOCK_UNREAD }) : undefined, op === "playoffs" ? { playoffs: playoffPick(b.choice) } : {});
 }

@@ -29,9 +29,7 @@ test("a run's returned notes are built from counts, week names and that note", (
   // two of them: a wrap-up Discord wouldn't take, and one dropped (week names only); one for what the charts' draw found
   assert.equal(notes.length, 6);
   assert.ok(notes.some((l) => l.includes("notes.push(recountNote(d, g))")));
-  // the notes made elsewhere and pushed there: the charts' and the rollover's
+  // the notes made elsewhere and pushed there: the charts'
   const made = source.slice(source.indexOf("function chartsDrawn("), source.indexOf("const endedFor"));
-  const rollover = source.split("\n").filter((l) => l.includes("playoff misses couldn't be recorded"));
-  assert.equal(rollover.length, 1);
-  for (const l of [...notes, ...rollover, ...made.split("\n")]) assert.doesNotMatch(l, /label\(|\.user\b|\.name\b/);
+  for (const l of [...notes, ...made.split("\n")]) assert.doesNotMatch(l, /label\(|\.user\b|\.name\b/);
 });

@@ -4,7 +4,7 @@
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
 import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
-import { markLeftLeague, markPlaysAs, playoffsCount, readActivity, safeFreeLedger, seasonUsers, seasonYears, sheetUsers, sheetYears, unwrappedWeeks, readFree, type ActivityState } from "@/lib/discord/activity";
+import { markLeftLeague, markPlaysAs, playoffChoice, readActivity, safeFreeLedger, seasonUsers, seasonYears, sheetUsers, sheetYears, unwrappedWeeks, readFree, type ActivityState, type PlayoffChoice } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
 import { LOCK_UNREAD, withLeagueLock } from "@/lib/discord/lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -27,8 +27,8 @@ export type PayoutView = {
   payable: boolean;
   /** The cycle's last season: it has no payout. */
   final: boolean;
-  /** Whether playoff games count for activity (the league's switch). */
-  playoffs: boolean;
+  /** How playoff games count for activity (the league's choice). */
+  playoffs: PlayoffChoice;
   /** A past-seasons sheet year, paid by hand before the site: only free misses used on its old misses are owed, sent or marked a
    *  row at a time (no Pay all). */
   owed: boolean;
@@ -181,7 +181,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const { st, d, settings, confirmed } = await deps.league(slug);
   const rates = ratesOf(settings);
   const on = postingOn(settings);
-  const playoffs = playoffsCount(settings);
+  const playoffs = playoffChoice(settings);
   const streak = streakCfgOf(settings, slug);
   if (!st || !d) {
     // tracking is set up but there's no data to read: not the same as not set up

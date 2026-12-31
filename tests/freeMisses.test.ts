@@ -446,7 +446,7 @@ test("order: miss, rollover, then a grant for that past season only", async () =
   assert.deepEqual([x.of(), x.of("user3", 2028)], [[1, 1], [0, 1]]);
 });
 
-test("a playoff miss never uses one, this season or after the rollover", async () => {
+test("a playoff miss uses one like any other, this season and after the rollover", async () => {
   const x = tracked();
   await x.sync();
   await x.fix("P");
@@ -455,10 +455,10 @@ test("a playoff miss never uses one, this season or after the rollover", async (
   st.wrapped.push("1:19");
   x.row().settings_rev = Number(x.row().settings_rev) + 1; // edited behind the tracker's back: not its cached copy
   await x.add("user3", 2);
-  assert.deepEqual(x.of(), [0, 2]);
+  assert.deepEqual(x.of(), [1, 1]);
   await rollOver(x);
-  assert.deepEqual(x.st().historyPlayoffMisses, { 2027: { user3: 1 } });
-  assert.deepEqual(x.of(), [0, 2]);
+  assert.equal(x.st().historyPlayoffMisses, undefined);
+  assert.deepEqual(x.of(), [1, 1]);
 });
 
 /** What a picture says, cell by cell. */
@@ -1214,24 +1214,24 @@ function playoffs() {
   return { st, d, free };
 }
 
-test("playoff weeks start after week index 17, and a playoff game that was played takes nothing off", () => {
+test("a playoff miss uses one while the season is counted and after it's kept", () => {
   const x = playoffs();
-  assert.equal(x.free(), 1, "the miss at 1:17 uses one, the one at 1:18 doesn't");
+  assert.equal(x.free(), 2, "the miss at 1:17 and the playoff one at 1:18");
   assert.equal(keepSeason(x.st, x.d), true);
   Object.assign(x.st, { season: 2028, games: {}, wrapped: [] });
   x.d.season.year = 2028;
-  assert.deepEqual(x.st.historyPlayoffMisses, { "2027": { alpha: 1 } });
-  assert.equal(x.free(), 1, "after the rollover");
+  assert.equal(x.st.historyPlayoffMisses, undefined);
+  assert.equal(x.free(), 2, "after the rollover");
 });
 
-test("playoff misses that can't be worked out at the rollover don't stop the season being kept", (t) => {
-  const log = t.mock.method(console, "error", () => {});
+test("a season closed before free misses covered playoff misses keeps them uncovered", () => {
   const x = playoffs();
-  const rec = Object.values(x.st.games)[1], by = rec.by;
-  Object.defineProperty(rec, "by", { enumerable: true, get: () => { if (new Error().stack!.includes("playoffMisses")) throw new Error("bad record"); return by; } });
-  assert.equal(keepSeason(x.st, x.d), true);
-  assert.deepEqual([x.st.history!["2027"].alpha, x.st.historyPlayoffMisses], [[1, 2], undefined]);
-  assert.match(String(log.mock.calls[0].arguments[0]), /playoff misses weren't kept/);
+  keepSeason(x.st, x.d);
+  Object.assign(x.st, { season: 2028, games: {}, wrapped: [] });
+  x.d.season.year = 2028;
+  // as the code before this one kept it
+  x.st.historyPlayoffMisses = { "2027": { alpha: 1 } };
+  assert.equal(x.free(), 1);
 });
 
 // ---------- Admin -> Activity: more of it ----------
@@ -1601,16 +1601,6 @@ test("payments that are slow to read get only the time the route has left", { ti
   assert.doesNotMatch(out, /went up without/, "nothing went up");
 });
 
-test("playoff misses that can't be recorded at the rollover are said in the update's notes", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const w = discordWorld();
-  const x = playoffs();
-  const rec = Object.values(x.st.games)[1], by = rec.by;
-  Object.defineProperty(rec, "by", { enumerable: true, get: () => { if (new Error().stack!.includes("playoffMisses")) throw new Error("bad record"); return by; } });
-  const out = await _test.runActivity(w.lg(), x.st, league({ year: 2028, stage: 1, week: 0 }, [team(1, "AAA", "Alpha")]));
-  assert.match(out, /2027's playoff misses couldn't be recorded, so a free miss could be used on one/);
-});
-
 // ---------- the record's free: mark ----------
 
 test("order: a refused payment's mark is replaced when the retry uses no free miss, so the next grant lands where it should", async () => {
@@ -1917,7 +1907,7 @@ test("/freemiss: what's held, the old season, a confirmation, and one use", asyn
   const x = await inventory();
   assert.deepEqual(x.figuresNow(), [1, 0, 1], "this season's covered itself; one held, season 1 open");
   const first = await x.cmd();
-  assert.match(String(first.content), /^You're holding \*\*1\*\* free miss\. Left alone, it's used by itself on your next regular season miss\./);
+  assert.match(String(first.content), /^You're holding \*\*1\*\* free miss\. Left alone, it's used by itself on your next miss\./);
   assert.deepEqual(buttons(first).map((b) => b.label), ["Season 1 (2026) · 1 missed"]);
   const asked = (await x.tap(buttons(first)[0].custom_id)).message!;
   assert.equal(asked.content, "Use 1 free miss on a missed game in **Season 1 (2026)**?\nIt adds back that season's pay for the miss (15,000 Tickets; an admin pays it if the season was already paid) and counts for the No Miss streak, which can raise a streak bonus. Only an admin can undo this, and not once a payment has included what it added.");
@@ -1953,7 +1943,7 @@ test("/freemiss: refused clearly, with nothing saved", async () => {
   assert.equal((await none.cmd()).content, "You're not holding a free miss.");
   assert.equal((await none.use()).text, NONE_HELD);
   const clean = await inventory({ sheetMisses: 0 });
-  assert.equal((await clean.cmd()).content, "You're holding **1** free miss. You have no old missed game to use one on, so it's used by itself on your next regular season miss.");
+  assert.equal((await clean.cmd()).content, "You're holding **1** free miss. You have no old missed game to use one on, so it's used by itself on your next miss.");
   assert.equal((await clean.use()).text, NO_MISS_LEFT);
   const x = await inventory();
   assert.equal((await x.use(2027)).text, NO_MISS_LEFT, "this season's is covered already");

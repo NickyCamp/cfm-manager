@@ -3,8 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { ActivityAdminData } from "@/lib/discord/activityAdmin";
-import type { Sheet } from "@/lib/discord/activity";
+import type { PlayoffChoice, Sheet } from "@/lib/discord/activity";
 import { starred, USED_NOTE } from "@/lib/activityPayouts/rules";
+
+const PLAYOFF_NOTES: Record<Exclude<PlayoffChoice, "all">, string> = {
+  misses: "Only playoff misses count for activity in this league, so a playoff game played shows as not counted",
+  played: "Only playoff games played count for activity in this league, so a playoff miss shows as not counted",
+  none: "Playoff games don't count for activity in this league",
+};
 
 function useAction(slug: string) {
   const router = useRouter();
@@ -150,8 +156,8 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
       <section className="panel mk-setup">
         <h3>Free misses</h3>
         <p className="muted small">
-          A free miss cancels one regular season miss for the season payout and the No Miss streak; {D.playoffs ? "playoff misses always count" : "playoff games don't count for activity in this league"}. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
-          One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
+          A free miss cancels one miss for the season payout and the No Miss streak{D.playoffs === "all" || D.playoffs === "misses" ? ", a playoff miss included (not in seasons closed before free misses covered those)" : "; playoff misses don't count in this league"}. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
+          One that isn&apos;t needed yet is held and used on the user&apos;s next miss. For a single past season, pick that season &quot;only&quot;.
         </p>
         <form className="admin-row" onSubmit={(e) => {
           e.preventDefault();
@@ -294,7 +300,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
 
       <section className="panel mk-setup">
         <h3>Fix one game</h3>
-        {!D.playoffs && <p className="muted small">Playoff games don&apos;t count for activity in this league (switched off on the admin panel&apos;s Activity tab).</p>}
+        {D.playoffs !== "all" && <p className="muted small">{PLAYOFF_NOTES[D.playoffs]} (set on the admin panel&apos;s Activity tab).</p>}
         <p className="muted small">Set either side of a game to played, missed or doesn&apos;t count. For a game still to be played or forced, <code>/set</code> in Discord is still the way.</p>
         <div className="admin-row">
           <select value={gWeek} onChange={(e) => setGWeek(e.target.value)} aria-label="Week">
