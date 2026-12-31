@@ -55,7 +55,7 @@ export type ActivityState = {
   /** Weeks that are wrapped up: their misses are counted ("stage:week"). */
   wrapped: string[];
   /** Wrap-up posts Discord didn't take. The week counts already; only the post is tried again. */
-  unsent?: { week: string; title: string; text: string; tries: number; playoff?: true }[];
+  unsent?: { week: string; title: string; text: string; tries: number }[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
   /** How many of an earlier season's misses were in the playoffs (free misses cover the regular season only): year → user → n. */
@@ -1038,6 +1038,13 @@ function recountNote(d: LeagueData, g: Game): string {
   return `recounted ${abbr(g.away)} @ ${abbr(g.home)}`;
 }
 
+/** Whether a kept wrap-up, known by its week's title, is for a playoff week: a named round (Wild Card...) or a week after the
+ *  regular season's last. */
+function playoffWrapUp(d: LeagueData, title: string): boolean {
+  const week = d.weeks.find((w) => w.stage === 1 && w.title === title)?.week ?? Number(/^Week (\d+)$/.exec(title)?.[1]) - 1;
+  return !(week <= REG_SEASON_LAST_WEEK);
+}
+
 /** How many later syncs try a wrap-up again before it's dropped. */
 const WRAP_RETRIES = 5;
 const wrapUpBody = (title: string, text: string) => ({ embeds: [{ title, color: BRAND, description: text }] });
@@ -1107,8 +1114,12 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   // wrap-up posts Discord didn't take earlier, oldest first
   const unsent: NonNullable<ActivityState["unsent"]> = [];
   for (const u of st.unsent || []) {
-    // a playoff week's wrap-up isn't posted once playoffs don't count
-    if (u.playoff && st.playoffsOff) continue;
+    // a playoff week's wrap-up waits, without using a try, while playoffs don't count: switching them on posts it
+    if (st.playoffsOff && playoffWrapUp(d, u.week)) {
+      console.log(`activity: the ${u.week} wrap-up isn't posted while playoffs don't count`, lg.slug);
+      unsent.push(u);
+      continue;
+    }
     // the text is as first written: a /set or an admin edit since then isn't in it
     if (await say(st.channelId, wrapUpBody(u.title, `${u.text}\n\nResults may have changed since; see the totals.`), `the ${u.week} wrap-up`)) continue;
     // only syncs use up the retries: a few site edits in a row mustn't drop it
@@ -1151,7 +1162,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     if (notCounted(st, w)) continue;
     const title = `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, text = parts.join("\n\n").slice(0, 4000);
     if (!(await say(st.channelId, wrapUpBody(title, text), `the ${weekTitle(d, s, wk)} wrap-up`))) {
-      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0, ...(wk > REG_SEASON_LAST_WEEK ? { playoff: true as const } : {}) });
+      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0 });
       notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
     }
     notes.push(`${weekTitle(d, s, wk)} wrapped up (${forced.length} forced, ${missed.length} missed${unknown.length ? `, ${unknown.length} unknown` : ""})`);
