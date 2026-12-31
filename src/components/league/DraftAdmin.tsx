@@ -128,6 +128,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
           ? "Setting it posts the time in #draft without tagging anyone (change that under Settings); moving it edits the post and the calendar event. Answers are kept."
           : "Setting it tags members in #draft; moving it edits the post and the calendar event and tags them again. Answers are kept."}</p>
         {note("date")}
+        <p className="hint small">Once the draft has finished in Madden, an admin can run <code>/draftsync</code> in Discord to pull the class right away and post the recaps.</p>
         {!view.channels && <p className="notice">Run <code>/draftchannels</code> in the league&apos;s Discord server to post the draft there.</p>}
       </section>
 

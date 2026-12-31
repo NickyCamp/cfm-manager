@@ -65,3 +65,31 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
   const ok = await triggerSync(slug, opts.mode, conns);
   return ok ? { started: true } : { started: false, reason: "failed" };
 }
+
+/** A run with no end after this long died without saying so: it no longer counts as running. */
+const RUN_DEAD_MS = 20 * 60_000;
+export type SyncRun = { started_at: string; finished_at: string | null; result: string | null };
+
+/** The league's newest run started at or after `sinceMs` (0: ever), or null. Throws when it can't be read. */
+export async function latestRun(leagueId: string, sinceMs = 0): Promise<SyncRun | null> {
+  const { data, error } = await supabaseAdmin().from("sync_runs").select("started_at, finished_at, result")
+    .eq("league_id", leagueId).gte("started_at", new Date(sinceMs).toISOString())
+    .order("started_at", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error(error.message);
+  return (data as SyncRun | null) ?? null;
+}
+
+export const isRunning = (run: SyncRun | null, now = Date.now()) => Boolean(run && !run.finished_at && now - Date.parse(run.started_at) < RUN_DEAD_MS);
+
+type WaitIo = { latest: typeof latestRun; wait(ms: number): Promise<unknown>; now(): number };
+const realWait: WaitIo = { latest: latestRun, wait: (ms) => new Promise((res) => setTimeout(res, ms)), now: () => Date.now() };
+
+/** Waits for the run that a request made at `startedAt` started. Null: still going (or not seen) at `deadline`. */
+export async function waitForRun(leagueId: string, startedAt: number, deadline: number, io: WaitIo = realWait): Promise<SyncRun | null> {
+  while (io.now() < deadline) {
+    await io.wait(15_000);
+    const run = await io.latest(leagueId, startedAt - 5_000).catch(() => null);
+    if (run?.finished_at) return run;
+  }
+  return null;
+}

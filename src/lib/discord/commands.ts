@@ -410,6 +410,12 @@ export const COMMANDS = [
     ],
   },
   {
+    // /draftsync (Nick, 2026-12-31): pull the draft class as soon as the draft is done (draftSync.ts).
+    name: "draftsync",
+    description: "Admins: after the draft, pull the class from EA now and post the recaps",
+    ...SERVER_ONLY,
+  },
+  {
     name: "draft",
     description: "Admins: set the date and time of the draft, US Eastern",
     ...SERVER_ONLY,

@@ -49,6 +49,7 @@ import { loadPackStats, recordPack } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { rookiesEmbed } from "./rookies";
 import { draftChannelsCmd, setDraftDate } from "./draft";
+import { draftSyncCmd } from "./draftSync";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
@@ -94,7 +95,7 @@ import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
 import { tradeBuilderStart } from "./tradeBuilder";
 import { blockStateOf, setManualBlock, tradeBlockEmbed } from "./tradeBlock";
-import { MANUAL_COOLDOWN_MS, requestSync } from "@/lib/sync";
+import { MANUAL_COOLDOWN_MS, requestSync, waitForRun } from "@/lib/sync";
 import { supabaseAdmin as admin2 } from "@/lib/supabase/server";
 import { clearMarketChannels, discordOf, leagueBySlug, leagueForGuild, leagueForUser, leaguesForDiscordUser, setDiscord, setUserLeague, type LinkedLeague } from "./links";
 
@@ -672,6 +673,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   }
 
   if (name === "sync") return syncCmd(i, lg, base);
+  if (name === "draftsync") {
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    return draftSyncCmd(i, lg, base); // checks the admin role itself
+  }
   if (isWheelCommand(name)) { // no league data needed
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
     return reply(await wheelCmd(lg, i)); // checks the admin role itself
@@ -2474,23 +2479,15 @@ async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<
   return {
     content: started,
     followUp: async () => {
-      const db = admin2();
-      const deadline = startedAt + 570_000;
-      while (Date.now() < deadline) {
-        await new Promise((res) => setTimeout(res, 15_000));
-        const { data: run } = await db.from("sync_runs").select("started_at, finished_at, result")
-          .eq("league_id", lg.id).gte("started_at", new Date(startedAt - 5_000).toISOString())
-          .order("started_at", { ascending: false }).limit(1).maybeSingle();
-        if (!run?.finished_at) continue;
-        if (run.result === "failed") return { content: `⚠️ **${lg.name}** sync failed (EA may be down or the login expired). Try again later, or check the league page: ${url}` };
-        const secs = Math.round((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000);
-        return {
-          content: run.result === "unchanged"
-            ? `✅ **${lg.name}** is up to date: nothing changed in EA since the last sync (${secs}s). ${url}`
-            : `✅ **${lg.name}** synced (${secs}s). New data shows on the site within ~2 minutes and in bot commands right after. ${url}`,
-        };
-      }
-      return { content: `${started}\nStill running; the site updates when it's done. ${url}` };
+      const run = await waitForRun(lg.id, startedAt, startedAt + 570_000);
+      if (!run?.finished_at) return { content: `${started}\nStill running; the site updates when it's done. ${url}` };
+      if (run.result === "failed") return { content: `⚠️ **${lg.name}** sync failed (EA may be down or the login expired). Try again later, or check the league page: ${url}` };
+      const secs = Math.round((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000);
+      return {
+        content: run.result === "unchanged"
+          ? `✅ **${lg.name}** is up to date: nothing changed in EA since the last sync (${secs}s). ${url}`
+          : `✅ **${lg.name}** synced (${secs}s). New data shows on the site within ~2 minutes and in bot commands right after. ${url}`,
+      };
     },
   };
 }
