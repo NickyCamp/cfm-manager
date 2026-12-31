@@ -6,7 +6,7 @@ import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/lea
 import { closeTimeOf, readBetCaps, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
-import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf, rulesForBook } from "@/lib/marketMode";
 import { leagueBySlug } from "@/lib/discord/links";
 import { ladderGroup } from "@/lib/league/marketTypes";
 import { lockWeekStart } from "@/lib/prizes";
@@ -182,7 +182,7 @@ async function trade(a: TradeArgs, deps: BetDeps): Promise<TradeResult> {
   // What's already staked counts (open bets at what they cost; a cancel gives the room back).
   let limits: { gameId: number; gameCap: number | null; propGroup: string | null; propCap: number | null } | null = null;
   if (a.kind === "buy" && prize && m.gameId) {
-    const pr = prizeRulesOf(lg.settings);
+    const pr = rulesForBook(prizeRulesOf(lg.settings), book);
     // checked again inside the trade (migration 0014), where a double tap can't pass twice
     limits = { gameId: m.gameId, gameCap: pr.perGame || null, propGroup: ladderGroup(a.market, a.outcome) ?? (a.market.startsWith("props-") ? a.outcome : null), propCap: pr.perProp || null };
     const c = (n: number) => `${Math.round(n).toLocaleString("en-US")} chips`;

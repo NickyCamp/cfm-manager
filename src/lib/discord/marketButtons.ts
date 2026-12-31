@@ -6,7 +6,7 @@
 // The tap also refreshes the message it came from. Bets are always filled at the live price.
 import { leagueForGuild } from "./links";
 import { executePick, executeTrade, type TradeResult } from "@/lib/marketTrade";
-import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf, rulesForBook, weekStartOf } from "@/lib/marketMode";
 import { ladderGroup } from "@/lib/league/marketTypes";
 import { weekTitle } from "@/lib/league/derive";
 import { userForDiscord } from "@/lib/tickets";
@@ -244,10 +244,11 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
   const capsRead = prize ? null : await readBetCaps(lg.id, tickets);
   const caps = capsRead?.caps ?? { perBet: null, perUserWeek: null };
   // Option B limits (/prizerules): min per bet, max per player prop and per game, counting what's already on it
-  const pr = prize ? prizeRulesOf(lg.settings) : null;
+  const prBook = prize ? bookForMarket(mi.mode, d, t.market) ?? 0 : 0;
+  const pr = prize ? rulesForBook(prizeRulesOf(lg.settings), prBook) : null;
   let room: number | null = null, roomWhy = "";
   if (pr && m.gameId) {
-    const st = await prizeStakes(lg.id, bookForMarket(mi.mode, d, t.market) ?? 0, userId, m.gameId).catch(() => null);
+    const st = await prizeStakes(lg.id, prBook, userId, m.gameId).catch(() => null);
     if (st) {
       if (pr.perGame) { room = Math.max(0, pr.perGame - st.game); roomWhy = `max ${short(pr.perGame)} per game`; }
       const grp = t.market.startsWith("props-") ? ladderGroup(t.market, t.outcome) ?? t.outcome : null;

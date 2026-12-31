@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { SharedState } from "@/lib/marketStore";
 import { DEFAULT_ECONOMY, MAX_BET_DOLLARS, MAX_BET_TICKETS } from "@/lib/league/marketTypes";
-import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeTable } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeTable, rulesForBook } from "@/lib/marketMode";
 
 export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState | null }) {
   if (shared?.currency === "chips") return <PrizeHowItWorks slug={slug} shared={shared} />;
@@ -89,7 +89,9 @@ export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState
 function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }) {
   const eco = shared.economy ?? DEFAULT_ECONOMY;
   const n = (x: number) => Math.round(x).toLocaleString("en-US");
-  const r = shared.prize?.rules ?? DEFAULT_PRIZE_RULES;
+  // this week's round (playoff rounds scale the scale and the caps)
+  const first = shared.prize?.weeks[0]?.book;
+  const r = first != null ? rulesForBook(shared.prize?.rules ?? DEFAULT_PRIZE_RULES, first) : shared.prize?.rules ?? DEFAULT_PRIZE_RULES;
   const PRIZE_START = r.start, PRIZE_CAP = r.cap;
   const table = prizeTable(r);
   const rows = [...new Set([1, 2, 4, 6, 10, 14, 20, 30, table.length].filter((k) => k <= table.length))].map((k) => table[k - 1]);

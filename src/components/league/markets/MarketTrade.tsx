@@ -30,7 +30,9 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   const myPick = pickMode ? shared?.prize?.picks.find((p) => p.m === mkey) : undefined;
   const caps = shared?.caps;
   // Option B limits (/prizerules): room left on this game and on this player prop, from the viewer's open bets
-  const rules = B ? shared?.prize?.rules : undefined;
+  // playoff rounds scale the caps by the game's own week (rulesForBook)
+  const base = B ? shared?.prize?.rules : undefined;
+  const rules = week?.rules ?? base;
   const isProp = mkey.startsWith("props-");
   const stakeOn = (f: (p: { m: string; o: string }) => boolean) => (shared?.positions || []).filter(f).reduce((a, p) => a + Math.max(0, p.cost), 0);
   const propGroup = (oid: string) => oid.split(":").slice(0, 2).join(":");

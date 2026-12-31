@@ -12,7 +12,7 @@ import { bookKey, discordLinkOf, moveTickets, REFUSED, type TicketsConfig } from
 import { claimedAt, CONFIRMED, flagOf, FREE_FILTER, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type FlagKind, type Line } from "@/lib/payoutLines";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
-import { prizeBook, prizeRulesOf, prizeThreshold, weekProtected, weekStartOf } from "@/lib/marketMode";
+import { prizeBook, prizeRulesOf, prizeThreshold, rulesForWeek, weekProtected, weekStartOf } from "@/lib/marketMode";
 import { prizeProfit } from "@/lib/prizeProfit";
 import { weekTrades } from "@/lib/prizeTrades";
 import type { LeagueData } from "@/lib/league/types";
@@ -86,7 +86,7 @@ export async function postPayoutReport(a: {
     ? await getWeekSettledBets({ leagueId: a.leagueId, slug: a.slug, d: a.d, season: a.d.season.year, week: a.week }).catch((e) => { console.error("payouts week bets", (e as Error).message); return new Map<string, MySettled[]>(); })
     : new Map<string, MySettled[]>();
   const lgSettings = a.prizeMode ? await deps.settings(a.leagueId) : null;
-  const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf(lgSettings || {})) : 0;
+  const firstTier = a.prizeMode ? prizeThreshold(1, rulesForWeek(prizeRulesOf(lgSettings || {}), a.week)) : 0;
   const book = a.week != null ? prizeBook(a.d.season.year, a.week) : null;
   const history = a.prizeMode && book != null && weekProtected(lgSettings, book) ? await weekTrades(a.leagueId, book) : null;
   const protectedProfit = (user: string) => (history ? prizeProfit(history.trades.get(user) || [], history.voids, weekStartOf(lgSettings, book!)) : null);

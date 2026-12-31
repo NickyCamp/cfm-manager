@@ -60,7 +60,7 @@ import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hex
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, closeTimeOf, closeTimesStrict, KICKOFF_UNREAD, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
-import { booksOf, DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
+import { booksOf, DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, rulesForBook, rulesForWeek, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, LINK_UNREAD, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
@@ -2206,7 +2206,7 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
         value: [
           w.unknown === "balance" ? "⚠️ Couldn't read your balance just now. Try again in a minute." : `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
           w.unknown === "profit" ? "⚠️ Couldn't work out your prize profit just now. Try again in a minute." : w.unknown ? "" : `📈 Prize profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}**${floater ? "" : ` → 🏆 **${n(w.prize)} Tickets**`}`,
-          !w.unknown && mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**`}` : "",
+          !w.unknown && mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, rulesForBook(st.prize!.rules, w.book)))} Tickets**`}` : "",
           floater || w.unknown ? "" : w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
         ].filter(Boolean).join("\n"),
         inline: false,
@@ -2396,6 +2396,7 @@ async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> 
     `• Prize cap: **${n(rules.cap)} Tickets** per person per week (steps of ${PRIZE_STEP})`,
     `• Scale: **${PRIZE_CURVES[rules.curve].label}**${rules.top ? `, +${n(rules.top)} for the top prize` : ", growing with the weekly balance"}: ${pick.map((k) => `+${n(prizeThreshold(k, rules))} → ${n(k * PRIZE_STEP)}`).join(" · ")}`,
     `• Bet limits: ${rules.minBet ? `min **${n(rules.minBet)}** a bet` : "no minimum"} · ${lim(rules.perProp, "per player prop (all its lines)")} · ${lim(rules.perGame, "per game (lines and props together)")}`,
+    `• Playoffs: ${([[18, "Wild Card"], [19, "Divisional"], [20, "Conference"], [22, "Super Bowl"]] as const).map(([w, name]) => { const r = rulesForWeek(rules, w); return `${name} ${r.top ? `+${n(r.top)}` : "scaled"} for ${n(r.cap)}, ${r.perProp ? n(r.perProp) : "no limit"} per prop, ${r.perGame ? n(r.perGame) : "no limit"} per game`; }).join(" · ")}`,
     `• Lowest price and house cut: /economy (a 10% floor keeps long shots to 10x).`,
     changed ? "-# A new weekly amount starts with the next game week nobody has bet in yet; the cap and scale apply to every prize not paid yet, the bet limits to new bets. #how-it-works is updated." : "-# Change with /prizerules weekly:… cap:… scale:… top:… min_bet:… per_prop:… per_game:… (any of them).",
   ].join("\n");
