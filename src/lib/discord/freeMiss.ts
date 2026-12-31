@@ -1,14 +1,15 @@
 // A held free miss put on an old miss (Nick, 2026-12-30): a member who's holding one can use it on a missed game of any season of
 // the cycle instead of waiting for the next miss, from /freemiss; an admin can do it for them on Admin -> Activity, and only an admin
-// can undo it (activityAdmin.ts). It counts for the No Miss streak and the charts, never for that season's base pay
-// (activityPayouts/freeMisses.ts). Left unused, a held one still covers the next regular season miss by itself.
+// can undo it (activityAdmin.ts). It counts for that season's base pay (the difference is an admin's to send where the season was
+// already paid), the No Miss streak and the charts (activityPayouts/freeMisses.ts). Left unused, a held one still covers the next
+// regular season miss by itself.
 //
 // Who is asking: the Discord user of the interaction, never an id from a button; their EA accounts from the site, as the payouts match
 // them. Everything is worked out again when a button is tapped, and the spend itself inside the activity lock.
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
 import { freeLedger, type FreeLedger, type FreeSpend, type Holding } from "@/lib/activityPayouts/freeMisses";
-import type { Member, PayoutRecord } from "@/lib/activityPayouts/rules";
+import { ratesOf, type Member, type PayoutRecord } from "@/lib/activityPayouts/rules";
 import { EPHEMERAL, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
@@ -29,8 +30,12 @@ export const SPEND_SHARED = "Another Discord account is linked to your gamertag 
 export const NONE_HELD = "No free miss is being held, so there's nothing to use.";
 export const NO_MISS_LEFT = "There's no missed game left to use it on in that season.";
 export const ALREADY_USED = "That one is already used.";
-const UNDO_UNTIL = "and not once a payment has included a streak bonus it raised";
-const RULE = "It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.";
+const UNDO_UNTIL = "and not once a payment has included what it added";
+/** What using one does, with the league's amount per miss. */
+export function spendEffect(st: ActivityState, settings: Record<string, unknown> | null | undefined, season: number | null): string {
+  if (season != null && st.admin?.finalSeason?.year === season) return "The final season has no payout, so it counts for the numbers and the No Miss streak only.";
+  return `It adds back that season's pay for the miss (${ratesOf(settings).perMiss.toLocaleString("en-US")} Tickets; an admin pays it if the season was already paid) and counts for the No Miss streak, which can raise a streak bonus.`;
+}
 
 /** "Season 1 (2026)". */
 export const seasonName = (st: ActivityState, year: number) => {
@@ -91,21 +96,23 @@ export function addSpend(st: ActivityState, d: LeagueData, read: Outside, who: S
 
 /** addSpend for the live league: under the activity lock, noted in the tracker channel, the charts redrawn. `where`: the season's
  *  name, once it's done. */
-export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string; late?: true }> {
+export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string; effect?: string; late?: true }> {
   const lg = await leagueBySlug(slug);
   if (!lg || !readActivity(lg)) return { ok: false, text: NOT_SET_UP };
   const read = await outside(lg.id, env);
   if (!read) return { ok: false, text: SPEND_UNREAD };
   let where = "";
+  let effect = "";
   // under the activity lock, on the state as it is then: two spends of one held free miss can't both get it
   const r = await activityAdminRun(slug, by, (st, d) => {
     const done = addSpend(st, d, read, who, season, id, by);
     if ("error" in done) return done;
     where = done.where;
-    return `**${done.spend.name}** used a free miss on a missed game in ${where}. ${RULE}`;
+    effect = spendEffect(st, lg.settings, season);
+    return `**${done.spend.name}** used a free miss on a missed game in ${where}. ${effect}`;
   }, "discordId" in who ? (res) => `🎟️ ${res}` : undefined);
   // late: it's in, but the recount after it failed
-  return r.saved ? { ok: true, text: r.text, where, ...(r.ok ? {} : { late: true as const }) } : { ok: false, text: r.text };
+  return r.saved ? { ok: true, text: r.text, where, effect, ...(r.ok ? {} : { late: true as const }) } : { ok: false, text: r.text };
 }
 
 // ---------- /freemiss ----------
@@ -132,7 +139,7 @@ const userOf = (i: Interaction) => i.member?.user.id || i.user?.id || "";
 const count = (n: number) => `**${n}** free miss${n === 1 ? "" : "es"}`;
 
 /** The member's own holding, read now. */
-async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ st: ActivityState; holding: Holding } | { error: string }> {
+async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ st: ActivityState; settings: Record<string, unknown> | null | undefined; holding: Holding } | { error: string }> {
   const lg = await leagueBySlug(slug);
   const st = lg ? readActivity(lg) : null;
   if (!lg || !st) return { error: NOT_SET_UP };
@@ -142,7 +149,7 @@ async function look(slug: string, discordId: string, env: SpendEnv): Promise<{ s
   const read = await outside(lg.id, env);
   if (!read) return { error: SPEND_UNREAD };
   const h = holdingFor(st, d, read, { discordId });
-  return "error" in h ? h : { st, holding: h.holding };
+  return "error" in h ? h : { st, settings: lg.settings, holding: h.holding };
 }
 
 /** /freemiss: what you hold, and a button for each season with a missed game it could go on. */
@@ -156,7 +163,7 @@ export async function freeMissCmd(i: Interaction, slug: string, env: FreeMissEnv
   if (!open.length) return say(`${holding} You have no old missed game to use one on, so it's used by itself on your next regular season miss.`);
   const buttons = open.slice(-25).map((x) => button(1, `${seasonName(now.st, x.year)} · ${x.misses} missed`, `fmp|${uid}|${x.year}`));
   const rows = Array.from({ length: Math.ceil(buttons.length / 5) }, (_, k) => row(...buttons.slice(k * 5, k * 5 + 5)));
-  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game: it counts for your No Miss streak, which can raise a streak bonus, and that season's base pay doesn't change.\nPick the season:`, rows);
+  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game. ${spendEffect(now.st, now.settings, null)}\nPick the season:`, rows);
 }
 
 /** A tap under /freemiss. */
@@ -173,11 +180,11 @@ export async function freeMissTap(i: ComponentInteraction, env: FreeMissEnv = fr
     if ("error" in now) return { message: say(now.error) };
     if (!now.holding.held) return { message: say("You're not holding a free miss.") };
     if (!now.holding.open.some((x) => x.year === season)) return { message: say(NO_MISS_LEFT) };
-    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\nIt counts for your No Miss streak, which can raise a streak bonus. That season's base pay doesn't change. Only an admin can undo this, ${UNDO_UNTIL}.`,
+    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\n${spendEffect(now.st, now.settings, season)} Only an admin can undo this, ${UNDO_UNTIL}.`,
       [row(button(3, "Use it", `fmy|${uid}|${season}|${env.newId()}`), button(2, "Cancel", `fmx|${uid}`))]) };
   }
   if (kind !== "fmy" || !requestId) return { reply: "That button isn't one of /freemiss's." };
   const who = i.member?.user || i.user;
   const r = await spendFreeMiss(slug, who?.global_name || who?.username || "a member", { discordId: uid }, season, requestId, env);
-  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${RULE} Only an admin can undo it, ${UNDO_UNTIL}.${r.late ? " The payouts are already right; the charts catch up after the next advance or an admin edit." : ""}` : r.text) };
+  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${r.effect} Only an admin can undo it, ${UNDO_UNTIL}.${r.late ? " The payouts are already right; the charts catch up after the next advance or an admin edit." : ""}` : r.text) };
 }

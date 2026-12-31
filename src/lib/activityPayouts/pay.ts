@@ -3,7 +3,7 @@
 // is recorded through the same claim, so it and a Pay can't both happen. The season payouts and the weekly bonuses (bonusApi.ts) both
 // go through here; each says which columns of its own go along (Columns).
 import type { Match, NewPayout, PayoutDb } from "./db";
-import { freeMark, isStuck, recordedBonus, staleUnsent, type Account, type PayoutRecord, type PayUser, type Rates } from "./rules";
+import { freeMark, isStuck, recordedBonus, spentMark, staleSpent, staleUnsent, type Account, type PayoutRecord, type PayUser, type Rates } from "./rules";
 
 export type Sent = { ok: boolean; id: number | null; error?: string };
 export type Send = () => Promise<Sent>;
@@ -18,7 +18,9 @@ export type ClaimStore = {
 /** Who is being paid. */
 export type Payee = { key: string; keys: string[]; tags: string[]; name: string; account: Account | null;
   /** The misses a season payment is for, and the free ones taken off them: kept on the record. */
-  paidFree?: { misses: number; used: number } };
+  paidFree?: { misses: number; used: number };
+  /** The used free misses (spend ids) this payment takes in, noted on the record (spentMark), and any other note for it. */
+  spends?: string[]; notes?: string[] };
 /** A table's own columns. row: what a new row is for. claim: written again whenever a row is taken. */
 export type Columns = { row: Fields; claim: Fields };
 
@@ -43,22 +45,26 @@ const refused = (error: string) => /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/.t
 
 export type Claimed = { id: string; prior: number;
   /** A bonus top-up: the misses the paid record already has, which it keeps. */ misses?: number };
-function aliasesOf(u: Payee, old: string[]) {
+/** `total`: what the record holds once this payment is in. */
+function aliasesOf(u: Payee, old: string[], total: number) {
   const f = u.paidFree;
   // an earlier mark for the same misses is replaced
   const kept = f ? old.filter((a) => !a.startsWith(freeMark(f.misses, 0).slice(0, -1))) : old;
-  return [...new Set([...kept, ...u.keys, ...u.tags, ...(f && f.used > 0 ? [freeMark(f.misses, f.used)] : [])])];
+  return [...new Set([...kept, ...u.keys, ...u.tags, ...(f && f.used > 0 ? [freeMark(f.misses, f.used)] : []),
+    ...(u.notes ?? []), ...(u.spends ?? []).map((id) => spentMark(total, id))])];
 }
 
 /** A paid record's aliases as it's written again: the user's, and the notes that go with what's being added. */
-const paidAliases = (u: Payee, r: PayoutRecord, marks: string[] = []) =>
-  [...aliasesOf(u, r.aliases.filter((x) => !staleUnsent(x, recordedBonus(r)))), ...marks];
+const paidAliases = (u: Payee, r: PayoutRecord, amount: number, marks: string[] = []) =>
+  [...aliasesOf(u, r.aliases.filter((x) => !staleUnsent(x, recordedBonus(r)) && !staleSpent(x, r.amount)), r.amount + amount), ...marks];
 
 /** Takes the payment for a user nothing has been paid to, writing `fields` in one step: a new row (the table's unique keys refuse a
  *  second one) or a failed row that still says failed. Paying and marking both go through here, so only one of them can win. */
 export async function claimUnpaid(a: { db: ClaimStore; leagueId: string; user: Payee; records: Claimable[] }, columns: Columns, fields: Fields): Promise<Claimed | PayResult> {
   if (a.records.some((x) => x.status !== "failed" || x.amount > 0)) return TAKEN;
   const account = a.user.account?.discordId;
+  // sent or marked (amount), or about to be sent (pending_amount)
+  const total = Number(fields.amount || fields.pending_amount || 0);
   const failed = a.records.filter((x) => x.status === "failed");
   // the one already holding this Discord account: moving another onto it would be refused by the unique key every time
   const again = failed.find((x) => x.discord_user_id === account) ?? failed[0];
@@ -68,12 +74,12 @@ export async function claimUnpaid(a: { db: ClaimStore; leagueId: string; user: P
       if (r !== again && !(await a.db.update(a.leagueId, r.id, { status: "failed", amount: 0 }, { status: "superseded" })).ok) return NOT_SAVED;
     }
     const done = await a.db.update(a.leagueId, again.id, { status: "failed", amount: 0 },
-      { ...fields, ...columns.claim, error: null, discord_user_id: account ?? again.discord_user_id, user_name: a.user.name, aliases: aliasesOf(a.user, again.aliases) });
+      { ...fields, ...columns.claim, error: null, discord_user_id: account ?? again.discord_user_id, user_name: a.user.name, aliases: aliasesOf(a.user, again.aliases.filter((x) => !staleSpent(x, 0)), total) });
     if (!done.ok) return done.taken ? TAKEN : NOT_SAVED;
     return done.changed ? { id: again.id, prior: 0 } : TAKEN;
   }
   const made = await a.db.insert(a.leagueId, {
-    ...columns.row, user_key: a.user.key, user_name: a.user.name, aliases: aliasesOf(a.user, []), discord_user_id: account ?? null,
+    ...columns.row, user_key: a.user.key, user_name: a.user.name, aliases: aliasesOf(a.user, [], total), discord_user_id: account ?? null,
     amount: 0, pending_amount: null, claim: null, claimed_at: null, ...columns.claim, ...fields,
   });
   if (!made.ok) return made.taken ? TAKEN : NOT_SAVED;
@@ -147,8 +153,8 @@ export async function claimPayout(a: PayArgs): Promise<Claimed | PayResult> {
   if (!r) return TAKEN;
   const misses = a.kind === "bonus" ? r.misses : a.user.misses;
   // a bonus changes neither the misses nor the free ones the season was paid with
-  const user = a.kind === "bonus" ? { ...a.user, paidFree: undefined } : a.user;
-  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, pending_misses: misses, error: null, aliases: paidAliases(user, r, a.marks) });
+  const user = a.kind === "bonus" ? { ...a.user, paidFree: undefined, spends: undefined } : a.user;
+  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, pending_misses: misses, error: null, aliases: paidAliases(user, r, a.amount, a.marks) });
   if (!done.ok) return done.taken ? TAKEN : NOT_SAVED;
   return done.changed ? { id: r.id, prior: r.amount, misses } : TAKEN;
 }
@@ -161,9 +167,9 @@ export const markByHand = (a: MarkArgs): Promise<PayResult> => markClaimed(a, co
 export async function markDifference(a: MarkArgs): Promise<PayResult> {
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0);
   if (!r) return TAKEN;
-  const user = a.bonusOnly ? { ...a.user, paidFree: undefined } : a.user;
+  const user = a.bonusOnly ? { ...a.user, paidFree: undefined, spends: undefined } : a.user;
   const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, {
-    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: paidAliases(user, r, a.marks), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
+    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: paidAliases(user, r, a.amount, a.marks), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
   });
   if (!done.ok) return done.taken ? TAKEN : { result: "error", text: "Couldn't save the payout record." };
   return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} ${a.bonusOnly ? "bonus" : "difference"} as paid by hand. Nothing was sent.` } : TAKEN;

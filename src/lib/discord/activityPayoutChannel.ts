@@ -17,7 +17,7 @@
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
 import { depsForAdmin, NO_TICKETS, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, postingOn, remaining, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { inPayAll, oneAtATime, postingOn, remaining, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
 import type { Team } from "@/lib/league/types";
@@ -139,7 +139,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     v.payable ? `Paid ${n0(paid)} · still unpaid ${n0(owed)}.` : v.why,
     v.payable && v.blocked ? "Tickets can't be sent from here right now." : "",
   ].filter(Boolean).join("\n");
-  const button = v.payable && v.rows.some((r) => r.canPay || r.canPayDifference);
+  const button = v.payable && v.rows.some(inPayAll);
   return {
     picture: { title: label, subtitle: `${o.leagueName} · ${rates}${streak.on ? " + No Miss streak bonus" : ""}`, rows, total },
     content,
@@ -359,7 +359,8 @@ export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league:
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
 
 /**
- * "Pay all unpaid": the site's Pay all, and any difference still owed to someone already paid, one user at a time through the same
+ * "Pay all unpaid": the site's Pay all, and any difference still owed to someone already paid (not one from a free miss used on an
+ * old miss: spendDue), one user at a time through the same
  * claim, so nobody is paid twice however it's pressed. Nothing is paid if the figures aren't the ones on the post any more.
  * The custom_id is "actpay|<season>|<slug>|<figures>". Returns the private reply, and `slug` when the post should be redrawn.
  * Never throws.
@@ -385,7 +386,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     if (!before.payable) return { reply: before.why, slug };
     if (before.blocked) return { reply: before.blocked, slug };
     if (figures(before) !== shown) return { reply: FIGURES_CHANGED, slug };
-    const due = before.rows.filter((r) => r.canPay || r.canPayDifference);
+    const due = before.rows.filter(inPayAll);
 
     let paid = 0, sent = 0, skipped = 0;
     let stopped = "", outOfTime = false;

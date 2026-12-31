@@ -1,10 +1,11 @@
 // "No undo after it's paid" (Nick, 2026-12-30): a free miss used on an old miss can't be undone once a payment or a top-up has
-// included the No Miss bonus it raised. Told simply, and on the safe side: a season's record holds (or may hold) a bonus above what
-// that season gives without the spend. Undone after that, the same free miss could raise, and be paid for, somewhere else.
+// included what it added. The season's pay: the payment noted the spend on its record (spentMark). The No Miss bonus, told simply
+// and on the safe side: a season's record holds (or may hold) a bonus above what that season gives without the spend. Undone after
+// that, the same free miss could raise, and be paid for, somewhere else.
 import { safeFreeLedger, seasonUsers, type ActivityState } from "@/lib/discord/activity";
 import { namedLock } from "@/lib/discord/lock";
 import type { LeagueData } from "@/lib/league/types";
-import { coveredBonus, payUsers, recordedBonus, recordsOf, streakCfgOf, type Member, type PayoutRecord } from "./rules";
+import { coveredBonus, payUsers, recordedBonus, recordsOf, spentOn, streakCfgOf, type Member, type PayoutRecord } from "./rules";
 import { safeStreaks } from "./streak";
 
 /** Held while a bonus top-up reads its figures and takes its row, and while a free miss is taken back, so neither slips past the other. */
@@ -16,7 +17,7 @@ export function paidSpends(o: { slug: string; st: ActivityState; d: LeagueData; 
   const { slug, st, d, members, records } = o;
   const { ledger, note } = safeFreeLedger(st, d, members, records);
   if (note) throw new Error(note);
-  const paid = new Set<string>();
+  const paid = new Set(records.flatMap(spentOn).filter((id) => o.ids.includes(id)));
   if (!ledger) return paid;
   // counted as on even when the league has switched it off since: what was paid was worked out with it on
   const cfg = { ...streakCfgOf(o.settings, slug), on: true };

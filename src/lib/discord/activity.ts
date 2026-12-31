@@ -809,7 +809,7 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
     const used = Math.max(r.amount > 0 ? freeUsed(r, r.misses) : 0, r.status === "paying" ? freeUsed(r, r.pending_misses ?? r.misses) : 0);
     if (!used) return [];
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
-    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|unsent):/.test(x)), r.user_key, ...linked] }];
+    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|unsent|spent|owed):/.test(x)), r.user_key, ...linked] }];
   });
 }
 
@@ -1372,6 +1372,28 @@ export type SeasonUser = { key: string; name: string; teams: string[]; tags: str
 /** The seasons the bot counted, plus the league's current one, newest first. The sheet's seasons before the bot aren't here. */
 export function seasonYears(st: ActivityState, d: LeagueData): number[] {
   return [...new Set([...Object.keys(st.history || {}).map(Number), st.season, d.season.year])].sort((a, b) => b - a);
+}
+
+/** The past-seasons sheet's years the tracker didn't count, when the sheet has a column a season. They were paid by hand before the
+ *  site tracked payouts, so only a free miss used on one of their old misses is owed there (owedRows). */
+export function sheetYears(st: ActivityState, d: LeagueData): number[] {
+  const sheet = sheetOf(st);
+  if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return [];
+  const counted = new Set(seasonYears(st, d));
+  return sheet.seasons.map((_, k) => CYCLE_FIRST_YEAR + k).filter((year) => !counted.has(year));
+}
+
+/** A sheet year's users, as seasonUsers gives a counted season's: one per person, their rows added up. */
+export function sheetUsers(st: ActivityState, d: LeagueData, year: number): SeasonUser[] {
+  if (!sheetYears(st, d).includes(year)) return [];
+  const sheet = sheetOf(st)!, k = year - CYCLE_FIRST_YEAR;
+  const out = new Map<string, SeasonUser>();
+  for (const { key, tags, row } of sheetPeople(st)) {
+    const u = out.get(key) ?? { key, name: shown(st, key, row.name), teams: [], tags: [], played: 0, missed: 0 };
+    const games = row.games?.[k] ?? sheet.gamesPerSeason, missed = row.misses[k] ?? 0;
+    out.set(key, { ...u, teams: [...new Set([...u.teams, row.team].filter(Boolean))], tags: [...new Set([...u.tags, ...tags])], played: u.played + Math.max(0, games - missed), missed: u.missed + missed });
+  }
+  return [...out.values()];
 }
 
 /** Every user with a game counted in `year`, with the same totals as the tracker's messages and charts. Teams are summed per user. */

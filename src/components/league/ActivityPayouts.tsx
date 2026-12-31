@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { inPayAll, offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -104,12 +104,14 @@ export function ActivityPayouts({ slug }: { slug: string }) {
 
   const confirmPay = (r: PayoutRow, kind: Kind) => {
     const bonus = kind === "bonus" ? " This is their No Miss streak bonus."
+      : r.spendDue ? " This is pay for a free miss used on an old miss."
       : kind === "pay" && r.bonus ? ` This includes the ${n0(r.bonus)} No Miss streak bonus.`
       : kind === "pay" && r.bonusPending ? " Their No Miss bonus is still pending and isn't included; it can be sent from this row once it's settled." : "";
     if (confirm(`Send ${n0(amountOf(r, kind))} Tickets to ${r.name}${r.discordName ? ` (Discord: ${r.discordName})` : ""} for ${view?.season}?${bonus}`)) void run(() => payOne(r, kind));
   };
 
-  const due = view?.rows.filter((r) => r.canPay) ?? [];
+  // never a row whose money comes from a free miss used on an old miss, on a season already paid
+  const due = view?.rows.filter((r) => r.canPay && inPayAll(r)) ?? [];
   const dueTotal = due.reduce((s, r) => s + r.payout, 0);
 
   const payAll = () => {
@@ -199,6 +201,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   };
 
   const rows = view?.rows ?? [];
+  const streaked = Boolean(view?.streak.on && !view.owed);
   const pending = rows.filter((r) => r.bonusPending && !r.left).length;
   const sum = (f: (r: PayoutRow) => number) => n0(rows.reduce((s, r) => s + f(r), 0));
 
@@ -207,7 +210,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       <h3>Activity payouts</h3>
       <p className="muted small">
         Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
-        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak (one used later on an old miss: the streak and its bonus, not base pay); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak, one used later on an old miss too (where that season was already paid, send the difference from its row: Pay all leaves it out); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
       </p>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
       {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
@@ -221,20 +224,21 @@ export function ActivityPayouts({ slug }: { slug: string }) {
               </select>
             </label>
           </div>
-          <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveRates(); }}>
+          {view.owed && <p className="notice">{view.season} was paid by hand before the site tracked payouts, so all that&apos;s owed for it is {n0(view.rates.perMiss)} for each free miss used on one of its old misses. Send it, or mark it paid by hand, from each row. Pay all never includes these.</p>}
+          {!view.owed && <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveRates(); }}>
             <label>Base payout <input inputMode="numeric" value={base} onChange={(e) => setBase(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <button className="btn ghost" disabled={busy || !base || !perMiss || (Number(base) === view.rates.base && Number(perMiss) === view.rates.perMiss)}>Save amounts</button>
-          </form>
-          <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveStreak(); }}>
+          </form>}
+          {!view.owed && <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveStreak(); }}>
             <label>
               <input type="checkbox" checked={streak.on} disabled={busy} onChange={(e) => setStreak({ ...streak, on: e.target.checked })} />
               Pay a No Miss streak bonus
             </label>
             {streak.on && <>{amountField("two", "2 seasons in a row")}{amountField("three", "3 in a row")}{amountField("four", "4 or more in a row")}</>}
             <button className="btn ghost" disabled={busy || !streak.two || !streak.three || !streak.four || !streakChanged}>Save streak bonus</button>
-          </form>
-          {streak.on && <p className="muted small">A No Miss season is a team all season, from Week 1, with 0 misses. Only the highest amount reached is paid, on top of the season payout, in the same payment. A season out of the league starts the streak over.</p>}
+          </form>}
+          {streak.on && !view.owed && <p className="muted small">A No Miss season is a team all season, from Week 1, with 0 misses. Only the highest amount reached is paid, on top of the season payout, in the same payment. A season out of the league starts the streak over.</p>}
           <div className="admin-row">
             <label>
               {/* without Tickets it can't be turned on; one that is on can still be turned off */}
@@ -250,7 +254,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           {rows.length ? (
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
-                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th>{view.streak.on && <th scope="col">No Miss streak</th>}<th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th>{streaked && <th scope="col">No Miss streak</th>}<th className="num" scope="col">{view.owed ? "Owed" : "Payout"}</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
                 <tbody>
                   {rows.map((r, i) => (
                     <tr key={r.key || `gone-${i}`}>
@@ -258,7 +262,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       <td>{r.teams.join(", ")}</td>
                       <td className="num">{r.games}</td>
                       <MissesCell r={r} />
-                      {view.streak.on && (
+                      {streaked && (
                         <td className="small">
                           {view.final ? "No payout" : r.bonusPending ? `Pending: ${r.bonusPending}` : r.topUp ? `+${n0(r.topUp)} not sent yet` : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
                           {r.streak != null && <div className="muted">{r.streak}{r.streak >= 4 ? "+" : ""} in a row{r.streak < 2 && r.streakWhy ? `: ${r.streakWhy}` : ""}</div>}
@@ -307,16 +311,16 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                     <th scope="row">Total ({rows.length})</th><td></td>
                     <td className="num">{sum((r) => r.games)}</td>
                     <MissesTotal rows={rows} />
-                    {view.streak.on && <td className="small">{sum((r) => r.bonus)} bonus</td>}
+                    {streaked && <td className="small">{sum((r) => r.bonus)} bonus</td>}
                     <td className="num">{sum((r) => r.payout)}</td>
                     <td className="small">{sum((r) => r.paid)} paid</td><td></td>
                   </tr>
                 </tfoot>
               </table>
             </div>
-          ) : <p className="muted">No games counted for this season yet.</p>}
+          ) : <p className="muted">{view.owed ? "Nothing is owed for this season." : "No games counted for this season yet."}</p>}
           <UsedNote rows={rows} />
-          {!view.final && (
+          {!view.final && !view.owed && (
             <div className="admin-row">
               <button type="button" className="btn" disabled={busy || !due.length} onClick={payAll}>{busy ? "Working…" : `Pay all unpaid${due.length ? ` (${due.length} · ${n0(dueTotal)} Tickets)` : ""}`}</button>
               <button type="button" className="btn ghost" disabled={busy || !unmarked.length} onClick={markAll}>Mark season paid by hand</button>

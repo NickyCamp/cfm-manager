@@ -22,6 +22,7 @@ import { leagueBySlug } from "./links";
 import { grantsOf, isGrant, isSpend, MAX_FREE, spendsOf, type FreeGrant, type FreeSpend } from "@/lib/activityPayouts/freeMisses";
 import { outside, seasonName, spendEnv, spendFreeMiss, type Outside } from "./freeMiss";
 import { PAYMENT_BUSY, paidSpends, payoutLock } from "@/lib/activityPayouts/paidOn";
+import { ratesOf } from "@/lib/activityPayouts/rules";
 import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow, type Written } from "./activity";
 import { LOCK_UNREAD } from "./lock";
 
@@ -56,6 +57,8 @@ export type ActivityAdminData = {
      *  couldn't be worked out. */
     spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "released" | "undone" | ""; bad?: boolean }[];
     note: string;
+    /** The league's amount per miss: what a free miss used on an old miss adds back to that season's pay. */
+    perMiss: number;
     final: (NonNullable<ActivityAdmin["finalSeason"]> & { label: string }) | null;
     finalChoices: { year: number; label: string }[];
   };
@@ -99,7 +102,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
       }),
     };
   });
-  const free = await freeData(lg!.id, st, d);
+  const free = await freeData(lg!.id, st, d, ratesOf(lg!.settings).perMiss);
   const gameName = (id: string) => { const g = d.games.find((x) => String(x.id) === id); return g ? `${teamAbbr(d, g.away)} @ ${teamAbbr(d, g.home)} · ${wkLabel(d, g.week)}` : `game ${id}`; };
   return {
     year, current: `${year} ${d.season.title}`, weeks, teams,
@@ -151,7 +154,7 @@ function savedSpends(A: ActivityAdmin | undefined): unknown[] {
   return raw == null ? [] : Array.isArray(raw) ? raw : [raw];
 }
 
-async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Promise<ActivityAdminData["free"]> {
+async function freeData(leagueId: string, st: ActivityState, d: LeagueData, perMiss: number): Promise<ActivityAdminData["free"]> {
   const seasons = seasonList(st), finalChoices = finalSeasonChoices(st);
   const label = (year: number) => [...seasons, ...finalChoices].find((s) => s.year === year)?.label ?? String(year);
   const { ledger, note } = await chartFree(leagueId, st, d);
@@ -162,7 +165,7 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Pro
     return {
       at: g.at, by: g.by, name: g.name, label: g.label, count: g.count,
       applies: g.onward ? `${label(g.season)} on` : `${label(g.season)} only`,
-      used: use ? [...list(use.used, ""), ...list(use.spent, " (old miss, streak only)"), ...list(use.end, " (cycle end, no pay)")].join(", ") : null,
+      used: use ? [...list(use.used, ""), ...list(use.spent, " (old miss)"), ...list(use.end, " (cycle end, no pay)")].join(", ") : null,
       left: use ? use.left : null,
     };
   });
@@ -178,7 +181,7 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Pro
     const state = x.undone ? "undone" as const : x.released ? "released" as const : !ledger || !readable ? "" as const : ledger.covering.has(x.id) ? "covering" as const : "held" as const;
     return { id: x.id, name: x.name, season: label(x.season), by: x.by, at: x.at, state };
   }).reverse();
-  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
+  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, perMiss, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
 }
 
 const teamAbbr = (d: LeagueData, id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";
@@ -197,8 +200,8 @@ function defaultBefore(st: ActivityState, d: LeagueData, t: Team, week: number):
   return recs.find((x) => x.r.how === "played")?.r.by[String(t.id)].u || recs[0]?.r.by[String(t.id)].u || st.owners?.[String(t.id)] || t.user || null;
 }
 
-export const UNDO_PAID = "A payment already included the streak bonus this free miss raised, so it can't be undone.";
-export const GRANT_PAID = "A payment already included the streak bonus a free miss from this grant raised, so it can't be removed.";
+export const UNDO_PAID = "A payment already included the pay or streak bonus this free miss added, so it can't be undone.";
+export const GRANT_PAID = "A payment already included the pay or streak bonus a free miss from this grant added, so it can't be removed.";
 export const PAID_UNCHECKED = "Couldn't check the payments just now, so nothing was changed. Try again in a minute.";
 export const ENTRY_UNREAD = "A saved free miss entry can't be read, so the payments can't be checked and nothing was changed. Remove that entry first.";
 
@@ -207,7 +210,7 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
   const op = String(b.op || "");
   // needs the members and payments as well, so it goes its own way (freeMiss.ts)
   if (op === "spend") return spendFreeMiss(slug, by, { grant: String(b.grant || ""), person: String(b.person || "") }, int(b.season), crypto.randomUUID());
-  // taking a used free miss back (or its grant away) is refused once a payment has included the bonus it raised: the members and
+  // taking a used free miss back (or its grant away) is refused once a payment has included what it added: the members and
   // payments are read, and the change saved, under the payment lock, so no bonus top-up is taken meanwhile (a Pay isn't held off)
   const takesBack = op === "unspend" || op === "unfree";
   let read: Outside | null = null, settings: Record<string, unknown> = {};
