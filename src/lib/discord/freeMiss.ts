@@ -2,7 +2,7 @@
 // the cycle instead of waiting for the next miss, from /freemiss; an admin can do it for them on Admin -> Activity, and only an admin
 // can undo it (activityAdmin.ts). It counts for that season's base pay (the difference is an admin's to send where the season was
 // already paid), the No Miss streak and the charts (activityPayouts/freeMisses.ts). Left unused, a held one still covers the next
-// regular season miss by itself.
+// miss by itself.
 //
 // Who is asking: the Discord user of the interaction, never an id from a button; their EA accounts from the site, as the payouts match
 // them. Everything is worked out again when a button is tapped, and the spend itself inside the activity lock.
@@ -192,10 +192,10 @@ export async function freeMissCmd(i: Interaction, slug: string, env: FreeMissEnv
   const { held, open } = now.holding;
   if (!held) return say("You're not holding a free miss.");
   const holding = `You're holding ${count(held)}.`;
-  if (!open.length) return say(`${holding} You have no old missed game to use one on, so it's used by itself on your next regular season miss.`);
+  if (!open.length) return say(`${holding} You have no old missed game to use one on, so it's used by itself on your next miss.`);
   const buttons = open.slice(-25).map((x) => button(1, `${seasonName(now.st, x.year)} · ${x.misses} missed`, `fmp|${uid}|${x.year}`));
   const rows = Array.from({ length: Math.ceil(buttons.length / 5) }, (_, k) => row(...buttons.slice(k * 5, k * 5 + 5)));
-  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game. ${spendEffect(now.st, null)}\nPick the season:`, rows);
+  return say(`${holding} Left alone, it's used by itself on your next miss. Or use one now on an old missed game. ${spendEffect(now.st, null)}\nPick the season:`, rows);
 }
 
 /** A tap under /freemiss. */

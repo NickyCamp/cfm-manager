@@ -10,7 +10,7 @@ import path from "node:path";
 import React from "react";
 import { discordWorld, smallLeague, type Row } from "./fixtures/discordWorld";
 import { league, member, state, team, world } from "./fixtures/payoutWorld";
-import { _test, activityAfterForce, activityChannelsCmd, freeEntries, keepSeason, playoffsCount, readActivity, safeFreeLedger, seasonUsers, seasonWeeks, syncActivity, weekResults, type ActivityState } from "../src/lib/discord/activity";
+import { _test, activityAfterForce, activityChannelsCmd, freeEntries, keepSeason, playoffChoice, readActivity, safeFreeLedger, seasonUsers, seasonWeeks, syncActivity, weekResults, type ActivityState } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData } from "../src/lib/discord/activityAdmin";
 import { setForce } from "../src/lib/discord/forceResult";
 import { postPayouts, realDeps } from "../src/lib/activityPayouts/api";
@@ -62,7 +62,8 @@ function tracked(first: LeagueData = data(18), settings: Row = {}) {
   const embeds = () => [...texts(week), ...w.discord.sent("PATCH", new RegExp(`/channels/${week}/messages/`)).map((c) => JSON.stringify(c.body))];
   return {
     ...w, use, act, st, totals, chart, data: () => now, sync: () => syncActivity(w.slug),
-    off: () => act({ op: "playoffs", on: false }), on: () => act({ op: "playoffs", on: true }),
+    off: () => act({ op: "playoffs", choice: "none" }), on: () => act({ op: "playoffs", choice: "all" }),
+    choose: (choice: string) => act({ op: "playoffs", choice }),
     posts: () => texts(week), weekSaid: embeds, seasonPosts: () => texts(season), cyclePosts: () => texts(cycle), channels: { week, season, cycle },
     /** Drops what's been sent so far, so the next look is at what came after. */
     clear: () => { w.discord.calls.length = 0; },
@@ -87,11 +88,13 @@ async function season(x: ReturnType<typeof tracked>) {
 
 // ---------- the switch ----------
 
-test("the switch is on unless the league's setting is exactly false", () => {
-  for (const settings of [null, undefined, {}, { activityPlayoffs: true }, { activityPlayoffs: "false" }, { activityPlayoffs: 0 }, { activityPlayoffs: null }]) {
-    assert.equal(playoffsCount(settings), true, JSON.stringify(settings));
+test("the saved choice: an old league reads as it did, and only the two new values are new", () => {
+  for (const settings of [null, undefined, {}, { activityPlayoffs: true }, { activityPlayoffs: "false" }, { activityPlayoffs: 0 }, { activityPlayoffs: null }, { activityPlayoffs: "none" }, { activityPlayoffs: "all" }]) {
+    assert.equal(playoffChoice(settings), "all", JSON.stringify(settings));
   }
-  assert.equal(playoffsCount({ activityPlayoffs: false }), false);
+  assert.equal(playoffChoice({ activityPlayoffs: false }), "none");
+  assert.equal(playoffChoice({ activityPlayoffs: "misses" }), "misses");
+  assert.equal(playoffChoice({ activityPlayoffs: "played" }), "played");
 });
 
 test("on (the default): playoff games count, post and caption as before, and nothing new is saved", async () => {
@@ -103,14 +106,14 @@ test("on (the default): playoff games count, post and caption as before, and not
   assert.match(x.posts().join(), /Week 19: activity wrap-up/);
   assert.match(x.seasonPosts().join(), /\(regular season and playoffs; preseason doesn't count\)/);
   assert.equal("activityPlayoffs" in x.settings(), false);
-  assert.equal("playoffsOff" in (x.settings().activity as Row), false);
+  assert.equal("playoffRule" in (x.settings().activity as Row), false);
 });
 
 test("a stale rule saved on the state by another writer is ignored: the setting decides", () => {
-  const stored = { ...state([]), playoffsOff: true };
-  assert.equal(readActivity({ settings: { activity: stored } } as never)!.playoffsOff, undefined);
-  assert.equal(stored.playoffsOff, true, "the cached settings aren't changed");
-  assert.equal(readActivity({ settings: { activity: state([]), activityPlayoffs: false } } as never)!.playoffsOff, true);
+  const stored = { ...state([]), playoffRule: "none" as const };
+  assert.equal(readActivity({ settings: { activity: stored } } as never)!.playoffRule, undefined);
+  assert.equal(stored.playoffRule, "none", "the cached settings aren't changed");
+  assert.equal(readActivity({ settings: { activity: state([]), activityPlayoffs: false } } as never)!.playoffRule, "none");
 });
 
 test("switching is saved outside the activity state, logged with who and when, and never saved on the state", async () => {
@@ -119,24 +122,24 @@ test("switching is saved outside the activity state, logged with who and when, a
   await x.off();
   assert.equal(x.settings().activityPlayoffs, false);
   const st = x.settings().activity as ActivityState;
-  assert.equal("playoffsOff" in st, false);
+  assert.equal("playoffRule" in st, false);
   assert.equal(st.admin!.log![0].by, "Commish");
   assert.ok(Date.parse(st.admin!.log![0].at));
   assert.match(st.admin!.log![0].text, /don't count/);
   assert.match(x.posts().join(), /Commish\*\* \(site admin\): Playoff games \*\*don't count\*\*/);
   await x.on();
   assert.equal("activityPlayoffs" in x.settings(), false);
-  assert.match((x.settings().activity as ActivityState).admin!.log![0].text, /\*\*count\*\* for activity again/);
+  assert.match((x.settings().activity as ActivityState).admin!.log![0].text, /\*\*count in full\*\* for activity/);
 });
 
 test("a switch that changes nothing, or says nothing, is refused; a failed save changes nothing", async (t) => {
   t.mock.method(console, "error", () => {});
   const x = tracked();
   await x.sync();
-  for (const on of [true, "false", undefined]) assert.equal((await activityAdminAction(x.slug, "Commish", { op: "playoffs", on })).ok, false, String(on));
+  for (const choice of ["all", "off", "toString", false, undefined]) assert.equal((await activityAdminAction(x.slug, "Commish", { op: "playoffs", choice })).ok, false, String(choice));
   assert.equal("activityPlayoffs" in x.settings(), false);
   x.failSave(x.changes("activityPlayoffs"));
-  const r = await activityAdminAction(x.slug, "Commish", { op: "playoffs", on: false });
+  const r = await activityAdminAction(x.slug, "Commish", { op: "playoffs", choice: "none" });
   assert.equal(r.ok, false);
   assert.match(r.text, /Nothing was changed/);
   assert.equal("activityPlayoffs" in x.settings(), false);
@@ -305,13 +308,13 @@ test("off: an admin's fix on a playoff game is kept, says it changes no count, a
   assert.doesNotMatch(x.weekSaid().join(), /Recounted/);
   assert.deepEqual(x.totals(), OFF_TOTALS);
   const panel = (await activityAdminData(x.slug))!;
-  assert.equal(panel.playoffs, false);
+  assert.equal(panel.playoffs, "none");
   assert.deepEqual(panel.games.find((g) => g.id === 4)!.sides.map((s) => s.s), [null, null]);
   assert.deepEqual(panel.games.find((g) => g.id === 2)!.sides.map((s) => s.s), ["M", "M"], "a regular season game still shows");
   assert.doesNotMatch(await x.act({ op: "fix", game: 2, team: "PIT", s: "M" }), /changes no count/);
   await x.on();
   assert.deepEqual(x.totals().user2, [2, 0]);
-  assert.equal((await activityAdminData(x.slug))!.playoffs, true);
+  assert.equal((await activityAdminData(x.slug))!.playoffs, "all");
 });
 
 test("a playoff wrap-up Discord didn't take waits while switched off, using no try, and is posted once switched back on", async (t) => {
@@ -372,7 +375,7 @@ test("the switch is saved but the recount throws: it says so, and the next sync 
   await x.sync();
   x.use({ ...data(18), overlaysUnread: true });
   x.clear();
-  const r = await activityAdminAction(x.slug, "Commish", { op: "playoffs", on: false });
+  const r = await activityAdminAction(x.slug, "Commish", { op: "playoffs", choice: "none" });
   assert.equal(r.ok, false);
   assert.match(r.text, /That edit is saved, but the tracker couldn't be updated/);
   assert.equal(x.settings().activityPlayoffs, false);
@@ -663,17 +666,19 @@ test("rollover while on, then off: the kept season stays as recorded", async () 
   await season(x);
   await rollOver(x);
   const before = structuredClone(kept(x));
-  assert.deepEqual(before, [ON_TOTALS, { user2: 1, user4: 1 }]);
+  assert.deepEqual(before, [ON_TOTALS, undefined]);
+  assert.deepEqual(x.st().historyPlayoffsFree, { 2027: true });
   await x.off();
   assert.deepEqual(kept(x), before);
   assert.deepEqual(seasonUsers(x.st(), x.data(), 2027).map((u) => [u.key, u.missed]).sort(), [["user1", 0], ["user2", 1], ["user3", 1], ["user4", 2]]);
-  assert.deepEqual(regular(x), { user1: 0, user2: 0, user3: 1, user4: 1 });
+  // its playoff misses can still use a free miss: the season was being counted when free misses started to cover them
+  assert.deepEqual(regular(x), { user1: 0, user2: 1, user3: 1, user4: 2 });
 });
 
 test("off and nothing but playoff games counted: it isn't kept as a season, and the all-seasons chart has no column for it", () => {
   const st = state([{ 1: ["Alpha", "M"] }]);
   Object.values(st.games)[0].wk = "1:18";
-  st.playoffsOff = true;
+  st.playoffRule = "none";
   const d = league({}, [team(1, "AAA", "Alpha")]);
   assert.deepEqual(_test.cycleRows(d, st).labels, []);
   assert.equal(keepSeason(st, d), false);
@@ -689,22 +694,20 @@ function year(regular = 0) {
   return st;
 }
 
-test("free misses cover the same regular season misses either way, and never a playoff one", () => {
+test("free misses cover a playoff miss only while playoff misses count", () => {
   const st = year(1);
   st.admin = { freeMisses: [{ person: "alpha", name: "Alpha", count: 3, label: "Vibes Wheel", season: 2027, onward: true, at: "2027-01-01T00:00:00.000Z", by: "Commish" }] };
-  const look = () => {
-    const ledger = safeFreeLedger(st, league(), [], []).ledger!;
+  const look = (choice?: "misses" | "played" | "none") => {
+    const ledger = safeFreeLedger({ ...st, playoffRule: choice }, league(), [], []).ledger!;
     return [ledger.freeFor(2027, ["alpha"]), ledger.grants[0].left];
   };
-  assert.deepEqual(look(), [1, 2]);
-  st.playoffsOff = true;
-  assert.deepEqual(look(), [1, 2]);
+  assert.deepEqual([look(), look("misses"), look("played"), look("none")], [[2, 1], [2, 1], [1, 2], [1, 2]]);
 });
 
 test("weekly bonuses are regular season only either way", () => {
   const st = year();
   const on = weekResults(st, 2027);
-  st.playoffsOff = true;
+  st.playoffRule = "none";
   assert.deepEqual(weekResults(st, 2027), on);
 });
 
@@ -715,7 +718,7 @@ test("off: a team only run in the playoffs isn't counted as theirs for the seaso
   // CCC's byes can't be told (no schedule), so running it makes them unsure
   st.byes = { year: 2027, teams: { "1": 0 } };
   assert.deepEqual(seasonWeeks(st, d, 2027)!.users.alpha, [1, 1]);
-  st.playoffsOff = true;
+  st.playoffRule = "none";
   assert.deepEqual(seasonWeeks(st, d, 2027)!.users.alpha, [1, 0]);
 });
 
@@ -725,7 +728,7 @@ test("off: a playoff game doesn't say which account played under a team's name",
   st.seed = { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { AAA: "Quill" } };
   const d = league({}, [team(1, "AAA", "first")]);
   assert.deepEqual(seasonUsers(st, d, 2027)[0].tags, [], "two accounts: it can't be told");
-  st.playoffsOff = true;
+  st.playoffRule = "none";
   assert.deepEqual(seasonUsers(st, d, 2027)[0].tags, ["first"]);
 });
 
@@ -757,15 +760,15 @@ async function refuses(x: ReturnType<typeof money>, what: string) {
 
 test("the site's payout tab reads the rule from the league's settings", async () => {
   const w = discordWorld({ settings: { activity: state([]), activityPlayoffs: false } });
-  assert.equal((await realDeps.league(w.slug)).st!.playoffsOff, true);
+  assert.equal((await realDeps.league(w.slug)).st!.playoffRule, "none");
 });
 
 test("not paid yet: the switch changes what's owed, and the tab says which way it is", async () => {
   const x = money();
-  assert.equal((await x.view()).playoffs, true);
+  assert.equal((await x.view()).playoffs, "all");
   assert.deepEqual(await x.look(), [3, 55_000, 0, 0]);
   x.flip(false);
-  assert.equal((await x.view()).playoffs, false);
+  assert.equal((await x.view()).playoffs, "none");
   assert.deepEqual(await x.look(), [1, 85_000, 0, 0]);
 });
 
@@ -839,7 +842,7 @@ test("/activitychannels Remove keeps the switch, and the new channels and counts
   assert.match(said, /preseason and playoff games never count/);
   const season = x.discord.channels.find((c) => c.name === "activity-tracker-season" && c.id !== x.channels.season)!;
   assert.match(season["topic" as "name"], /\(regular season only\)/);
-  assert.equal("playoffsOff" in (x.settings().activity as Row), false);
+  assert.equal("playoffRule" in (x.settings().activity as Row), false);
   assert.deepEqual(x.totals(), {});
   const week = x.discord.channels.find((c) => c.name === "activity-tracker-week" && c.id !== x.channels.week)!;
   const posted = () => x.discord.sent("POST", new RegExp(`/channels/${week.id}/messages$`)).map((c) => JSON.stringify(c.body));
@@ -994,20 +997,23 @@ test("renamed during the playoffs, paid as one row, then off: only the differenc
   assert.deepEqual(x.sent(), [55_000, 30_000]);
 });
 
-test("with a free miss granted, paid on then off: the difference is the playoff misses only, once, and the grant is as it was", async () => {
+test("with free misses on playoff misses, paid on then off: the difference is offered once, and the one on a playoff miss is held again", async () => {
   const st = money().w.st;
   st.admin = { freeMisses: [{ person: "alpha", name: "Alpha", count: 2, label: "Vibes Wheel", season: 2027, onward: true, at: "2027-01-01T00:00:00.000Z", by: "Commish" }] };
   const x = money({ st });
   const grant = structuredClone(st.admin.freeMisses);
-  const held = () => safeFreeLedger(x.w.st, x.w.d, [], []).ledger!.grants[0].left;
-  assert.equal(held(), 1);
-  assert.equal((await x.pay("alpha", 70_000)).status, 200);
+  const held = () => safeFreeLedger(readActivity({ settings: { ...x.w.settings, activity: x.w.st } } as never)!, x.w.d, [], []).ledger!.grants[0].left;
+  assert.equal(held(), 0);
+  assert.equal((await x.pay("alpha", 85_000)).status, 200);
   x.flip(false);
-  assert.deepEqual(await x.look(), [1, 100_000, 70_000, 30_000]);
-  assert.equal((await x.send("difference", 30_000)).status, 200);
+  assert.equal(x.w.st.admin!.freeSpends, undefined);
+  assert.deepEqual(await x.look(), [1, 100_000, 85_000, 15_000]);
+  assert.equal((await x.send("difference", 15_000)).status, 200);
   await refuses(x, "settled");
-  assert.deepEqual(x.sent(), [70_000, 30_000]);
+  assert.deepEqual(x.sent(), [85_000, 15_000]);
   assert.deepEqual([x.w.st.admin!.freeMisses, held()], [grant, 1]);
+  x.flip(true);
+  await refuses(x, "back on");
 });
 
 test("paid with a streak bonus while off, then on: bonus, difference and pay are all refused", async () => {
@@ -1045,9 +1051,9 @@ test("paid, then off, rolled over, then on: the difference can be sent once", as
   const x = money();
   await x.pay("alpha", 55_000);
   x.flip(false);
-  x.w.st.playoffsOff = true;
+  x.w.st.playoffRule = "none";
   keepSeason(x.w.st, x.w.d);
-  delete x.w.st.playoffsOff;
+  delete x.w.st.playoffRule;
   Object.assign(x.w.st, { season: 2028, games: {}, wrapped: [] });
   x.w.d = league({ year: 2028, stage: 1, week: 0 });
   x.flip(true);

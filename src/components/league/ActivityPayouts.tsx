@@ -1,17 +1,26 @@
 "use client";
 // The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts, the
-// No Miss streak bonus, whether playoff games count, and the switch for Discord's #activity-payouts.
-// Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts); the playoffs switch is an activity edit
+// No Miss streak bonus, how playoff games count, and the switch for Discord's #activity-payouts.
+// Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts); the playoffs choice is an activity edit
 // (/api/leagues/<slug>/admin, discord/activityAdmin.ts), so the charts are redrawn with it.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
+import type { PlayoffChoice } from "@/lib/discord/activity";
 import { inMarkAll, inPayAll, offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
 /** "bonus": the streak bonus a paid line was sent without. */
 type Kind = "pay" | "difference" | "bonus";
+
+/** Each playoff choice: its name, what it asks before saving, and what it says under the box. */
+const PLAYOFFS: Record<PlayoffChoice, { label: string; ask: string; says: string }> = {
+  all: { label: "Count games played and misses", ask: "Count playoff games played and playoff misses for activity?", says: "A playoff game counts like any other: played or missed." },
+  misses: { label: "Count misses only", ask: "Count only playoff misses for activity? Playoff games played drop out of the counts.", says: "A playoff miss is a miss; a playoff game played doesn't count as a game played." },
+  played: { label: "Count games played only", ask: "Count only playoff games played for activity? Playoff misses drop out of the counts.", says: "A playoff game played counts; a playoff miss doesn't." },
+  none: { label: "Don't count playoff games", ask: "Stop counting playoff games for activity? They drop out of the counts.", says: "A playoff game is neither played nor missed." },
+};
 
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 const when = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -202,13 +211,11 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     });
   };
 
-  const setPlayoffs = (on: boolean) => {
-    const ask = on ? "Count playoff games for activity again? Saved playoff games go back into the counts and the charts are redrawn."
-      : "Stop counting playoff games for activity? They drop out of the counts and the charts are redrawn.";
-    if (!confirm(`${ask} A season already paid may then show a difference.`)) return;
+  const setPlayoffs = (choice: PlayoffChoice) => {
+    if (!confirm(`${PLAYOFFS[choice].ask} The charts are redrawn, and a season already paid may then show a difference.`)) return;
     void run(async () => {
       setLog([{ ok: true, text: "Working… (recounting and redrawing the charts)" }]);
-      const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/admin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activity", op: "playoffs", on }) }).catch(() => null);
+      const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/admin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activity", op: "playoffs", choice }) }).catch(() => null);
       const body = (await res?.json().catch(() => null)) as Answer | null;
       const said = res?.ok ? body?.text || "Done." : body?.error || "No answer from the server. Reload and check before trying again.";
       setLog([{ ok: Boolean(res?.ok), text: said.replace(/\*\*/g, "") }]);
@@ -233,12 +240,13 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       ) : (
         <>
           <div className="admin-row">
-            <label>
-              <input type="checkbox" checked={view.playoffs} disabled={busy} onChange={(e) => setPlayoffs(e.target.checked)} />
-              Playoff games count for activity
+            <label>Playoff games{" "}
+              <select value={view.playoffs} disabled={busy} onChange={(e) => setPlayoffs(e.target.value as PlayoffChoice)}>
+                {(Object.keys(PLAYOFFS) as PlayoffChoice[]).map((c) => <option key={c} value={c}>{PLAYOFFS[c].label}</option>)}
+              </select>
             </label>
           </div>
-          <p className="muted small">Off: a playoff game is neither played nor missed, in the counts, charts, payouts and No Miss streak. Saved ones come back if you turn this on again. Seasons already closed stay as recorded.</p>
+          <p className="muted small">{PLAYOFFS[view.playoffs].says} This covers the counts, charts, payouts and No Miss streak. Another choice later brings back what this one leaves out, except in seasons already closed, which stay as recorded.</p>
           <div className="admin-row">
             <label>Season{" "}
               <select value={view.season} disabled={busy} onChange={(e) => pick(Number(e.target.value))}>

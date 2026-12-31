@@ -1,7 +1,8 @@
 // Free misses (Nick, 2026-12-30): prizes (a wheel spin, a holiday event) that each cancel one miss for the season payout and the
 // No Miss streak bonus. The charts and tables show the misses left, marked where one was used.
 // Nothing is ever marked "used": what each grant covers is worked out again from the grants and the real misses every time, so a fixed
-// count, a removed grant or a finished season corrects itself. Only regular season misses can use one.
+// count, a removed grant or a finished season corrects itself. A playoff miss can use one like any other where the league counts it
+// (from the season being counted when they started to: a season closed before then keeps its playoff misses; freeEntries).
 // End of the cycle (Nick, 2026-12-30): once the season marked as the cycle's last is over, whatever is still held clears open misses
 // of earlier seasons, most recent first. Those are for the numbers only ("end"): no payout amount ever changes with them.
 // Spends (Nick, 2026-12-30): a held free miss can be put on an old miss instead of waiting for the next one, by the member (/freemiss)
@@ -23,7 +24,7 @@ export type FreeGrant = { person: string; tags?: string[]; name: string; count: 
 /** A held free miss put on a missed game of `season`. It comes out of one grant: `grant` is that grant's `at`, `person` its person.
  *  `id`: the request's own, so a confirmation tapped twice spends once. released: it had nothing to cover, and is over for good. */
 export type FreeSpend = { id: string; person: string; grant: string; name: string; season: number; at: string; by: string; undone?: { at: string; by: string }; released?: { at: string } };
-/** One person's regular season misses in a season. */
+/** One person's misses in a season that a free miss can cover. */
 export type SeasonMisses = { year: number; misses: number };
 /** used: year → misses covered as the seasons went (these count for pay). end: year → covered at the end of the cycle (numbers only). */
 type GrantUse = { grant: FreeGrant; used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number };
@@ -73,7 +74,7 @@ export function spendsOf(raw: unknown): FreeSpend[] {
 const leastUseFirst = (a: FreeGrant, b: FreeGrant) => Number(a.onward) - Number(b.onward) || b.season - a.season || b.at.localeCompare(a.at);
 
 /**
- * One person's grants against their regular season misses, oldest season first. In each season the grants for that season alone go
+ * One person's grants against their misses, oldest season first. In each season the grants for that season alone go
  * first (they're good nowhere else), then the "from season X on" ones, the oldest first. Never more than the season's misses.
  * `last`: the cycle's final season, given only once it's over. Anything still held then, whatever season it was for, clears the
  * misses still open up to that season, the most recent first (`end`).
@@ -149,7 +150,7 @@ function allot(grants: readonly FreeGrant[], seasons: readonly SeasonMisses[], l
 export const releaseSpends = (spends: readonly FreeSpend[], idle: ReadonlySet<string>, at: string): FreeSpend[] =>
   spends.map((s) => (idle.has(s.id) ? { ...s, released: { at } } : s));
 
-/** A season's regular season misses under one activity name; `tags`: the EA accounts behind it that season. `aka`: another name
+/** A season's coverable misses under one activity name; `tags`: the EA accounts behind it that season. `aka`: another name
  *  it has been listed under (a sheet row's own name). */
 export type FreeEntry = { year: number; key: string; tags: string[]; misses: number; aka?: string };
 
