@@ -284,7 +284,8 @@ export function proposalMatchesTrade(p: { a: string; b: string; pa: number[]; pb
 /**
  * The transaction-log trade (its tradeKey) an approved proposal was already made as, for a proposal approved after
  * the sync that saw the trade: between its two teams, in a sync after the proposal was created, with all its players
- * (proposalMatchesTrade). The earliest such trade whose key isn't in `taken` (a trade that already has picks recorded).
+ * (proposalMatchesTrade), each listed player going the way the proposal sends him (so a trade sent back isn't it).
+ * The earliest such trade whose key isn't in `taken` (a trade already spoken for).
  */
 function syncedTradeForProposal(p: { a: string; b: string; pa: number[]; pb: number[]; at?: string }, teams: Pick<Team, "id" | "abbr">[], events: TxEvent[], taken: Set<string> = new Set()): string | null {
   const created = Date.parse(p.at || "");
@@ -300,6 +301,8 @@ function syncedTradeForProposal(p: { a: string; b: string; pa: number[]; pb: num
     if (taken.has(k)) return false;
     const ids = [...new Set(list.flatMap((e) => [e.from!, e.to!]))];
     if (ids.length !== 2) return false;
+    const sentBy = (players: number[], team: string) => list.every((e) => !players.includes(e.p) || abbr.get(e.from!) === team);
+    if (!sentBy(p.pa, p.a) || !sentBy(p.pb, p.b)) return false;
     return proposalMatchesTrade(p, abbr.get(ids[0]) || "", abbr.get(ids[1]) || "", new Set(list.map((e) => e.p)));
   }).sort((x, y) => Date.parse(x[1][0].at!) - Date.parse(y[1][0].at!));
   return hits[0]?.[0] ?? null;
@@ -331,6 +334,82 @@ export function proposalTradePicks(p: ProposalLike, teams: Pick<Team, "id" | "ab
   for (const { from, to, k } of proposalPicks(p, teams)) {
     const via = k.o !== from ? teams.find((t) => t.id === k.o)?.abbr : teams.find((t) => t.id === from)?.abbr;
     (out[String(to)] ||= []).push(pickText({ y: k.y, r: k.r, n: k.s }, via));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- catching up (every sync)
+
+/** leagues.settings.proposalPicks: what became of each approved proposal, by proposal id. The synced trade it is (its
+ *  tradeKey), "moves" (picks only, recorded), or "unmatched" (said once in a sync report, still looked for). An entry
+ *  other than "unmatched" is final: picks a commissioner then removes or changes are never written again. */
+export type ProposalPicks = Record<string, string>;
+
+type ApprovedProposal = ProposalLike & { status: string; pa: number[]; pb: number[]; at?: string };
+
+/** Why an approved proposal's picks can't be recorded: no such trade in the log, its trade belongs to another approved
+ *  proposal, or a pick in it can't be read. */
+export type Unmatched = "no-trade" | "taken" | "unreadable";
+
+export type PickCatchUp = {
+  tradePicks: TradePicks;
+  pickMoves: PickMove[];
+  done: ProposalPicks;
+  /** proposals whose picks are written now, with the trade's key ("moves" for picks only) */
+  recorded: { p: ApprovedProposal; key: string }[];
+  /** proposals with picks seen for the first time as not recordable */
+  unmatched: { p: ApprovedProposal; why: Unmatched }[];
+  changed: boolean;
+};
+
+/**
+ * Every approved proposal whose picks aren't recorded yet, matched to its synced trade (syncedTradeForProposal) or, for
+ * picks only, turned into its pick moves. A trade belongs to one proposal: the most recently decided one that fits (as
+ * the #trade-transactions post picks it), including one with no picks. Existing tradePicks entries are never replaced.
+ * Pure: nothing passed in is changed.
+ */
+export function planPickCatchUp(proposals: Record<string, ApprovedProposal> | undefined, teams: Pick<Team, "id" | "abbr">[], events: TxEvent[],
+  have: { tradePicks?: TradePicks; pickMoves?: PickMove[]; proposalPicks?: ProposalPicks } = {}): PickCatchUp {
+  const out: PickCatchUp = { tradePicks: { ...have.tradePicks }, pickMoves: [...(have.pickMoves || [])], done: { ...have.proposalPicks }, recorded: [], unmatched: [], changed: false };
+  const claimed = new Set(Object.values(out.done));
+  const approved = Object.values(proposals || {})
+    .filter((p) => p.status === "approved" && Array.isArray(p.pa) && Array.isArray(p.pb) && p.query)
+    .sort((x, y) => (y.decidedAt || "").localeCompare(x.decidedAt || ""));
+  const settle = (p: ApprovedProposal, value: string) => { out.done[p.id] = value; out.changed = true; };
+  const giveUp = (p: ApprovedProposal, why: Unmatched) => {
+    if (out.done[p.id]) return;
+    settle(p, "unmatched");
+    out.unmatched.push({ p, why });
+  };
+  for (const p of approved) {
+    if (out.done[p.id] && out.done[p.id] !== "unmatched") continue;
+    const asked = [p.query.ka, p.query.kb].join(",").split(",").filter(Boolean).length;
+    // a pick that can't be read (a team since renamed) would leave part of the trade out: record none of it
+    const readable = proposalPicks(p, teams).length === asked;
+    if (!p.pa.length && !p.pb.length) {
+      if (!asked) continue;
+      if (!readable) { giveUp(p, "unreadable"); continue; }
+      // recorded at approval already: leave it
+      if (!out.pickMoves.some((m) => m.ref === p.id)) {
+        out.pickMoves.push(...proposalPickMoves(p, teams));
+        out.recorded.push({ p, key: "moves" });
+      }
+      settle(p, "moves");
+      continue;
+    }
+    const key = syncedTradeForProposal(p, teams, events, claimed);
+    if (!key) {
+      if (asked) giveUp(p, syncedTradeForProposal(p, teams, events) ? "taken" : "no-trade");
+      continue;
+    }
+    claimed.add(key);
+    // an entry already there (a commissioner's, or recorded at approval) stays as it is
+    if (asked && !out.tradePicks[key]) {
+      if (!readable) { giveUp(p, "unreadable"); continue; }
+      out.tradePicks[key] = proposalTradePicks(p, teams);
+      out.recorded.push({ p, key });
+    }
+    settle(p, key);
   }
   return out;
 }
