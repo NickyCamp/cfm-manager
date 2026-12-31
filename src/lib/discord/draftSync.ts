@@ -109,7 +109,8 @@ async function draftStep(lg: LinkedLeague, startedAt: number, deps: DraftSyncDep
   const row = await deps.draft.league(lg.slug);
   const st = row && readDraft(row.settings);
   if (!st) throw new Error("the league's settings couldn't be read");
-  const notes = run.notes.length ? `\n${run.notes.join("\n")}` : "";
+  // a busy run's note promises it is picked up by itself, which a recap that isn't started is not
+  const notes = !run.busy && run.notes.length ? `\n${run.notes.join("\n")}` : "";
   if (st.recap) {
     const posted = Object.values(st.recap.posts).filter((p) => p.id).length;
     // an earlier draft's recap still going: its counts, and whether this export has a newer class

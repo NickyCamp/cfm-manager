@@ -247,8 +247,9 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
     // the draft is over but its class isn't all posted: this date is the next draft's. A recap /draftsync started
     // carries on; a class still waiting goes on waiting for it
     const started = s.recap && !s.recap.apart ? s.recap : null;
-    const waiting = started ? null : s.held && !s.held.apart ? s.held
-      : data && classArrived(data, s.base) ? { year: s.year ?? newestClass(data), ea: rookieBase(data) } : null;
+    // (a newer class than the one held, not yet seen by a sync, takes its place)
+    const waiting = started ? null : s.held && !s.held.apart && !(data && classArrived(data, s.held.ea)) ? s.held
+      : data && classArrived(data, s.base) ? { year: Math.max(s.year ?? 0, newestClass(data)), ea: rookieBase(data) } : null;
     if (started || waiting) {
       const year = waiting?.year ?? s.year ?? (data ? newestClass(data) : 0);
       clearPage(s);

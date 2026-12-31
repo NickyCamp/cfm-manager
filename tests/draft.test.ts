@@ -1163,6 +1163,66 @@ test("a class never posted makes way for the next one", async () => {
   assert.equal(w.messages("draftrecap").length, 8);
 });
 
+/** The 2030 class arrives while the 2029 one was never posted. */
+function arriveNext(w: World) {
+  w.data.season.year = 2029;
+  for (const p of w.data.players) p.yearsPro = 1;
+  for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
+}
+
+for (const [name, seen] of [["a sync has seen it", true], ["no sync has seen it yet", false]] as const) {
+  test(`the next class arriving with no date set, /draft set after (${name}): the 2030 classes post once, as 2030`, async () => {
+    const w = await waiting();
+    arriveNext(w);
+    if (seen) {
+      await run(w, "sync");
+      assert.deepEqual(w.state().held, { year: 2030, ea: 2030 });
+      assert.equal(w.state().year, 2030);
+      assert.equal((await draftView("test", w.deps))!.waiting, 2030);
+    }
+    const r = await setDate(w, "3/20/2030", "8pm");
+    assert.match(r.message, /The 2030 draft class is still waiting/);
+    assert.deepEqual(w.state().held, { year: 2030, ea: 2030, apart: true });
+    await draftsync(w);
+    await draftsync(w);
+    await run(w, "sync");
+    assert.equal(w.said("draftrecap", "your 2030 draft class").length, 8);
+    assert.equal(w.messages("draftrecap").length, 8);
+    assert.match(classOf(w, "Buffalo")[0].embeds![0].title!, /2030/);
+    assert.deepEqual([w.state().last?.year, w.state().lastYear, w.state().year, w.state().at], [2030, 2030, 2031, "2030-03-21T00:00:00.000Z"]);
+  });
+}
+
+test("/draft set landing as a sync first holds the class: the new date's page isn't taken for the old draft", async () => {
+  const w = await ready();
+  w.now = START + 24 * 60 * MIN;
+  arrive(w.data);
+  w.data.season.year = 2029;
+  const update = w.deps.update;
+  let landed = false;
+  w.deps.update = async (id, mutate) => {
+    // between the run's read of the settings and its write that holds the class
+    const probe = mutate(structuredClone(w.lg.settings)) as { draft?: { held?: unknown } } | null;
+    if (!landed && probe?.draft?.held && !w.state().held) {
+      landed = true;
+      w.busy = true; // the run it is landing in holds the lock
+      await setDate(w, "3/20/2030", "8pm");
+      w.busy = false;
+    }
+    return update(id, mutate);
+  };
+  await run(w, "sync");
+  assert.equal(landed, true);
+  assert.deepEqual(w.state().held, { year: 2029, ea: 2029, apart: true });
+  assert.deepEqual([w.state().year, w.state().at], [2030, "2030-03-21T00:00:00.000Z"]);
+  assert.equal(w.said("draft", "**2030 draft**:").length, 1);
+  await draftsync(w);
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
+});
+
 test("a sync that can't save that the class is in says so and tries again", async () => {
   const w = await ready();
   arrive(w.data);

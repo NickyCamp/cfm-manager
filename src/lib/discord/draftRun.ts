@@ -566,7 +566,11 @@ async function pass(ctx: Ctx): Promise<void> {
       const held = await ctx.patch((s) => {
         // never over a recap that is running: it would be posted a second time
         if (s.recap && !s.recap.apart) return false;
-        s.held = { year: s.year ?? newestClass(d), ea: rookieBase(d) };
+        // /draft set takes no lock: it may have made this class the earlier draft's since the run read it
+        if (!classArrived(d, s.base ?? base)) return false;
+        // a class that was never posted can have left the year behind
+        s.year = Math.max(s.year ?? 0, newestClass(d));
+        s.held = { year: s.year, ea: rookieBase(d) };
       });
       if (!held.saved) ctx.fail("Couldn't save that the draft class is in.");
       st = held.st;

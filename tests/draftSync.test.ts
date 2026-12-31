@@ -260,13 +260,19 @@ test("the channels stay busy: the reply says the class isn't posted and to run i
   const wait = d.waitFor;
   d.waitFor = async (...a) => { const run = await wait(...a); await runDraft("test", { from: "sync" }, w.deps); w.busy = true; return run; };
   const text = await finish(await send(w, d));
-  assert.match(text, /2029 draft class is in, but it isn't posted yet\. Run `\/draftsync` again/);
+  assert.equal(text, "✅ **Test League** synced. The 2029 draft class is in, but it isn't posted yet. Run `/draftsync` again in a minute.");
   // the cron doesn't start it
   w.busy = false;
   await runDraft("test", { from: "cron" }, w.deps);
   assert.equal(w.messages("draftrecap").length, 0);
   w.now += 10 * MIN;
   assert.match(await finish(await send(w, deps(w).d)), /8 teams posted/);
+});
+
+test("the channels stay busy before anything saw the class: the reply only says to run it again", async () => {
+  const w = await world();
+  const { d } = deps(w, { after: () => { arrive(w.data); w.busy = true; } });
+  assert.equal(await finish(await send(w, d)), "✅ **Test League** synced. The draft channels aren't updated yet. Run `/draftsync` again in a few minutes.");
 });
 
 test("an older class posted and the new one stuck: the reply reports the one still going", async () => {
