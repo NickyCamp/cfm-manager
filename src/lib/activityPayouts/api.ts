@@ -301,11 +301,12 @@ const unsentOf = (r: PayoutRow, amount: number) => (r.unsent ? [unsentMark(r.bon
 /** How often a top-up looks again for the one ahead of it, and how long it waits in between. */
 const TRIES = 20, WAIT_MS = 500;
 
-/** `fn` with no other top-up of the league's being read or taken, and no free miss being undone. One already going is waited for. */
-async function alone<T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>): Promise<T | PayoutReply> {
-  const busy = refuse(409, PAYMENT_BUSY);
+/** `fn` with no other locked payment of the league's being read or taken, and no free miss being undone. One already going is
+ *  waited for. `no`: the reply when the lock can't be had. */
+async function alone<T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>, no: (status: number, error: string) => PayoutReply = refuse): Promise<T | PayoutReply> {
+  const busy = no(409, PAYMENT_BUSY);
   for (let left = TRIES; ; left--) {
-    const out = await deps.lock<T | PayoutReply>(who.leagueId, busy, fn, refuse(503, LOCK_UNREAD));
+    const out = await deps.lock<T | PayoutReply>(who.leagueId, busy, fn, no(503, LOCK_UNREAD));
     if (out !== busy || left <= 1) return out;
     await deps.sleep(WAIT_MS);
   }
@@ -313,6 +314,8 @@ async function alone<T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>): Pro
 
 /** A payment or a mark that takes in a used free miss is claimed under the lock an undo takes, so neither slips past the other. */
 const LOCK_FIRST: PayoutReply = { status: 0, body: {} };
+/** Whether this one does: a paid row's ordinary difference takes in no use it hasn't already. */
+const takesIn = (r: PayoutRow) => r.spent > 0 && (r.status !== "paid" || r.spendDue);
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = kindOf(input.kind);
@@ -322,7 +325,8 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
   // sent after it, the row already saying they're on the way. Any other payment or difference doesn't take it: the row's own claim
   // keeps them single.
   let taken = kind === "bonus" ? await alone(who, deps, () => claim(true)) : await claim(false);
-  if (taken === LOCK_FIRST) taken = await alone(who, deps, () => claim(true));
+  // only this user's waits when the lock can't be had: Pay all goes on to the next
+  if (taken === LOCK_FIRST) taken = await alone(who, deps, () => claim(true), (_, error) => skip(error));
   if ("status" in taken) return taken;
   return payReply(await finishPayout(taken.args, taken.got), kind, taken.leftOut);
 }
@@ -347,7 +351,7 @@ async function claimFor(slug: string, who: Admin, o: { season: number; key: stri
     return skip(withPending(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : kind === "bonus" && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
   }
   if (amount !== o.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
-  if (!o.locked && row.spent > 0) return LOCK_FIRST;
+  if (!o.locked && takesIn(row)) return LOCK_FIRST;
   const by = await deps.adminName(who.userId);
   const cfg = l.wallet, account = user.account;
   const args: PayArgs = {
@@ -380,7 +384,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
     const tiers = tierAmounts(l.view.streak);
     if (!tiers.includes(amount)) return refuse(400, `A No Miss bonus is one of ${tiers.map((x) => x.toLocaleString("en-US")).join(", ")}.`);
   } else if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
-  if (!locked && row.spent > 0) return LOCK_FIRST;
+  if (!locked && takesIn(row)) return LOCK_FIRST;
   const out = await (row.status === "paid" ? markDifference : markByHand)({
     db: deps.db, leagueId: who.leagueId, season, user: paidFor(user, row, l.view.owed), records: recordsOf(user, l.records), amount, rates: ratesFor(l.view), by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
     marks: bonusOnly ? [bonusMark(typed, row.bonus + amount), ...unsentOf(row, amount)] : [],
@@ -452,7 +456,7 @@ export async function postPayouts(slug: string, input: Record<string, unknown> |
       const record = (locked: boolean) => mark(slug, who, input, deps, locked);
       if (input.kind === "bonus") return await alone(who, deps, () => record(true));
       const out = await record(false);
-      return out === LOCK_FIRST ? await alone(who, deps, () => record(true)) : out;
+      return out === LOCK_FIRST ? await alone(who, deps, () => record(true), (_, error) => skip(error)) : out;
     }
     if (input?.op === "channel") return await channelSwitch(slug, who, input.on, deps);
     if (input?.op === "here" || input?.op === "left") return await markUser(slug, who, input, deps);

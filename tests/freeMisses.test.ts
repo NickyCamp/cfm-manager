@@ -20,7 +20,7 @@ import { depsForAdmin, FINAL_WHY, postPayouts, realDeps } from "../src/lib/activ
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
-import { DEFAULT_RATES, freeUsed, inPayAll, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
+import { DEFAULT_RATES, freeUsed, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { MissesCell, MissesTotal, UsedNote } from "../src/components/league/ActivityPayouts";
@@ -2826,11 +2826,8 @@ test("pay: once the used one is paid for, a later corrected count is an ordinary
   assert.deepEqual(pick(await x.line(2027), "spent", "difference", "spendDue", "canPayDifference"), [1, 15_000, false, true]);
 });
 
-test("pay: Discord's Pay all sends the others and leaves a used one's difference", async () => {
-  const x = pays(0, 1, { bravo: true });
-  x.w.settings = { activityPayoutPosting: true };
-  await x.pay("alpha", 85_000, "pay", 2027);
-  x.use(2027);
+/** An admin presses "Pay all unpaid" on 2027's post as it is now. */
+async function pressPayAll(x: ReturnType<typeof pays>) {
   const [button] = ((await x.post(2027)).components as { components: { custom_id: string }[] }[])[0].components;
   const env: PayAllEnv = {
     isAdmin: async () => true,
@@ -2838,7 +2835,15 @@ test("pay: Discord's Pay all sends the others and leaves a used one's difference
     usesTickets: async () => true,
     pay: (leagueId, userId, by) => depsForAdmin(leagueId, userId, by, x.deps),
   };
-  const out = await payAllTap({ guild_id: "guild", data: { custom_id: button.custom_id }, member: { user: { id: "100", username: "presser" } } } as PayAllTap, env);
+  return payAllTap({ guild_id: "guild", data: { custom_id: button.custom_id }, member: { user: { id: "100", username: "presser" } } } as PayAllTap, env);
+}
+
+test("pay: Discord's Pay all sends the others and leaves a used one's difference", async () => {
+  const x = pays(0, 1, { bravo: true });
+  x.w.settings = { activityPayoutPosting: true };
+  await x.pay("alpha", 85_000, "pay", 2027);
+  x.use(2027);
+  const out = await pressPayAll(x);
   assert.match(out.reply, /paid 1 \(100,000 Tickets\)/);
   assert.deepEqual([x.sent(), (await x.line(2027)).difference], [[85_000, 100_000], 15_000]);
 });
@@ -2994,7 +2999,7 @@ test("pay: a payment or a mark that takes in a used one waits its turn with an u
   const x = pays(2, 0);
   x.use(2026);
   x.w.held = true;
-  for (const out of [await x.send("pay", 15_000, "alpha", 2026), await x.mark("alpha", 15_000, 2026)]) assert.deepEqual([out.status, out.body.error], [409, PAYMENT_BUSY]);
+  for (const out of [await x.send("pay", 15_000, "alpha", 2026), await x.mark("alpha", 15_000, 2026)]) assert.deepEqual([out.status, out.body.result, out.body.error], [409, "skipped", PAYMENT_BUSY]);
   assert.equal(x.w.rows.length, 0);
   assert.equal((await x.send("pay", 100_000, "alpha", 2027)).status, 200);
 });
@@ -3074,6 +3079,38 @@ test("two rows of one person share their uses: each keeps its own, so paying one
   const user = (key: string): PayUser => ({ key, keys: [key], tags: [], name: key, teams: [], played: 17, misses: 1, spent: 1, spendIds: ["s1", "s2"], account: null, unlinked: "", here: "unknown", playsAs: [], markedLeft: false });
   const paid = { id: "p1", user_key: "a", aliases: ["a", "spent:100000:s2"], discord_user_id: null, status: "paid", amount: 100_000, pending_amount: null } as PayoutRecord;
   assert.deepEqual(settleSpends([user("b"), user("a")], [paid]).map((u) => [u.key, u.spendIds, u.adopted, u.elsewhere]), [["b", ["s1"], [], false], ["a", ["s2"], [], false]]);
+});
+
+test("pay: a lock that can't be had holds up the user with a used one only: Pay all goes on, on the site and in Discord", async () => {
+  for (const how of ["site", "discord"] as const) {
+    // both unpaid; Alpha's takes in a used one, so it waits for the lock
+    const x = pays(0, 1, { bravo: true });
+    x.w.settings = { activityPayoutPosting: true };
+    x.use(2027);
+    x.w.held = true;
+    if (how === "site") {
+      const due = (await x.view(2027)).rows.filter((r) => r.canPay && inPayAll(r));
+      const got: unknown[] = [];
+      const left = await oneAtATime(due, async (r) => {
+        const a = (await postPayouts("tst", { op: "pay", season: 2027, key: r.key, kind: "pay", expect: r.payout }, x.deps)).body as { result?: string };
+        got.push([r.name, a.result]);
+        return a;
+      });
+      assert.deepEqual([left, got], [0, [["Alpha", "skipped"], ["Bravo", "paid"]]]);
+    } else {
+      assert.match((await pressPayAll(x)).reply, /paid 1 \(100,000 Tickets\)[\s\S]*Skipped 1/);
+    }
+    assert.deepEqual(x.sent(), [100_000], how);
+  }
+});
+
+test("pay: a paid row's ordinary difference takes no lock, though one of its uses was already paid for", async () => {
+  const x = pays(0, 2);
+  x.use(2027);
+  await x.pay("alpha", 85_000, "pay", 2027);
+  x.w.st.history!["2027"].alpha = [17, 1];
+  x.w.held = true;
+  assert.equal((await x.send("difference", 15_000, "alpha", 2027)).status, 200);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {

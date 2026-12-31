@@ -8,9 +8,10 @@ import type { LeagueData } from "@/lib/league/types";
 import { coveredBonus, payUsers, recordedBonus, recordsOf, spentOn, streakCfgOf, type Member, type PayoutRecord } from "./rules";
 import { safeStreaks } from "./streak";
 
-/** Held while a bonus top-up reads its figures and takes its row, and while a free miss is taken back, so neither slips past the other. */
+/** Held while a bonus top-up, or a payment that takes in a used free miss, reads its figures and takes its row, and while a free miss
+ *  is taken back, so neither slips past the other. */
 export const payoutLock = namedLock("activityPayouts");
-export const PAYMENT_BUSY = "A bonus payment is being recorded right now. Try again in a moment. If this keeps showing, it clears by itself within 11 minutes.";
+export const PAYMENT_BUSY = "A payment is being recorded right now. Try again in a moment. If this keeps showing, it clears by itself within 11 minutes.";
 
 /** Which of the spends `ids` a payment has paid for. Throws when that can't be told. `records`: every season's. */
 export function paidSpends(o: { slug: string; st: ActivityState; d: LeagueData; settings: Record<string, unknown>; members: Member[]; records: PayoutRecord[]; ids: readonly string[] }): Set<string> {
