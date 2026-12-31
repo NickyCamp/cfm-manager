@@ -250,6 +250,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           {!view.channel.tickets && <p className="muted small">This needs Tickets set up for the league (Markets setup or /marketmode), with UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
           {view.why && <p className="notice">{view.why}</p>}
           {view.freeNote && <p className="notice error">{view.freeNote}</p>}
+          {view.sheetNote && <p className="notice error">{view.sheetNote}</p>}
           {view.blocked && <p className="notice error">{view.blocked}</p>}
           {pending > 0 && <p className="notice">{pending === 1 ? "1 user's No Miss bonus is" : `${pending} users' No Miss bonuses are`} pending: the streak can&apos;t be worked out yet, and each row says what&apos;s missing. The rest of their payout isn&apos;t held; once a streak is settled, send the bonus from that row. A bonus paid outside the site is recorded there too.</p>}
           {rows.length ? (
@@ -319,7 +320,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                 </tfoot>
               </table>
             </div>
-          ) : <p className="muted">{!view.owed ? "No games counted for this season yet." : view.freeNote || view.blocked ? "What's owed for this season can't be told just now." : "Nothing is owed for this season."}</p>}
+          ) : <p className="muted">{!view.owed ? "No games counted for this season yet." : view.freeNote || view.sheetNote || view.blocked ? "What's owed for this season can't be told just now." : "Nothing is owed for this season."}</p>}
           <UsedNote rows={rows} />
           {!view.final && !view.owed && (
             <div className="admin-row">

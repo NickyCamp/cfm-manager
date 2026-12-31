@@ -37,6 +37,8 @@ export type PayoutView = {
   rows: PayoutRow[];
   /** Why the free misses aren't in the figures ("" when they are). */
   freeNote: string;
+  /** Why past-seasons sheet years aren't listed or can't be told ("" when the sheet was read). The other seasons aren't touched. */
+  sheetNote: string;
   /** False: who runs each team right now couldn't be read, so nobody can be paid and nobody is shown as having left. */
   current: boolean;
   /** EA's user on each team right now, for "Now plays as…". */
@@ -146,6 +148,7 @@ export const realDeps: PayoutDeps = {
   now: () => new Date(),
 };
 
+export const SHEET_UNREAD = "The past-seasons sheet couldn't be read, so its seasons aren't listed or can't be told.";
 export const FINAL_WHY = "This is the cycle's final season, so it has no payout: these numbers are for the record only.";
 export const NOT_READY = "The database isn't ready for payouts yet: migration 0028 hasn't been applied.";
 const UNREAD = "Couldn't read the payout records, so nothing can be paid right now. Reload in a moment.";
@@ -180,7 +183,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   if (!st || !d) {
     // tracking is set up but there's no data to read: not the same as not set up
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, final: false, owed: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], freeNote: "", current: false, teamUsers: [], channel: { on, tickets: false } };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, final: false, owed: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], freeNote: "", sheetNote: "", current: false, teamUsers: [], channel: { on, tickets: false } };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   // every season's records: a free miss a payment used stays with the season it paid
@@ -194,12 +197,22 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   // read), so it says why rather than vanishing
   const usedOn = new Set((Array.isArray(saved) ? saved : []).filter((s) => (freed.note ? s && !s.undone && !s.released : freed.ledger?.covering.has(s?.id))).map((s) => s.season as number));
   const unlisted = Boolean(freed.note) && saved != null && !Array.isArray(saved);
-  const owedYears = [...new Set([...sheetYears(st, d).filter((y) => unlisted || usedOn.has(y)), ...(all.ok ? all.rows : []).filter((r) => r.aliases.includes(SHEET_MARK)).map((r) => r.season)])]
+  // a sheet that can't be read costs its own years only
+  let sheetNote = "";
+  const fromSheet = <T,>(read: () => T[]): T[] => {
+    try { return read(); }
+    catch (e) {
+      console.error("activity payouts: the past-seasons sheet couldn't be read", slug, e instanceof Error ? e.message : e);
+      sheetNote = SHEET_UNREAD;
+      return [];
+    }
+  };
+  const owedYears = [...new Set([...fromSheet(() => sheetYears(st, d)).filter((y) => unlisted || usedOn.has(y)), ...(all.ok ? all.rows : []).filter((r) => r.aliases.includes(SHEET_MARK)).map((r) => r.season)])]
     .filter((y) => !tracked.includes(y));
   const seasons = [...tracked, ...owedYears].sort((a, b) => b - a);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
   const owed = owedYears.includes(season);
-  const activity = owed ? sheetUsers(st, d, season) : seasonUsers(st, d, season);
+  const activity = owed ? fromSheet(() => sheetUsers(st, d, season)) : seasonUsers(st, d, season);
   const stored = all.ok ? { ok: true as const, rows: all.rows.filter((r) => r.season === season) } : all;
   // no user on any team is a bad read, not a league everyone left
   const accounts = confirmed ? currentAccounts(d.teams) : null;
@@ -228,12 +241,12 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
     ? safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: () => 0 } })
     : undefined;
   const now = deps.now().getTime();
-  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now, unread: Boolean(free.note) }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
+  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now, unread: Boolean(free.note || sheetNote) }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead
       canMarkTopUp: (r.canMarkTopUp || (r.canTopUp && !wallet)) && !dbError, canEnterBonus: r.canEnterBonus && !dbError }));
-  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, final, owed, why: state.why, blocked, rows, freeNote: free.note, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, final, owed, why: state.why, blocked, rows, freeNote: free.note, sheetNote, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -298,7 +311,7 @@ const paidFor = (u: PayUser, r: PayoutRow, owed: boolean) => {
 };
 /** A season that isn't listed: why it can't be told, when something couldn't be read. */
 function noSeason(l: Loaded): PayoutReply {
-  const why = l.dbError || l.view.freeNote;
+  const why = l.dbError || l.view.freeNote || l.view.sheetNote;
   return why ? refuse(503, why) : refuse(400, "There's no activity for that season.");
 }
 /** A new record's amounts: a sheet year has no base payout, only the amount per used free miss. */
@@ -349,7 +362,7 @@ async function claimFor(slug: string, who: Admin, o: { season: number; key: stri
   if (l.noData) return refuse(503, NO_CURRENT);
   if (l.view.season !== season) return noSeason(l);
   if (l.view.blocked) return refuse(503, l.view.blocked);
-  if (l.view.owed && l.view.freeNote) return refuse(503, l.view.freeNote);
+  if (l.view.owed && (l.view.freeNote || l.view.sheetNote)) return refuse(503, l.view.freeNote || l.view.sheetNote);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
@@ -380,7 +393,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   if (l.noData) return refuse(503, NO_CURRENT);
   if (l.view.season !== season) return noSeason(l);
   if (l.dbError) return refuse(503, l.dbError);
-  if (l.view.owed && l.view.freeNote) return refuse(503, l.view.freeNote);
+  if (l.view.owed && (l.view.freeNote || l.view.sheetNote)) return refuse(503, l.view.freeNote || l.view.sheetNote);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);

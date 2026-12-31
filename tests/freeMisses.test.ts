@@ -16,7 +16,7 @@ import { COMMANDS } from "../src/lib/discord/commands";
 import { helpReply } from "../src/lib/discord/help";
 import { runCommand } from "../src/lib/discord/handlers";
 import type { Member, PayoutRecord, PayUser } from "../src/lib/activityPayouts/rules";
-import { depsForAdmin, FINAL_WHY, postPayouts, realDeps } from "../src/lib/activityPayouts/api";
+import { depsForAdmin, FINAL_WHY, postPayouts, realDeps, SHEET_UNREAD } from "../src/lib/activityPayouts/api";
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
@@ -3183,7 +3183,7 @@ test("sheet season: records, grants or uses that can't be read don't make it van
   await paid.send("pay", 15_000, "alpha", 2026);
   paid.w.st.admin!.freeMisses = {} as never;
   assert.deepEqual(pick(await paid.line(2026), "paid", "payout", "difference", "canPay", "canMark"), [15_000, 15_000, 0, false, false]);
-  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /view\.freeNote \|\| view\.blocked \? "What's owed for this season can't be told just now\."/);
+  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /view\.freeNote \|\| view\.sheetNote \|\| view\.blocked \? "What's owed for this season can't be told just now\."/);
 });
 
 test("a season that isn't listed while something can't be read says why, not that there's no activity", async (t) => {
@@ -3194,6 +3194,25 @@ test("a season that isn't listed while something can't be read says why, not tha
     assert.equal(out.status, 503);
     assert.doesNotMatch(String(out.body.error), /no activity/);
   }
+});
+
+test("a past-seasons sheet that can't be read drops its own years only, and says so", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = pays(1, 0, { grants: [] });
+  x.w.st.admin = { sheet: { seasons: null, rows: [] } as never };
+  const v = await x.view();
+  assert.deepEqual([v.seasons, v.rows.map((r) => [r.name, r.payout]), v.sheetNote, v.freeNote], [[2028, 2027], [["Alpha", 100_000]], SHEET_UNREAD, ""]);
+  const out = await x.send("pay", 15_000, "alpha", 2026);
+  assert.deepEqual([out.status, out.body.error], [503, SHEET_UNREAD]);
+  assert.equal((await x.send("pay", 100_000, "alpha", 2028)).status, 200);
+
+  // a year already paid on is still listed; a row that can't be read doesn't take the tab down, and nothing is called overpaid
+  const paid = pays(1, 0);
+  paid.use(2026);
+  await paid.send("pay", 15_000, "alpha", 2026);
+  paid.w.st.admin = { ...paid.w.st.admin, sheet: { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ name: "Alpha", team: "AAA", ea: "Alpha" }] } as never };
+  const old = await paid.view(2026);
+  assert.deepEqual([old.sheetNote, old.rows.map((r) => [r.name, r.paid, r.difference, r.canPay, r.canMark])], [SHEET_UNREAD, [["Alpha", 15_000, 0, false, false]]]);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
