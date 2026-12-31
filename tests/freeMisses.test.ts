@@ -3187,6 +3187,16 @@ test("sheet season: records, grants or uses that can't be read don't make it van
   assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /view\.freeNote \|\| view\.sheetNote \|\| view\.blocked \? "What's owed for this season can't be told just now\."/);
 });
 
+test("sheet season: marking someone left while the free misses can't be worked out says why, not that they're gone", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = pays(1, 0);
+  x.use(2026);
+  x.w.st.admin!.freeMisses = {} as never;
+  const out = await postPayouts("tst", { op: "left", season: 2026, key: "alpha", on: true }, x.deps);
+  assert.equal(out.status, 503);
+  assert.match(String(out.body.error), /free miss/i);
+});
+
 test("a season that isn't listed while something can't be read says why, not that there's no activity", async (t) => {
   t.mock.method(console, "error", () => {});
   const x = pays(1, 0);

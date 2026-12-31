@@ -426,6 +426,7 @@ async function markUser(slug: string, who: Admin, input: Record<string, unknown>
   if (l.view.season !== season) return noSeason(l);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
+  if ((!row || !user) && l.view.owed && (l.view.freeNote || l.view.sheetNote)) return refuse(503, l.view.freeNote || l.view.sheetNote);
   if (!row || !user) return refuse(409, "That user isn't on the season's list any more. Reload.");
   // every name and account of theirs, the row's own first
   const keys = [...new Set([user.key, ...user.keys, ...user.tags])];
