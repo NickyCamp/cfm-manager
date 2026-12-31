@@ -1301,7 +1301,6 @@ export async function teamsOfUser(leagueId: string, userId: string): Promise<str
   }
   return out;
 }
-/** The team a site user runs in this league (abbreviation), if any. */
 /** Who may set a game's kickoff (Fable's review, 2026-11-14): the two teams' managers or an admin;
  *  once the kickoff in force has passed, only an admin (so nobody can reopen a game that's under way).
  *  Returns "" if allowed, else why not. */

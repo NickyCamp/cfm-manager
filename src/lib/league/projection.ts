@@ -20,7 +20,6 @@ export type Projection = {
   estimated: boolean;
 };
 
-/** Sources whose numbers are Madden's or the real contract's, not a guess. */
 
 function plainProjection(p: Player, currentYear: number, cap?: number): Projection {
   const c = contractInput(p, cap);

@@ -43,7 +43,6 @@ const DESC_MAX = 3900;
 // Short rating names, Madden style. Confidence is left out: it moves with every game and would bury the rest.
 const SHORT = RATING_SHORT;
 // Confidence is skipped by the shared diff (playerChanges.ts SKIP_RATINGS).
-/** Trait names live with the shared diff. */
 
 
 /** Team id → abbreviation, from this sync's teams, falling back to the previous sync's when EA sent an empty or partial team list. */
