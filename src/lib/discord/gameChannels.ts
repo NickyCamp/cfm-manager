@@ -78,17 +78,21 @@ export async function teamRoles(guildId: string, teams: Team[]): Promise<Map<num
 }
 /** teamRoles, and whether Discord answered (`ok: false` = the roles call failed, so an empty map means "unknown", not "no roles"). */
 export async function teamRolesChecked(guildId: string, teams: Team[]): Promise<{ ok: boolean; roles: Map<number, string> }> {
-  const out = new Map<number, string>();
   const r = await dc("GET", `/guilds/${guildId}/roles`);
-  if (!r.ok || !Array.isArray(r.data)) return { ok: false, roles: out };
+  if (!r.ok || !Array.isArray(r.data)) return { ok: false, roles: new Map() };
+  return { ok: true, roles: matchTeamRoles(r.data as unknown as { id: string; name: string }[], teams) };
+}
+/** Which of a server's roles is each team's (by name, nickname or abbreviation, any case). */
+export function matchTeamRoles(serverRoles: { id: string; name: string }[], teams: Team[]): Map<number, string> {
+  const out = new Map<number, string>();
   const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const roles = (r.data as unknown as { id: string; name: string }[]).map((x) => ({ id: String(x.id), key: norm(x.name) }));
+  const roles = serverRoles.map((x) => ({ id: String(x.id), key: norm(x.name) }));
   for (const t of teams) {
     const want = [norm(t.name), norm(`${t.city} ${t.name}`), norm(t.abbr)];
     const hit = want.map((w) => roles.find((x) => x.key === w)).find(Boolean);
     if (hit) out.set(t.id, hit.id);
   }
-  return { ok: true, roles: out };
+  return out;
 }
 
 /** Team abbr (lowercase) → the Discord id of the member who runs it (linked with /connect). */

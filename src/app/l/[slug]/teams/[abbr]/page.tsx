@@ -25,6 +25,9 @@ import { canSeeCardArt, cardArtAccess, cardFramePath, signedCardArtFor } from "@
 import { leagueCardLayouts } from "@/lib/cardLayoutStore";
 import { standInArt } from "@/lib/league/headshots";
 import { CapGauge } from "@/components/league/CapGauge";
+import { loadDraftPicks } from "@/lib/draft/holdingsLoad";
+import { PickChips } from "@/components/league/PickChips";
+import { NO_PICK_TRADES } from "@/lib/league/pickLedgerLoad";
 import { marketBook } from "@/lib/league/markets";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { priceIndex } from "@/lib/league/marketTypes";
@@ -38,7 +41,7 @@ import { amnestyPlan } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 
 type Props = { params: Promise<{ slug: string; abbr: string }>; searchParams: Promise<{ tab?: string; view?: string; unit?: string; sort?: string; dir?: string; show?: string | string[] }> };
-const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"], ["inventory", "Inventory"]] as const;
+const TABS = [["roster", "Roster"], ["cap", "Cap"], ["draft", "Draft"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"], ["inventory", "Inventory"]] as const;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, abbr } = await params;
@@ -83,6 +86,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
           ))}
         </nav>
         {tab === "cap" ? <CapTab d={d} team={team} roster={roster} slug={slug} view={view === "details" || view === "expiring" || view === "amnesty" || view === "planner" ? view : "years"} base={base} sort={sort} dir={dir} />
+          : tab === "draft" ? <DraftTab d={d} team={team} slug={slug} />
           : tab === "schedule" ? <ScheduleTab d={d} team={team} slug={slug} />
           : tab === "stats" ? <StatsTab d={d} team={team} slug={slug} />
           : tab === "abilities" ? <AbilitiesTab d={d} team={team} slug={slug} show={show} />
@@ -91,6 +95,36 @@ export default async function TeamPage({ params, searchParams }: Props) {
           : <RosterTab d={d} team={team} roster={roster} slug={slug} list={view === "list"} unit={unit} base={base} />}
       </div>
     </main>
+  );
+}
+
+/** The picks this team holds, draft by draft, and its own that are now with another team. */
+async function DraftTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
+  const picks = await loadDraftPicks(slug, d);
+  return (
+    <>
+      {picks.years.map((year) => {
+        const held = picks.held(year);
+        const gone = held ? d.teams.flatMap((t) => (t.id === team.id ? [] : held.get(t.id)!.filter((p) => p.orig.id === team.id).map((p) => ({ ...p, holder: t }))))
+          .sort((a, b) => a.round - b.round) : [];
+        return (
+          <section className="panel" key={year}>
+            <h3>{year} draft</h3>
+            {held && picks.note(year) && <p className="muted small">{picks.note(year)}</p>}
+            {!held ? <p className="muted" role="status">{NO_PICK_TRADES} right now. Try again in a minute.</p> : <PickChips team={team.id} picks={held.get(team.id)!} />}
+            {gone.length > 0 && (
+              <>
+                <p className="muted small">Its own picks now with another team</p>
+                <ul className="draft-held">
+                  {gone.map((p) => <li className="muted" key={p.round}><b>R{p.round}</b>{p.pick !== null && ` #${p.pick}`} with {p.holder.abbr}</li>)}
+                </ul>
+              </>
+            )}
+          </section>
+        );
+      })}
+      <p className="hint"><Link href={`/l/${slug}/draft`}>Every team&apos;s picks</Link></p>
+    </>
   );
 }
 

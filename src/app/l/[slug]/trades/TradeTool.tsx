@@ -186,7 +186,7 @@ function SidePicker({ label, slug, side, setSide, other, teams, players, playerB
               </>
             ) : <span className="small muted">{team.picks ? "No picks left to add (per the pick tracker)" : "All picks added"}</span>}
           </div>
-          {team.picks && <p className="small muted" style={{ margin: "4px 0 0" }}>Only picks {team.abbr} holds per the <Link href={`/l/${slug}/picks`}>pick tracker</Link>.</p>}
+          {team.picks && <p className="small muted" style={{ margin: "4px 0 0" }}>Only picks {team.abbr} holds per the <Link href={`/l/${slug}/draft`}>pick tracker</Link>.</p>}
         </>
       )}
     </section>

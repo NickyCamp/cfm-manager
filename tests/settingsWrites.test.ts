@@ -47,7 +47,7 @@ test("the worker says so when a synced trade's picks couldn't be saved", async (
   const lines: string[] = [];
   const log = (s: string) => { lines.push(s); };
   assert.equal(await recordTradePicks(proposals, prev, next, log, async () => refused), null);
-  assert.deepEqual(lines, ["- Pick tracker: picks couldn't be saved; record them on the Draft picks page."]);
+  assert.deepEqual(lines, ["- Pick tracker: picks couldn't be saved; record them under Admin, Draft on the site."]);
 
   const db = fakeLeagues("picks");
   lines.length = 0;

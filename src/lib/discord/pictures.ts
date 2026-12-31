@@ -108,8 +108,8 @@ export async function gamePicture(slug: string, d: LeagueData, g: Game, o: { app
 }
 
 /**
- * Who holds each team's round-1 pick in the next draft (the site's Draft page year): the pick tracker's ledger
- * (picks.ts), the same source as the Draft page's "Held by" and /picks. null when the ledger can't be trusted (no trade log, or a
+ * Who holds each team's round-1 pick in the next draft (the year after the season): the pick tracker's ledger
+ * (picks.ts), the same source as the site's Draft page and /picks. null when the ledger can't be trusted (no trade log, or a
  * failed load): the picture still draws, with no pick shown as traded and a note saying so.
  */
 export async function draftOrderOwners(lg: { slug: string; settings?: Record<string, unknown> | null }, d: LeagueData): Promise<Map<number, number> | null> {
@@ -117,7 +117,7 @@ export async function draftOrderOwners(lg: { slug: string; settings?: Record<str
   return ledger ? roundHolders(ledger, nextDraftYear(d), 1, d.teams) : null;
 }
 
-/** The /draftorder picture: round 1 of the next draft (the site's Draft page order) with each traded pick under its new holder. */
+/** The /draftorder picture: round 1 of the next draft (the NFL order) with each traded pick under its new holder. */
 export async function draftOrderPicture(lg: { slug: string; name: string; settings?: Record<string, unknown> }, d: LeagueData, owners?: Map<number, number> | null) {
   return renderDraftOrder(d, lg.name, owners === undefined ? await draftOrderOwners(lg, d) : owners);
 }

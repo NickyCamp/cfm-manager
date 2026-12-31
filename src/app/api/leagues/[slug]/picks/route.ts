@@ -6,7 +6,8 @@ import { NextResponse } from "next/server";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, shownName } from "@/lib/marketStore";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
+import { forgetLeagueData, getLeagueData, getLeagueHistory } from "@/lib/league/load";
+import { savePickOnTrade } from "@/lib/discord/draft";
 import { buildPickLedger, pickId, type PickMove } from "@/lib/league/picks";
 import type { TradePicks } from "@/lib/league/history";
 
@@ -36,6 +37,12 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 
   if (body?.action !== "add") return NextResponse.json({ error: "Unknown action." }, { status: 400 });
+  // a synced trade that was recorded without this pick: it goes on the trade itself
+  if (typeof body.trade === "string" && body.trade) {
+    forgetLeagueData(slug);
+    const r = await savePickOnTrade(slug, { y: body.y, r: body.r, o: body.o, to: body.to, trade: body.trade });
+    return r.ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: r.message }, { status: 400 });
+  }
   const [d, hist] = await Promise.all([getLeagueData(slug), getLeagueHistory(slug).catch(() => null)]);
   if (!d) return NextResponse.json({ error: "No league data yet." }, { status: 404 });
   // Without the trade log the tracker would think no pick ever moved and record a move with a wrong "from": refuse.
