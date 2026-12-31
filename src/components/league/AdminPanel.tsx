@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ActivityBonuses } from "@/components/league/ActivityBonuses";
 import { ActivityPayouts } from "@/components/league/ActivityPayouts";
+import { ActivitySection } from "@/components/league/ActivitySection";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
 import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
@@ -116,6 +117,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
   if (tab === "rules" && !rulesOpened) setRulesOpened(true);
   const [activityOpened, setActivityOpened] = useState(tab === "activity"); // stays mounted, so "Pay all" goes on behind another tab
   if (tab === "activity" && !activityOpened) setActivityOpened(true);
+  const [scheduleSlot, setScheduleSlot] = useState<HTMLDivElement | null>(null); // the Activity tab's Tracking section
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -282,7 +284,17 @@ export function AdminPanel({ data }: { data: AdminData }) {
           </section>
         )}
 
-        {activityOpened && <div hidden={tab !== "activity"}><ActivityPayouts slug={data.slug} /><ActivityBonuses slug={data.slug} /></div>}
+        {activityOpened && (
+          <div hidden={tab !== "activity"}>
+            <ActivityPayouts slug={data.slug} scheduleSlot={setScheduleSlot} />
+            <ActivityBonuses slug={data.slug} scheduleSlot={scheduleSlot} />
+            <ActivitySection title="Free misses & fixes">
+              <p className="muted small">
+                Give out free misses, or fix a team&apos;s new user, one game&apos;s count or past seasons, under <Link href={`/l/${data.slug}/admin/activity`}>Fix activity tracking</Link>.
+              </p>
+            </ActivitySection>
+          </div>
+        )}
 
         {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
 

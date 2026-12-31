@@ -1,16 +1,20 @@
 "use client";
-// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts, the
+// The admin panel's Activity tab, its Tracking (playoffs choice; the schedule is portalled in by ActivityBonuses), Payouts and Streak
+// bonus sections: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts, the
 // No Miss streak bonus, how playoff games count, and the switch for Discord's #activity-payouts.
 // Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts); the playoffs choice is an activity edit
 // (/api/leagues/<slug>/admin, discord/activityAdmin.ts), so the charts are redrawn with it.
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { ActivitySection } from "@/components/league/ActivitySection";
 import type { PayoutView } from "@/lib/activityPayouts/api";
 import type { PlayoffChoice } from "@/lib/discord/activity";
 import { inMarkAll, inPayAll, offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
+/** The section an action came from: its result shows there. */
+type At = "tracking" | "payouts" | "streak";
 /** "bonus": the streak bonus a paid line was sent without. */
 type Kind = "pay" | "difference" | "bonus";
 
@@ -61,13 +65,15 @@ export function UsedNote({ rows }: { rows: readonly Misses[] }) {
   return rows.some((r) => remaining(r).used) ? <p className="muted small">{USED_NOTE}</p> : null;
 }
 
-export function ActivityPayouts({ slug }: { slug: string }) {
+/** `scheduleSlot`: where the advance schedule goes, inside Tracking. */
+export function ActivityPayouts({ slug, scheduleSlot }: { slug: string; scheduleSlot?: Ref<HTMLDivElement> }) {
   const api = `/api/leagues/${encodeURIComponent(slug)}/admin/activity-payouts`;
   const [view, setView] = useState<PayoutView | null>(null);
   const [season, setSeason] = useState<number | null>(null); // asked for; actions use the loaded view's own season
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<Line[]>([]);
+  const [logAt, setLogAt] = useState<At>("payouts");
   const [base, setBase] = useState(""), [perMiss, setPerMiss] = useState("");
   const [streak, setStreak] = useState({ on: false, two: "", three: "", four: "" });
   const asked = useRef(0);
@@ -107,8 +113,8 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     return a;
   };
 
-  const run = async (work: () => Promise<unknown>) => {
-    setBusy(true); setLog([]);
+  const run = async (work: () => Promise<unknown>, at: At = "payouts") => {
+    setBusy(true); setLog([]); setLogAt(at);
     try { await work(); await load(view?.season ?? season); } finally { setBusy(false); }
   };
 
@@ -197,7 +203,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const saveStreak = () => run(async () => {
     const a = await post({ op: "streak", ...streak });
     setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
-  });
+  }, "streak");
   const streakChanged = Boolean(view) && (streak.on !== view!.streak.on || (["two", "three", "four"] as const).some((k) => Number(streak[k]) !== view!.streak[k]));
   const amountField = (k: "two" | "three" | "four", label: string) => (
     <label>{label} <input inputMode="numeric" value={streak[k]} onChange={(e) => setStreak({ ...streak, [k]: e.target.value.replace(/\D/g, "") })} /> Tickets</label>
@@ -219,7 +225,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       const body = (await res?.json().catch(() => null)) as Answer | null;
       const said = res?.ok ? body?.text || "Done." : body?.error || "No answer from the server. Reload and check before trying again.";
       setLog([{ ok: Boolean(res?.ok), text: said.replace(/\*\*/g, "") }]);
-    });
+    }, "tracking");
   };
 
   const rows = view?.rows ?? [];
@@ -227,26 +233,45 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const pending = rows.filter((r) => r.bonusPending && !r.left).length;
   const sum = (f: (r: PayoutRow) => number) => n0(rows.reduce((s, r) => s + f(r), 0));
 
+  const status = !view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup
+    ? <p className="muted">Activity tracking isn&apos;t set up yet: an admin runs <code>/activitychannels</code> in the league&apos;s Discord first.</p>
+    : null;
+  const results = (at: At) => (
+    <div role="status">
+      {logAt === at && log.map((l, i) => <p key={i} className={`mk-msg ${l.ok ? "ok" : "err"}`}>{l.text}</p>)}
+    </div>
+  );
+
+  // the sections stay mounted while a season loads, so what's folded or open stays that way
   return (
-    <section className="panel mk-setup">
-      <h3>Activity payouts</h3>
-      <p className="muted small">
-        Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
-        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak, one used later on an old miss too (where that season was already paid, send the difference from its row: Pay all leaves it out); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
-      </p>
+    <>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
-      {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
-        <p className="muted">Activity tracking isn&apos;t set up yet: an admin runs <code>/activitychannels</code> in the league&apos;s Discord first.</p>
-      ) : (
+      <ActivitySection title="Tracking">
+        <div ref={scheduleSlot} />
+        {status}
+        {view?.setup && (
+          <>
+            <div className="admin-row">
+              <label>Playoff games{" "}
+                <select value={view.playoffs} disabled={busy} onChange={(e) => setPlayoffs(e.target.value as PlayoffChoice)}>
+                  {(Object.keys(PLAYOFFS) as PlayoffChoice[]).map((c) => <option key={c} value={c}>{PLAYOFFS[c].label}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="muted small">{PLAYOFFS[view.playoffs].says} This covers the counts, charts, payouts and No Miss streak. Another choice later brings back what this one leaves out, except in seasons already closed, which stay as recorded.</p>
+          </>
+        )}
+        {results("tracking")}
+      </ActivitySection>
+
+      <ActivitySection title="Payouts" open count={view?.setup && !view.final && !view.owed && due.length ? `${due.length} unpaid` : null}>
+        <p className="muted small">
+          Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
+          Teams and misses are added up per user. A free miss takes one miss off the payout and the streak, one used later on an old miss too (where that season was already paid, send the difference from its row: Pay all leaves it out); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+        </p>
+        {status}
+        {view?.setup && (
         <>
-          <div className="admin-row">
-            <label>Playoff games{" "}
-              <select value={view.playoffs} disabled={busy} onChange={(e) => setPlayoffs(e.target.value as PlayoffChoice)}>
-                {(Object.keys(PLAYOFFS) as PlayoffChoice[]).map((c) => <option key={c} value={c}>{PLAYOFFS[c].label}</option>)}
-              </select>
-            </label>
-          </div>
-          <p className="muted small">{PLAYOFFS[view.playoffs].says} This covers the counts, charts, payouts and No Miss streak. Another choice later brings back what this one leaves out, except in seasons already closed, which stay as recorded.</p>
           <div className="admin-row">
             <label>Season{" "}
               <select value={view.season} disabled={busy} onChange={(e) => pick(Number(e.target.value))}>
@@ -260,15 +285,6 @@ export function ActivityPayouts({ slug }: { slug: string }) {
             <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <button className="btn ghost" disabled={busy || !base || !perMiss || (Number(base) === view.rates.base && Number(perMiss) === view.rates.perMiss)}>Save amounts</button>
           </form>}
-          {!view.owed && <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveStreak(); }}>
-            <label>
-              <input type="checkbox" checked={streak.on} disabled={busy} onChange={(e) => setStreak({ ...streak, on: e.target.checked })} />
-              Pay a No Miss streak bonus
-            </label>
-            {streak.on && <>{amountField("two", "2 seasons in a row")}{amountField("three", "3 in a row")}{amountField("four", "4 or more in a row")}</>}
-            <button className="btn ghost" disabled={busy || !streak.two || !streak.three || !streak.four || !streakChanged}>Save streak bonus</button>
-          </form>}
-          {streak.on && !view.owed && <p className="muted small">A No Miss season is a team all season, from Week 1, with 0 misses. Only the highest amount reached is paid, on top of the season payout, in the same payment. A season out of the league starts the streak over.</p>}
           <div className="admin-row">
             <label>
               {/* without Tickets it can't be turned on; one that is on can still be turned off */}
@@ -357,11 +373,29 @@ export function ActivityPayouts({ slug }: { slug: string }) {
               <button type="button" className="btn ghost" disabled={busy || !unmarked.length} onClick={markAll}>Mark season paid by hand</button>
             </div>
           )}
-          <div role="status">
-            {log.map((l, i) => <p key={i} className={`mk-msg ${l.ok ? "ok" : "err"}`}>{l.text}</p>)}
-          </div>
         </>
-      )}
-    </section>
+        )}
+        {results("payouts")}
+      </ActivitySection>
+
+      {/* a season paid by hand before the site tracked payouts has no streak bonus to set */}
+      <ActivitySection title="Streak bonus" hidden={Boolean(view?.owed)}>
+        {status}
+        {view?.setup && (
+          <>
+            {!view.owed && <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveStreak(); }}>
+              <label>
+                <input type="checkbox" checked={streak.on} disabled={busy} onChange={(e) => setStreak({ ...streak, on: e.target.checked })} />
+                Pay a No Miss streak bonus
+              </label>
+              {streak.on && <>{amountField("two", "2 seasons in a row")}{amountField("three", "3 in a row")}{amountField("four", "4 or more in a row")}</>}
+              <button className="btn ghost" disabled={busy || !streak.two || !streak.three || !streak.four || !streakChanged}>Save streak bonus</button>
+            </form>}
+            {streak.on && !view.owed && <p className="muted small">A No Miss season is a team all season, from Week 1, with 0 misses. Only the highest amount reached is paid, on top of the season payout, in the same payment. A season out of the league starts the streak over.</p>}
+          </>
+        )}
+        {results("streak")}
+      </ActivitySection>
+    </>
   );
 }
