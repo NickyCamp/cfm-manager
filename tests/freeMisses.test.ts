@@ -3076,10 +3076,25 @@ test("a use recorded on another row's payment: the row holding it is neither pai
   assert.equal((await x.mark("alpha", 100_000, 2027)).status, 409);
 });
 
+test("sheet season: a use recorded on another row's payment isn't paid or marked again", async () => {
+  const x = pays(1, 0, { bravo: true, grants: [grant("alpha", 1, 2028), grant("bravo", 1, 2028)] });
+  x.use(2026);
+  const done = addSpend(x.w.st, x.w.d, { members: [member(1, "alpha")], records: [] }, { grant: x.w.st.admin!.freeMisses![1].at, person: "bravo" }, 2026, `req${++made}`, "a member");
+  if ("error" in done) assert.fail(done.error);
+  assert.equal((await x.mark("bravo", 15_000, 2026)).status, 200);
+  (x.w.rows[0].aliases as string[]).push(`spent:15000:${x.w.st.admin!.freeSpends![0].id}`);
+  const r = await x.line(2026);
+  assert.deepEqual([r.payout, r.canPay, r.canMark], [15_000, false, false]);
+  assert.match(r.note, /already recorded as paid on another row/);
+  assert.equal((await x.send("pay", 15_000, "alpha", 2026)).status, 409);
+  assert.deepEqual(x.sent(), []);
+});
+
 test("two rows of one person share their uses: each keeps its own, so paying one doesn't stop the other", () => {
   const user = (key: string): PayUser => ({ key, keys: [key], tags: [], name: key, teams: [], played: 17, misses: 1, spent: 1, spendIds: ["s1", "s2"], account: null, unlinked: "", here: "unknown", playsAs: [], markedLeft: false });
-  const paid = { id: "p1", user_key: "a", aliases: ["a", "spent:100000:s2"], discord_user_id: null, status: "paid", amount: 100_000, pending_amount: null } as PayoutRecord;
-  assert.deepEqual(settleSpends([user("b"), user("a")], [paid]).map((u) => [u.key, u.spendIds, u.adopted, u.elsewhere]), [["b", ["s1"], [], false], ["a", ["s2"], [], false]]);
+  const users = [{ ...user("b"), spendIds: ["s1", "s2", "s3"] }, { ...user("a"), spendIds: ["s1", "s2", "s3"] }];
+  const paid = { id: "p1", user_key: "a", aliases: ["a", "spent:100000:s1"], discord_user_id: null, status: "paid", amount: 100_000, pending_amount: null } as PayoutRecord;
+  assert.deepEqual(settleSpends(users, [paid]).map((u) => [u.key, u.spendIds, u.adopted, u.elsewhere]), [["b", ["s2"], [], false], ["a", ["s1"], [], false]]);
 });
 
 test("pay: a lock that can't be had holds up the user with a used one only: Pay all goes on, on the site and in Discord", async () => {
