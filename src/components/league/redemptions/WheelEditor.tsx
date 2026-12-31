@@ -1,6 +1,7 @@
 "use client";
-// The commissioner's form for one wheel: title, use-by week and the rewards (a name, the roll numbers that land on it and its items).
-// Once someone has been given a reward, the rewards are read-only, and once the week has passed so is the week (the server refuses both).
+// The commissioner's form for one wheel: title, use-by week, whether it follows the store's OTA caps and the rewards (a name, the roll
+// numbers that land on it and its items). Once someone has been given a reward, the rewards are read-only, once the week has passed so
+// is the week, and once it is posted so is the caps box (the server refuses all three).
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
@@ -28,6 +29,8 @@ export function WheelEditor({ slug, items, wheel, locked = false, weekHeld = nul
   const router = useRouter();
   const [title, setTitle] = useState(wheel?.title ?? "");
   const [week, setWeek] = useState(wheel?.useByWeek ? String(wheel.useByWeek) : "");
+  const [storeCaps, setStoreCaps] = useState(Boolean(wheel?.storeCaps));
+  const posted = Boolean(wheel?.publishedAt);
   const [rewards, setRewards] = useState<RewardRow[]>(() => wheel
     ? wheel.options.map((o) => ({ id: ++nextId, label: o.label, rollMin: String(o.roll?.min ?? ""), rollMax: String(o.roll?.max ?? ""), items: o.items.map((i) => ({ id: ++nextId, grantKey: i.grantKey, qty: String(i.qty), text: i.special?.kind === "custom" ? i.special.text : "" })) }))
     : [blankReward(), blankReward()]);
@@ -41,7 +44,7 @@ export function WheelEditor({ slug, items, wheel, locked = false, weekHeld = nul
 
   const save = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
-    const head = { title, useByWeek: Number(week) };
+    const head = { title, useByWeek: Number(week), ...(posted ? {} : { storeCaps }) };
     const options = rewards.map((o) => ({
       label: o.label, rollMin: o.rollMin, rollMax: o.rollMax,
       items: o.items.map((i) => ({ grantKey: i.grantKey, qty: Number(i.qty), ...(i.grantKey === CUSTOM_KEY ? { text: i.text } : {}) })),
@@ -69,6 +72,13 @@ export function WheelEditor({ slug, items, wheel, locked = false, weekHeld = nul
           </select>
         </label>
       </div>
+
+      <label className="rd-check">
+        <input type="checkbox" checked={posted ? Boolean(wheel!.storeCaps) : storeCaps} disabled={posted} aria-describedby="wh-caps-why" onChange={(e) => setStoreCaps(e.target.checked)} /> Follow the store&apos;s OTA caps
+      </label>
+      <p className="muted small" id="wh-caps-why">
+        {posted ? "Posted, so this can't change." : "OTAs stop at the store's season cap and limit per rating. Store limits don't count. Locked once posted."}
+      </p>
 
       {weekHeld && (
         <p className="notice" id="wh-week-held">

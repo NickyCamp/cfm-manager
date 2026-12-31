@@ -2,7 +2,7 @@
 // items too, and where each step can come from: a held store item, buying one, or a redeemed item. Pure: the calculator runs it in the
 // browser, and the server checks every use again (store/actions.ts, redemptions/use.ts).
 // Each source goes by its own rules: a store item by the store's caps and limits, a redeemed one by the redemption inventory's (checked
-// with grantCheck.ts, the server's own check). Neither counts toward the other's limits.
+// with grantCheck.ts, the server's own check; a wheel's by wheel.ts). Neither counts toward the other's limits.
 // Once a redeemed item fits any step, the member picks where every step comes from, and nothing is picked for them (Nick's rule).
 // With no redeemed item that fits any step, sourcePlan gives null and the calculator does what it did before.
 import { when } from "@/components/league/redemptions/text";
@@ -15,7 +15,7 @@ import { heldCounts, noRoom, planOtas, runSteps, shortOf, splitLeftover, type De
 import { checkOtaUse, otaSeasonCap, type OtaKey } from "@/lib/store/rules";
 import { checkGrantUse, grantKind, grantUseKeys } from "./grantCheck";
 import { redemptionLimitErrors, type RedeemedUse } from "./limitUses";
-import { uncapped } from "./wheel";
+import { storeCapped, uncapped } from "./wheel";
 
 /** One line of redeemed items the member can still use (held, not expired, or unlocked or returned). */
 export type CalcGrant = {
@@ -23,8 +23,10 @@ export type CalcGrant = {
   /** The event's title. */
   event: string;
   useBy: string | null; superBowl?: boolean; unlocked?: boolean; returned?: boolean;
-  /** A wheel reward (no limits, no rating caps) and its use-by week. */
+  /** A wheel reward (no limits, and no rating caps unless `storeCaps`) and its use-by week. */
   wheel?: boolean; week?: number;
+  /** Its wheel follows the store's OTA caps. */
+  storeCaps?: boolean;
   left: number;
 };
 export type Redeemed = {
@@ -114,8 +116,10 @@ export type SourceContext = {
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-/** The inventory this line is used by: a wheel reward has no limits and no rating caps. */
-const rulesFor = (g: Pick<CalcGrant, "wheel">, r: Pick<Redeemed, "catalog">): Catalog => (g.wheel ? uncapped(r.catalog) : r.catalog);
+/** The inventory this line is used by: a wheel reward has no limits, and no rating caps unless its wheel follows the store's (`store`:
+ *  the store's catalog; when that couldn't be read, the panel runs nothing). */
+const rulesFor = (g: Pick<CalcGrant, "wheel" | "storeCaps">, r: Pick<Redeemed, "catalog">, store: Catalog): Catalog =>
+  (!g.wheel ? r.catalog : g.storeCaps ? storeCapped(r.catalog, store) : uncapped(r.catalog));
 
 function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned" | "week">): string {
   if (g.unlocked) return "unlocked by an admin";
@@ -159,11 +163,11 @@ function storeRules(key: string, ctx: Pick<SourceContext, "catalog" | "season" |
   return `Store rules: ${[...parts, limits.length ? `counts toward the store's ${limits.join(", ")} limit` : "no store limit"].join(", ")}`;
 }
 
-function redeemedRules(g: CalcGrant, key: string, ctx: Pick<SourceContext, "season" | "redeemed">): string {
-  const catalog = rulesFor(g, ctx.redeemed), ota = pointsEffect(catalog, key), limits = limitNames(catalog, [key, g.grantKey]);
-  if (g.wheel) return `Wheel rules: ${[...(ota ? ["no season cap", perRating(ota.perAttribute)] : []), "no limits"].join(", ")}`;
+function redeemedRules(g: CalcGrant, key: string, ctx: Pick<SourceContext, "season" | "redeemed" | "catalog">): string {
+  const catalog = rulesFor(g, ctx.redeemed, ctx.catalog), ota = pointsEffect(catalog, key), limits = limitNames(catalog, [key, g.grantKey]);
   const seasoned = ctx.redeemed.starts.length > 0 && ctx.season >= 1;
   const parts = ota ? [ota.seasonCap && seasoned ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, catalog)}` : "no season cap", perRating(ota.perAttribute)] : [];
+  if (g.wheel) return `Wheel rules: ${[...parts, "no limits"].join(", ")}`;
   // the redemption inventory's, the same for every event (the events' own switches are unused since migration 0027)
   return `Redemption rules: ${[...parts, "not counted toward store limits", ...(limits.length ? [`counts toward the redemption ${limits.join(", ")} limit`] : [])].join(", ")}`;
 }
@@ -206,7 +210,7 @@ function storeSources(step: ShapeStep, players: Map<number, PlayerInfo>, ctx: So
 
 /** The redeemed line's source for a step, or why it can't do it with `uses` already counted. */
 function redeemedSource(step: ShapeStep, g: CalcGrant, players: Map<number, PlayerInfo>, uses: RedeemedUse[], ctx: SourceContext): Source | { error: string } {
-  const r = ctx.redeemed, catalog = rulesFor(g, r), kind = grantKind(g.grantKey, catalog);
+  const r = ctx.redeemed, catalog = rulesFor(g, r, ctx.catalog), kind = grantKind(g.grantKey, catalog);
   if (step.kind === "boost") return { error: "" };
   if (step.kind === "ota" ? kind !== "ota" : kind !== "dev" && kind !== "dev_step") return { error: "" };
   const p = players.get(ctx.player.id)!;
@@ -245,9 +249,9 @@ const grantOf = (s: Source, r: Redeemed): CalcGrant => r.items.find((x) => x.opt
 // ---------- the shape of the plan ----------
 
 /** How many more of this line the redemption limits allow now, with `uses` already counted. */
-function allowed(g: CalcGrant, key: string, r: Redeemed, uses: RedeemedUse[]): number {
+function allowed(g: CalcGrant, key: string, r: Redeemed, store: Catalog, uses: RedeemedUse[]): number {
   let n = g.left;
-  while (n > 0 && redemptionLimitErrors(r.starts, r.now, uses, [{ keys: [key, g.grantKey], qty: n }], rulesFor(g, r)).length) n--;
+  while (n > 0 && redemptionLimitErrors(r.starts, r.now, uses, [{ keys: [key, g.grantKey], qty: n }], rulesFor(g, r, store)).length) n--;
   return n;
 }
 
@@ -260,14 +264,14 @@ export function redeemedKinds(r: Redeemed, position: string, store: Catalog): { 
   const lines = r.items.flatMap((g) => {
     if (grantKind(g.grantKey, r.catalog) !== "ota") return [];
     const best = grantUseKeys(g.grantKey, r.catalog)
-      .flatMap((key) => { const e = pointsEffect(rulesFor(g, r), key); return e && positionAllows(position, e.positions) ? [{ key, e }] : []; })
+      .flatMap((key) => { const e = pointsEffect(rulesFor(g, r, store), key); return e && positionAllows(position, e.positions) ? [{ key, e }] : []; })
       .sort((a, b) => b.e.points - a.e.points)[0];
     return best ? [{ g, best }] : [];
   });
   // lines under one limit share it, so the units are counted over all of them together: the ones with the most points first
   const uses = [...r.uses];
   for (const { g, best } of lines.sort((a, b) => b.best.e.points - a.best.e.points || Number(a.best.e.seasonCap) - Number(b.best.e.seasonCap))) {
-    const units = allowed(g, best.key, r, uses);
+    const units = allowed(g, best.key, r, store, uses);
     if (!units) continue;
     if (!g.wheel) uses.push(asUse(best.key, g.label, g.grantKey, units, r.now)); // a wheel's counts toward no limit
     const effect = { ...best.e, attributes: attributesOf(best.e, r.catalog) };
@@ -378,7 +382,7 @@ function pickedPlan(steps: ShapeStep[], chosen: Chosen, ctx: SourceContext): { p
     if (s.kind !== "ota") return;
     const c = chosen[i], key = `pick~${i}`, used = pointsUsed(s);
     if (c) {
-      const from = c.type === "redeemed" ? rulesFor(grantOf(c, ctx.redeemed), ctx.redeemed) : ctx.catalog, effect = pointsEffect(from, c.key)!;
+      const from = c.type === "redeemed" ? rulesFor(grantOf(c, ctx.redeemed), ctx.redeemed, ctx.catalog) : ctx.catalog, effect = pointsEffect(from, c.key)!;
       const uncapped = c.type === "redeemed" && !ctx.redeemed.starts.length; // no season calendar, no season cap
       own.push({ ...byKey(from, c.key)!, key, effect: { ...effect, attributes: attributesOf(effect, from), ...(uncapped ? { seasonCap: false } : {}) } });
     }
