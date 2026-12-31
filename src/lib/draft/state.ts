@@ -1,0 +1,169 @@
+// Draft night (Nick, 2026-12-31): the date and time, who can't make it, the admins' fixes to the pick order and what has
+// been posted. Kept in leagues.settings.draft (no table). Nothing here talks to Discord or the database.
+// The Discord side is src/lib/discord/draftRun.ts.
+import type { LeagueData, Player } from "../league/types";
+
+/** A post the bot makes once. `id`: the message (or event) on record. `pending`: it was claimed at this time and the
+ *  answer isn't known, so it is looked for in Discord before it is ever sent again. */
+export type Slot = { id?: string; pending?: string };
+
+// ---------- the admins' settings (Admin → Draft) ----------
+
+export const ROUNDS = 7;
+/** Time per pick in steps of this many seconds, at most PICK_MAX; 0 means the round is simmed. */
+export const PICK_STEP = 15, PICK_MAX = 120;
+export const MAX_REMINDERS = 2, MAX_REMINDER_MINUTES = 7 * 24 * 60;
+
+export type DraftOptions = {
+  /** Minutes before the start, at most two, biggest first. */
+  reminders?: number[];
+  /** When each reminder time was added: one added after its moment had passed isn't sent. */
+  added?: Record<string, string>;
+  /** Who is tagged: unset = the LeagueMember role, "none" = nobody, else a role id. */
+  tag?: string;
+  /** Make the Discord calendar event (unset: yes). */
+  event?: boolean;
+  /** Post the draft class recaps when the draft syncs (unset: yes). */
+  recap?: boolean;
+  /** No answer counts as attending (unset: yes). */
+  attend?: boolean;
+  /** Seconds per pick, rounds 1-7; 0 = simmed (unset: 2:00 each). */
+  times?: number[];
+};
+export type Settings = { reminders: number[]; added: Record<string, string>; tag: string | undefined; event: boolean; recap: boolean; attend: boolean; times: number[] };
+
+export const DEFAULT_REMINDERS = [60, 10];
+export function settingsOf(st: { opts?: DraftOptions } | null | undefined): Settings {
+  const o = st?.opts ?? {};
+  return {
+    reminders: o.reminders ?? DEFAULT_REMINDERS,
+    added: o.added ?? {},
+    tag: o.tag,
+    event: o.event !== false,
+    recap: o.recap !== false,
+    attend: o.attend !== false,
+    times: Array.from({ length: ROUNDS }, (_, i) => o.times?.[i] ?? PICK_MAX),
+  };
+}
+
+export const validTime = (s: number) => s === 0 || (Number.isInteger(s) && s >= PICK_STEP && s <= PICK_MAX && s % PICK_STEP === 0);
+/** "1:30", or "Simmed". */
+export const clockText = (s: number) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "Simmed");
+/** "R1 2:00 · R2-3 1:30 · R6-7 simmed": rounds next to each other with the same time are said once. */
+export function timesLine(times: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < times.length;) {
+    let j = i;
+    while (j + 1 < times.length && times[j + 1] === times[i]) j++;
+    out.push(`R${i + 1}${j > i ? `-${j + 1}` : ""} ${times[i] ? clockText(times[i]) : "simmed"}`);
+    i = j + 1;
+  }
+  return out.join(" · ");
+}
+/** "1-hour reminder", "10-minute reminder", "1-day reminder". */
+export function reminderLabel(min: number): string {
+  if (min % 1440 === 0) return `${min / 1440}-day reminder`;
+  if (min % 60 === 0) return `${min / 60}-hour reminder`;
+  return `${min}-minute reminder`;
+}
+
+/** A team's answer. `u`: who gave it; `ea`: the team's in-game user then (lowercase), so a new user starts over. */
+export type DraftAnswer = { u: string; a: "in" | "out"; ea: string; abbr: string; t: string };
+/** An admin's fix to one pick ("<round>-<original team id>"): these win over the trade tracker and the answers. */
+export type PickOverride = { owner?: number; skip?: boolean };
+
+export type DraftState = {
+  // the channels (/draftchannels)
+  guildId?: string;
+  categoryId?: string;
+  draftId?: string;
+  skipsId?: string;
+  recapId?: string;
+  /** Channels found by name and used as they are: their permissions are never changed. */
+  adopted?: string[];
+  /** When the draft starts (ISO, UTC). */
+  at?: string;
+  /** When `at` was last set. */
+  setAt?: string;
+  /** When members were first tagged with this `at`. */
+  toldAt?: string;
+  /** The `at` they were last tagged with: a repost of the same time tags nobody. */
+  told?: string;
+  /** The draft class year this draft is for, as last seen in the data. */
+  year?: number;
+  /** Which draft these are: buttons on an earlier draft's post are refused. */
+  seq?: number;
+  /** Bumped by every change a picture or post shows, so a running update can tell it has to draw again. */
+  rev?: number;
+  /** The newest rookie year EA had given a drafted player before this draft: a newer one means the class has arrived. */
+  base?: number;
+  /** The last draft that was finished (recapped). */
+  lastYear?: number;
+  post?: Slot & { hash?: string };
+  opts?: DraftOptions;
+  /** The last finished draft, for the admin tab. */
+  last?: { year: number; teams: number; at: string; off?: boolean };
+  /** The short "new draft time" line owed after a change of date. */
+  line?: Slot & { at: string };
+  event?: Slot & { at?: string };
+  chart?: Slot & { hash?: string };
+  /** Reminders sent, per minutes-before. */
+  rem?: Record<string, Slot & { at: string }>;
+  answers?: Record<string, DraftAnswer>;
+  picks?: Record<string, PickOverride>;
+  /** The class being posted: `todo` the user teams, `posts` what has gone out, per team id. */
+  recap?: { ea: number; at?: string; todo: number[]; posts: Record<string, Slot> };
+  /** Something failed: the 5-minute cron tries again until then. */
+  retry?: string;
+};
+
+export const readDraft = (settings: Record<string, unknown> | null | undefined): DraftState | null =>
+  (settings?.draft as DraftState | undefined) ?? null;
+
+export const hasStarted = (st: Pick<DraftState, "at">, now: number) => Boolean(st.at) && now >= Date.parse(st.at!);
+
+export const pickKey = (round: number, orig: number) => `${round}-${orig}`;
+export const PICK_KEY = /^[1-7]-\d{1,9}$/;
+
+// ---------- the draft class ----------
+
+const drafted = (p: Player) => !p.archived && p.draft.round >= 1 && p.draft.round <= 7;
+
+/** The newest rookie year among players who have been drafted. */
+export const rookieBase = (d: LeagueData) => d.players.reduce((m, p) => (drafted(p) && (p.draft.ea ?? 0) > m ? p.draft.ea! : m), 0);
+
+/** The players of a draft newer than `base`. */
+export const newClass = (d: LeagueData, base: number) => d.players.filter((p) => drafted(p) && !p.gone && p.yearsPro === 0 && (p.draft.ea ?? 0) > base);
+
+/** Has a new draft class arrived? At least a round's worth of picks, and somebody from round 7, so a sync made in the
+ *  middle of the draft doesn't count. `base` 0 or missing: unknown, so no. */
+export function classArrived(d: LeagueData, base: number | undefined): boolean {
+  if (!base) return false;
+  const c = newClass(d, base);
+  return c.length >= d.teams.length && c.some((p) => p.draft.round === 7);
+}
+
+/** The draft class year of the next draft: season + 1, or the one after when this offseason's draft is already in. */
+export function draftYearFor(d: LeagueData, st: Pick<DraftState, "lastYear">): number {
+  const next = d.season.year + 1;
+  const done = d.players.filter((p) => drafted(p) && !p.gone && p.yearsPro === 0 && p.draft.year === next).length >= d.teams.length;
+  return Math.max(done ? next + 1 : next, (st.lastYear ?? 0) + 1);
+}
+
+// ---------- the date in Eastern time ----------
+
+const eastern = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** The admin panel's two boxes: { date: "2027-01-16", time: "20:00" }, US Eastern. */
+export function easternBoxes(iso: string | undefined): { date: string; time: string } {
+  if (!iso) return { date: "", time: "" };
+  const p = Object.fromEntries(eastern.formatToParts(new Date(iso)).map((x) => [x.type, x.value])) as Record<string, string>;
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
+
+/** A short stable code of some text (FNV-1a). */
+export function hashOf(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
