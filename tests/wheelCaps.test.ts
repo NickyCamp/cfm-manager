@@ -34,6 +34,7 @@ import { ADMIN, BIG, CFG, fakeClient, item, LEAGUE, ME, OTA, player, SMALL, STER
 const STARTS = DEFAULT_SEASON_STARTS; // the world's clock is in season 3: cap 91
 const wr = { ...player(1, "WR"), ratings: { AWR: 90, CAT: 70 } };
 const squad = () => new Map([[1, wr]]);
+const without = <T extends object>(from: T, key: keyof T): T => { const out = { ...from }; delete out[key]; return out; };
 const PLAIN = uuid(105); // a plain OTA (+4 per rating in the store), beside the OTA-XL (none)
 const POSTED = { published_at: "2026-12-02T00:00:00.000Z", use_by_season: 2027 };
 const capsRow = (over: Record<string, unknown> = {}) => wheelRow({
@@ -68,7 +69,7 @@ test("a ticked wheel's OTA over the store's season cap or limit per rating is re
 const pointsOf = (d: UseDetails) => (d.effect?.kind === "points" ? [d.effect.seasonCap, d.effect.perAttribute] : null);
 
 test("an unticked wheel, or one read without the column, is uncapped as before and never asks for the store's catalog", async () => {
-  for (const row of [capsRow({ apply_rating_caps: false }), (({ apply_rating_caps: _, ...rest }) => rest)(capsRow())]) {
+  for (const row of [capsRow({ apply_rating_caps: false }), without(capsRow(), "apply_rating_caps")]) {
     const { w, ota } = await holder([row]);
     assert.equal((await loadEvents(LEAGUE, {}, w.client))[0].storeCaps, undefined);
     const unasked = async (): Promise<Catalog> => { throw new Error("asked for the store's catalog"); };
@@ -270,8 +271,7 @@ test("the check against Madden goes by the cap saved with the use, not the redem
     return saved;
   };
   assert.deepEqual(await check(details), ["confirmed"]); // 88 + 5, stopped at 91
-  const { ratingCap: _, ...without } = details;
-  assert.deepEqual(await check(without), ["waiting"]); // by the inventory's 99 it would want 93
+  assert.deepEqual(await check(without(details, "ratingCap")), ["waiting"]); // by the inventory's 99 it would want 93
 });
 const ratingsWith = (key: string, value: number) => RATING_KEYS.map((k) => (k === key ? value : 50));
 
