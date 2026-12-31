@@ -213,6 +213,8 @@ export type PayoutRow = {
   /** The record an admin marks when `stuck`. */
   recordId: string | null; pending: number | null; stuck: boolean;
   note: string;
+  /** Money owed that's held back: one of their free misses is recorded on another row's payment (ON_ANOTHER_ROW). */
+  heldBack: boolean;
   canPay: boolean; canPayDifference: boolean;
   /** Can be recorded as paid outside the site (no Tickets sent; needs no Discord link). */
   canMark: boolean;
@@ -225,6 +227,10 @@ export const offersPlaysAs = (r: Pick<PayoutRow, "status" | "left" | "markedLeft
 
 /** What "paid by hand" records: a paid row's difference, else the season's payout. */
 export const toMark = (r: Pick<PayoutRow, "status" | "payout" | "difference">) => (r.status === "paid" ? r.difference : r.payout);
+
+/** Whether a row that's held back would otherwise have money to send or record. */
+const owing = (status: RowStatus, payout: number, difference: number, topUp = 0) =>
+  (status === "paid" ? difference > 0 || topUp > 0 : payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left"));
 
 /** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
 export function recordsOf<R extends Pick<PayoutRecord, "id" | "discord_user_id" | "user_key" | "aliases">>(u: PayUser, records: R[]): R[] {
@@ -417,6 +423,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference, spendDue,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
+      heldBack: Boolean(u?.elsewhere) && owing(status, payout, difference, topUp),
       canPay: open && here && (status === "unpaid" || status === "failed"),
       canPayDifference: open && here && difference > 0 && sameAccount,
       // recording a payment sends nothing, so it's open for someone who has left
@@ -481,6 +488,7 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference, spendDue: true,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
+      heldBack: Boolean(u?.elsewhere) && owing(status, payout, difference),
       canPay: open && here && (status === "unpaid" || status === "failed"),
       canPayDifference: open && here && difference > 0 && sameAccount,
       // everything owed here is a used free miss's, so it can be sent or recorded, as the admin chooses

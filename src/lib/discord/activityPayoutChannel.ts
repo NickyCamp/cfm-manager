@@ -410,6 +410,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const rest = after ? ` · failed ${count("failed")} · waiting ${count("paying")} (check UnbelievaBoat) · not linked ${count("unlinked")}` : "";
     const gone = after?.rows.filter(notSent).length;
     const pending = after?.rows.filter((r) => r.bonusPending && !notSent(r)).length;
+    const held = (after ?? before).rows.filter((r) => r.heldBack).length;
     return {
       slug,
       reply: [
@@ -419,7 +420,8 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         // oneAtATime's count leaves out the one it stopped on
         outOfTime ? `Out of time: ${left + 1} not tried. Tap Pay all unpaid again for the rest.` : "",
-        !due.length ? "Nobody was left to pay." : "",
+        held ? `${held} held back: check ${held === 1 ? "it" : "them"} in the payouts tab.` : "",
+        !due.length && !held ? "Nobody was left to pay." : "",
       ].filter(Boolean).join("\n"),
     };
   } catch (e) {

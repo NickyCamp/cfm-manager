@@ -2834,8 +2834,8 @@ test("pay: once the used one is paid for, a later corrected count is an ordinary
 });
 
 /** An admin presses "Pay all unpaid" on 2027's post as it is now. */
-async function pressPayAll(x: ReturnType<typeof pays>) {
-  const [button] = ((await x.post(2027)).components as { components: { custom_id: string }[] }[])[0].components;
+async function pressPayAll(x: ReturnType<typeof pays>, id?: string) {
+  const [button] = id ? [{ custom_id: id }] : ((await x.post(2027)).components as { components: { custom_id: string }[] }[])[0].components;
   const env: PayAllEnv = {
     isAdmin: async () => true,
     league: async () => ({ id: LEAGUE, slug: "tst", name: "Test", is_public: true, settings: { ...x.w.settings, discord: { guildId: "guild" } } }) as never,
@@ -3108,8 +3108,7 @@ test("pay: Discord's Pay all says why someone the lock kept waiting wasn't paid,
     const x = pays(0, 1, { bravo: true });
     x.w.settings = { activityPayoutPosting: true };
     x.use(2027);
-    const lock = x.deps.lock;
-    x.deps.lock = (why === PAYMENT_BUSY ? async (_l: string, busy: unknown) => busy : async (_l: string, _b: unknown, _f: unknown, unread: unknown) => unread) as typeof lock;
+    x.deps.lock = (why === PAYMENT_BUSY ? async (_l: string, busy: unknown) => busy : async (_l: string, _b: unknown, _f: unknown, unread: unknown) => unread) as typeof x.deps.lock;
     const reply = (await pressPayAll(x)).reply;
     assert.ok(reply.split("\n").includes(`Not paid 1: ${why}`), reply);
     assert.doesNotMatch(reply, /Skipped|already paid|Nobody was left/);
@@ -3350,6 +3349,19 @@ test("pay: Discord's Pay all pays an ordinary correction and leaves a used one's
   assert.match((await pressPayAll(x)).reply, /paid 1 \(15,000 Tickets\)/);
   const [alpha, bravo] = (await x.view(2027)).rows;
   assert.deepEqual([alpha.name, alpha.difference, bravo.name, bravo.difference, x.sent()], ["Alpha", 15_000, "Bravo", 0, [85_000, 85_000, 15_000]]);
+});
+
+test("pay: Discord's Pay all says who's held back for a use on another row, never that nobody was left", async () => {
+  const x = pays(0, 1, { bravo: true });
+  x.w.settings = { activityPayoutPosting: true };
+  const a = x.use(2027);
+  const [button] = ((await x.post(2027)).components as { components: { custom_id: string }[] }[])[0].components;
+  await x.pay("bravo", 100_000, "pay", 2027);
+  (x.w.rows[0].aliases as string[]).push(`spent:100000:${a.id}`);
+  const reply = (await pressPayAll(x, button.custom_id)).reply;
+  assert.ok(reply.split("\n").includes("1 held back: check it in the payouts tab."), reply);
+  assert.doesNotMatch(reply, /Nobody was left to pay/);
+  assert.deepEqual([x.sent(), (await x.view(2027)).rows.map((r) => [r.name, r.heldBack])], [[100_000], [["Alpha", true], ["Bravo", false]]]);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
