@@ -17,7 +17,7 @@ const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT
 const SKIP = "#ff7a85", SKIP_ROW = "#241019", SIM = "#ffb547";
 
 const PAD = 24, GAP = 16, HEAD = 158, NOTE_H = 32, ROW = 62, FOOT = 54;
-export const BOARD_FOOT = "SKIP: can't make it, the pick is simmed. SIM: the round is simmed. CPU: computer team.";
+export const BOARD_FOOT = "SKIP: can't make it, the pick is simmed. SIM: the round is simmed. CPU: computer team, picks automatically.";
 
 /** Only what the picture fonts can draw, cut to fit its column. */
 export const fitName = (s: string, max = 15) => {

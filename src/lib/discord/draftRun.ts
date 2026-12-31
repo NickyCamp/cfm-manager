@@ -8,7 +8,7 @@
 // it is looked for in the channel before it is ever sent again. A failing step stops only itself.
 import { boardText, buildBoard, type Board } from "../draft/board";
 import {
-  classArrived, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
+  classArrived, clearPage, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
   type DraftState, type Slot,
 } from "../draft/state";
 import type { PickLedger } from "../league/picks";
@@ -44,7 +44,8 @@ export type DraftDeps = {
 
 export type RunFrom = "sync" | "cron" | "admin" | "button";
 export type RunOptions = { from: RunFrom; endsAt?: number };
-export type RunResult = { notes: string[]; failed: boolean; busy?: boolean };
+/** `done`: the steps of the last pass that had no failure. */
+export type RunResult = { notes: string[]; failed: boolean; busy?: boolean; done?: string[] };
 
 /** How long after a failure the 5-minute cron keeps trying; a sync or a command tries again whenever it runs. */
 export const RETRY_MS = 2 * 60 * 60_000;
@@ -89,6 +90,9 @@ type Ctx = {
   patch(fn: (st: DraftState) => boolean | void): ReturnType<typeof patchDraft>;
   roles(): Promise<Role[] | null>;
   fail(note: string): void;
+  /** How many failures so far, and the steps of the last pass that had none. */
+  fails: number;
+  done: Set<string>;
 };
 
 type SlotIo = {
@@ -240,7 +244,7 @@ async function announce(ctx: Ctx): Promise<void> {
     },
     isIt: (m) => Boolean(m.content?.includes(core)),
   });
-  if (sent.ok) await ctx.patch((s) => { if (s.at !== at || s.told === at) return false; s.told = at; s.toldAt = new Date(ctx.deps.now()).toISOString(); });
+  if (sent.ok) await ctx.patch((s) => { if (s.at !== at || s.told === at) return false; s.told = at; s.toldAt = new Date(ctx.deps.now()).toISOString(); s.toldQuiet = role === null; });
 }
 
 // ---------- the event on members' calendars ----------
@@ -283,7 +287,7 @@ async function syncEvent(ctx: Ctx, again = true): Promise<void> {
   if (ev?.id) {
     let gone = false;
     if (ev.at !== at) {
-      const r = await ctx.call("PATCH", `${events}/${ev.id}`, times);
+      const r = await ctx.call("PATCH", `${events}/${ev.id}`, { name, ...times });
       if (r.ok) { await ctx.patch((s) => { if (s.event?.id !== ev!.id) return false; s.event!.at = at; }); return; }
       // one that has already started can't be moved: a new one is made
       if (r.status === 404 || (r.status === 400 && ev.at && Date.parse(ev.at) <= now)) gone = true;
@@ -435,7 +439,7 @@ async function sendRecap(ctx: Ctx): Promise<void> {
   let st = await ctx.state();
   if (!st?.base) return;
   const ea = rookieBase(d);
-  const newest = newestClass(d);
+  const newest = st.recap?.apart ?? newestClass(d);
   const { recap } = settingsOf(st);
   if (!st.recapId || !recap) return finishDraft(ctx, ea, !recap);
   const act = readActivity(ctx.lg);
@@ -487,6 +491,17 @@ async function finishDraft(ctx: Ctx, ea: number, off: boolean): Promise<void> {
   const st = await ctx.state();
   if (!st) return;
   const now = ctx.deps.now();
+  const posted = (s: DraftState) => Object.values(s.recap?.posts ?? {}).filter((p) => p.id).length;
+  // the next draft already has its date and its own page: only the recap is closed off
+  if (st.recap?.apart) {
+    const closed = await ctx.patch((s) => {
+      if (!s.recap?.apart) return false;
+      s.last = { year: s.recap.apart, teams: posted(s), at: new Date(now).toISOString(), ...(off ? { off: true } : {}) };
+      delete s.recap;
+    });
+    if (!closed.applied) ctx.fail("Couldn't save that the draft classes are posted.");
+    return;
+  }
   const was = st.recap?.at ?? st.at;
   // a draft run before its date: the event still to come is taken off the calendar
   if (st.event?.id && st.event.at && st.event.at === was && Date.parse(st.event.at) > now) {
@@ -494,16 +509,15 @@ async function finishDraft(ctx: Ctx, ea: number, off: boolean): Promise<void> {
   }
   const year = st.year ?? newestClass(ctx.data!);
   const done = await ctx.patch((s) => {
-    const teams = Object.values(s.recap?.posts ?? {}).filter((p) => p.id).length;
+    const teams = posted(s);
     // a date already set for the draft after this one stays
     const next = Boolean(s.at && s.at !== was && Date.parse(s.at) > now);
     s.last = { year, teams, at: new Date(now).toISOString(), ...(off ? { off: true } : {}) };
     s.lastYear = Math.max(s.lastYear ?? 0, year);
     s.base = Math.max(ea, s.recap?.ea ?? 0);
-    s.seq = (s.seq ?? 0) + 1;
-    s.rev = (s.rev ?? 0) + 1;
-    delete s.answers; delete s.verified; delete s.chart; delete s.post; delete s.rem; delete s.recap; delete s.year; delete s.retry;
-    if (!next) { delete s.at; delete s.setAt; delete s.toldAt; delete s.told; delete s.line; delete s.event; delete s.open; }
+    clearPage(s);
+    delete s.recap;
+    if (!next) { delete s.at; delete s.setAt; delete s.toldAt; delete s.told; delete s.toldQuiet; delete s.line; delete s.event; delete s.open; }
   });
   if (!done.applied) ctx.fail("Couldn't save that the draft is finished.");
 }
@@ -514,6 +528,7 @@ async function finishDraft(ctx: Ctx, ea: number, off: boolean): Promise<void> {
 async function pass(ctx: Ctx): Promise<void> {
   const st = await ctx.state();
   if (!st) return ctx.fail("Couldn't read the league's settings.");
+  ctx.done.clear();
   const d = ctx.data;
   // no teams or no players in the export: nothing has changed, so nothing is worked out from it
   const empty = Boolean(d && !hasRoster(d));
@@ -525,6 +540,8 @@ async function pass(ctx: Ctx): Promise<void> {
       await ctx.patch((s) => { if (s.base === undefined && base) s.base = base; if (year) s.year = year; });
     }
     if (arrived) return step(ctx, "the draft classes", () => sendRecap(ctx));
+    // an earlier draft's recap that never finished: it is tried alongside, and holds nothing else back
+    if (st.recap?.apart) await step(ctx, "the draft classes", () => sendRecap(ctx));
   } else if (!d) ctx.fail("Couldn't read the league's data.");
   if (!empty) await step(ctx, "the answers", () => pruneAnswers(ctx));
   await step(ctx, "the draft post", () => syncPost(ctx));
@@ -536,7 +553,8 @@ async function pass(ctx: Ctx): Promise<void> {
 }
 async function step(ctx: Ctx, what: string, work: () => Promise<void>) {
   if (ctx.over()) return ctx.fail(`Ran out of time before ${what}.`);
-  try { await work(); }
+  const before = ctx.fails;
+  try { await work(); if (ctx.fails === before) ctx.done.add(what); }
   catch (e) {
     console.error(`draft: ${what} failed`, ctx.lg.slug, e);
     ctx.fail(`Something went wrong with ${what}.`);
@@ -560,12 +578,12 @@ export async function runDraftLocked(slug: string, o: RunOptions, deps: DraftDep
       return { ok: false, status: 0, data: null };
     });
     const c: Ctx = {
-      deps, lg, guildId, data, from: o.from, notes, failed: false, call,
+      deps, lg, guildId, data, from: o.from, notes, failed: false, fails: 0, done: new Set(), call,
       over: () => deps.now() >= endsAt,
       patch: (fn) => patchDraft(deps, lg.id, fn),
       state: async () => { const r = await patchDraft(deps, lg.id, () => false); return r.saved ? r.st : null; },
       roles: () => (roles ??= call("GET", `/guilds/${guildId}/roles`).then((r) => (r.ok && Array.isArray(r.data) ? (r.data as Role[]) : null))),
-      fail: (note) => { c.failed = true; if (!notes.includes(note)) notes.push(note); },
+      fail: (note) => { c.failed = true; c.fails++; if (!notes.includes(note)) notes.push(note); },
     };
     // something may change while this runs (a button, an admin): then it goes round again
     let rev = -1;
@@ -584,7 +602,7 @@ export async function runDraftLocked(slug: string, o: RunOptions, deps: DraftDep
       } else if (s.retry && (s.rev ?? 0) === rev) delete s.retry;
       else return false;
     });
-    return { notes, failed: c.failed };
+    return { notes, failed: c.failed, done: [...c.done] };
   } catch (e) {
     console.error("draft run failed", slug, e);
     return { notes: [...notes, "Something went wrong with the draft channels."], failed: true };

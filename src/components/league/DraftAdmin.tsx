@@ -2,7 +2,7 @@
 // Admin → Draft: the date and time, who's coming, every pick in order (checked and saved together), the time per pick,
 // the reminders and what has been posted. The same draft the Discord channels show (src/lib/discord/draft.ts).
 // Pick edits stay on this page until "Save and verify order"; nothing redraws before that.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DraftView } from "@/lib/discord/draft";
 import { clockText, PICK_MAX, PICK_STEP, ROUNDS, whenET } from "@/lib/draft/state";
 
@@ -20,6 +20,8 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   // only what has been changed on this page, so a reload after another save keeps it
   const [owners, setOwners] = useState<Record<string, number>>({});
   const [skips, setSkips] = useState<Record<string, boolean | null>>({});
+  // picks filled in by "Use the tracker's owners", not yet saved
+  const fromTracker = useRef(new Set<string>());
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const [form, setForm] = useState<DraftView["settings"] & { reminderText: [string, string] } | null>(null);
@@ -67,6 +69,12 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
       setNotes((n) => ({ ...n, [where]: { text: "Couldn't reach the site. Check your connection and try again.", bad: true } }));
     }
     const next = await load();
+    // the tracker went unreadable: what "Use the tracker's owners" filled in is taken back
+    if (next?.trackerDown) {
+      const taken = fromTracker.current;
+      fromTracker.current = new Set();
+      setOwners((o) => Object.fromEntries(Object.entries(o).filter(([k]) => !taken.has(k))));
+    }
     setBusy(null);
     return ok ? next : null;
   }
@@ -85,10 +93,11 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   const rows = view.rounds.flatMap((r) => r.picks);
   const ownerOf = (key: string, saved: number) => owners[key] ?? saved;
   const skipOf = (key: string, saved: boolean | null) => (key in skips ? skips[key] : saved);
-  const setOwner = (key: string, saved: number, v: number) => setOwners((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; });
+  const setOwner = (key: string, saved: number, v: number) => { fromTracker.current.delete(key); setOwners((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; }); };
   const setSkip = (key: string, saved: boolean | null, v: boolean | null) => setSkips((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; });
-  const differs = view.verified ? rows.filter((p) => ownerOf(p.key, p.owner) !== p.auto) : [];
-  const acceptTracker = () => differs.forEach((p) => setOwner(p.key, p.owner, p.auto));
+  const compare = Boolean(view.verified) && !view.trackerDown;
+  const differs = compare ? rows.filter((p) => ownerOf(p.key, p.owner) !== p.auto) : [];
+  const acceptTracker = () => differs.forEach((p) => { setOwner(p.key, p.owner, p.auto); fromTracker.current.add(p.key); });
 
   const saveOrder = async () => {
     const skipsOut: Record<string, boolean> = {};
@@ -115,7 +124,9 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
           <label>Time (Eastern) <input type="time" value={time} onChange={(e) => setTime(e.target.value)} required /></label>
           <button className="btn" disabled={busy !== null || !date || !time}>{view.at ? "Move the draft" : "Set the draft time"}</button>
         </form>
-        <p className="hint small">Setting it tags members in #draft; moving it edits the post and the calendar event and tags them again. Answers are kept.</p>
+        <p className="hint small">{view.settings.tag === "none"
+          ? "Setting it posts the time in #draft without tagging anyone (change that under Settings); moving it edits the post and the calendar event. Answers are kept."
+          : "Setting it tags members in #draft; moving it edits the post and the calendar event and tags them again. Answers are kept."}</p>
         {note("date")}
         {!view.channels && <p className="notice">Run <code>/draftchannels</code> in the league&apos;s Discord server to post the draft there.</p>}
       </section>
@@ -156,7 +167,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
         {view.rounds.map((r) => (
           <details key={r.round} className="draft-round">
             <summary>
-              Round {r.round} <span className="muted small">{r.time === "Simmed" ? "simmed" : `${r.time} per pick`}{r.picks.some((p) => p.key in owners || p.key in skips) ? " · unsaved changes" : ""}{view.verified && r.picks.some((p) => ownerOf(p.key, p.owner) !== p.auto) ? " · differs from tracker" : ""}</span>
+              Round {r.round} <span className="muted small">{r.time === "Simmed" ? "simmed" : `${r.time} per pick`}{r.picks.some((p) => p.key in owners || p.key in skips) ? " · unsaved changes" : ""}{compare && r.picks.some((p) => ownerOf(p.key, p.owner) !== p.auto) ? " · differs from tracker" : ""}</span>
             </summary>
             <ol className="draft-picks">
               {r.picks.map((p) => {
@@ -174,7 +185,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
                     </select>
                     <span className={`draft-mark ${p.mark === "skip" ? "skip" : ""}`}>{edited ? "Unsaved" : MARK[p.mark]}</span>
                     <span className="draft-detail muted small">
-                      {[owner !== p.orig && `via ${abbr.get(p.orig)}`, edited ? "save to update" : p.mark !== "cpu" && p.user, owner !== p.auto && `tracker: ${abbr.get(p.auto)}`].filter(Boolean).join(" · ")}
+                      {[owner !== p.orig && `via ${abbr.get(p.orig)}`, edited ? "save to update" : p.mark !== "cpu" && p.user, !view.trackerDown && owner !== p.auto && `tracker: ${abbr.get(p.auto)}`].filter(Boolean).join(" · ")}
                     </span>
                   </li>
                 );

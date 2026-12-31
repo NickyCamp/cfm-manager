@@ -4,12 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cleanSettings, draftAnswer, draftChannelsCmd, draftCron, draftTap, draftView, saveDraftOrder, saveDraftSettings, setDraftDate,
+  cleanSettings, draftAnswer, draftChannelsCmd, draftCron, draftTap, draftView, saveDraftOrder, saveDraftSettings, setDraftDate, setDraftDateFromPanel,
 } from "../src/lib/discord/draft";
 import { runDraft, type RunFrom } from "../src/lib/discord/draftRun";
 import { buildBoard, trackerChanges } from "../src/lib/draft/board";
 import { classArrived, draftDue, draftYearFor, easternBoxes, hasStarted, reminderDue, rookieBase, timesLine } from "../src/lib/draft/state";
 import { parseEasternWhen } from "../src/lib/kickoff";
+import { BOARD_FOOT } from "../src/lib/discord/draftImage";
 import { pickId } from "../src/lib/league/picks";
 import { draftOrder, roundOrder } from "../src/lib/league/playoffs";
 import { settingsOnNewTeamIds } from "../worker/renumber";
@@ -642,6 +643,158 @@ for (const [name, empty] of [["no players", (w: World) => { w.data.players = [];
     assert.equal(w.messages("draftrecap").length, 0);
   });
 }
+
+// ---------- the panel's 24-hour time box ----------
+
+for (const [box, utc] of [["00:30", "2029-04-20T04:30"], ["09:00", "2029-04-20T13:00"], ["10:00", "2029-04-20T14:00"], ["11:59", "2029-04-20T15:59"], ["12:00", "2029-04-20T16:00"], ["13:00", "2029-04-20T17:00"], ["23:59", "2029-04-21T03:59"]]) {
+  test(`the panel's ${box} is read as a 24-hour time`, async () => {
+    const w = draftWorld();
+    await setUp(w);
+    assert.equal((await setDraftDateFromPanel("test", "2029-04-20", box, w.deps)).ok, true);
+    assert.equal(w.state().at, `${utc}:00.000Z`);
+    assert.equal(easternBoxes(w.state().at).time, box);
+  });
+}
+
+test("saving the panel's boxes unchanged doesn't move a 10am draft or tag again", async () => {
+  const w = draftWorld();
+  await setUp(w);
+  await setDraftDate("test", "4/20", "10am", w.deps);
+  const before = { at: w.state().at, pings: w.pings().length, seen: snapshot(w) };
+  const boxes = easternBoxes(w.state().at);
+  const r = await setDraftDateFromPanel("test", boxes.date, boxes.time, w.deps);
+  assert.match(r.message, /already set/);
+  assert.deepEqual([w.state().at, w.pings().length, snapshot(w)], [before.at, before.pings, before.seen]);
+});
+
+// ---------- a recap that keeps failing ----------
+
+/** The 2029 class is in, every post to #draftrecap is refused, and the draft's day has passed. */
+async function stuckRecap(w: World) {
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 1000);
+  w.now = Date.parse(DRAFT_AT) + 24 * 60 * MIN;
+  arrive(w.data);
+  await run(w, "sync");
+  assert.equal(w.messages("draftrecap").length, 0);
+}
+const NEXT_AT = "2029-06-02T00:00:00.000Z";
+
+test("a recap that keeps failing doesn't hold back the next draft's post, tag, event, board and reminders", async () => {
+  const w = await ready();
+  await press(w, "u1", "out");
+  await save(w, { "1-9": 1 });
+  await stuckRecap(w);
+  const r = await setDate(w, "6/1");
+  assert.equal(r.ok, true);
+  assert.match(r.message, /Updated: the #draft post, the calendar event, the board\./);
+  assert.match(r.message, /Some draft classes are still to be posted/);
+  assert.equal(w.state().at, NEXT_AT);
+  assert.equal(w.state().year, 2030);
+  assert.equal(w.state().lastYear, 2029);
+  assert.equal(w.state().verified, undefined);
+  assert.equal(w.state().answers, undefined);
+  assert.equal(w.said("draft", "**2030 draft**:").length, 1);
+  assert.equal(w.said("draft", "The 2030 draft is set").length, 1);
+  assert.equal(w.events.at(-1)!.scheduled_start_time, NEXT_AT);
+  assert.match(w.events.at(-1)!.name, /2030/);
+  assert.match(w.messages("draftskips").at(-1)!.content, /2030 draft board/);
+  w.now = Date.parse(NEXT_AT) - 60 * MIN;
+  await run(w);
+  assert.equal(w.said("draft", "1-hour reminder").length, 1);
+  assert.equal(w.said("draft", "2030 draft starts").length, 1);
+  // then the channel is put right: the old classes post, and the new draft keeps everything
+  w.fails.length = 0;
+  await press(w, "u2", "out");
+  const before = { post: w.state().post?.id, answers: JSON.stringify(w.state().answers), rem: JSON.stringify(w.state().rem) };
+  await run(w, "sync");
+  await run(w, "sync");
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().recap, undefined);
+  assert.equal(w.state().last?.year, 2029);
+  assert.equal(w.state().at, NEXT_AT);
+  assert.deepEqual({ post: w.state().post?.id, answers: JSON.stringify(w.state().answers), rem: JSON.stringify(w.state().rem) }, before);
+  assert.equal(w.said("draft", "**2030 draft**:").length, 1);
+});
+
+test("a recap stuck part-way keeps what it posted when the next date is set", async () => {
+  const w = await ready();
+  w.fail((m, _p, b) => m === "POST" && String(b.content).includes("Miami"), "timeout", 1000);
+  w.now = Date.parse(DRAFT_AT) + 24 * 60 * MIN;
+  arrive(w.data);
+  await run(w, "sync");
+  assert.equal(w.messages("draftrecap").length, 7);
+  await setDate(w, "6/1");
+  w.fails.length = 0;
+  await run(w, "sync");
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().last?.teams, 8);
+});
+
+test("the next draft's tag line says it is set, not moved", async () => {
+  const w = await ready();
+  await stuckRecap(w);
+  await setDate(w, "6/1");
+  assert.equal(w.said("draft", "New draft time").length, 0);
+});
+
+test("a post that couldn't be edited isn't named as updated", async () => {
+  const w = await ready();
+  w.fail((m, p) => m === "PATCH" && p.includes(`/channels/${w.state().draftId}/messages/`), "403", 1000);
+  const r = await setDate(w, "4/22");
+  assert.match(r.message, /Updated: the calendar event, the board\./);
+});
+
+test("a date set while another run holds the lock still keeps the old class to post and the new date", async () => {
+  const w = await ready();
+  w.now = Date.parse(DRAFT_AT) + 24 * 60 * MIN;
+  arrive(w.data);
+  w.busy = true;
+  const r = await setDate(w, "6/1");
+  assert.equal(r.ok, true);
+  assert.match(r.message, /Discord isn't updated yet/);
+  assert.doesNotMatch(r.message, /Updated:/);
+  w.busy = false;
+  await run(w, "sync");
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.state().at, NEXT_AT);
+  assert.equal(w.said("draft", "**2030 draft**:").length, 1);
+});
+
+test("the reply names only what was brought up to date", async () => {
+  const w = await ready();
+  w.fail((m, p) => m === "PATCH" && p.includes("/scheduled-events/"), "403", 1000);
+  const r = await setDate(w, "4/22");
+  assert.match(r.message, /Updated: the #draft post, the board\./);
+  assert.match(r.message, /tried again/);
+});
+
+// ---------- the tracker unread, and nobody tagged ----------
+
+test("with the pick tracker unread, the tab offers nothing to take from it", async () => {
+  const w = await ready();
+  await save(w, { "1-9": 1 });
+  w.trackerDown = true;
+  const view = (await draftView("test", w.deps))!;
+  assert.equal(view.trackerDown, true);
+  for (const p of view.rounds.flatMap((r) => r.picks)) assert.equal(p.auto, p.owner);
+});
+
+for (const [name, spoil] of [["the tag set to Nobody", async (w: World) => { await saveDraftSettings("test", { tag: "none" }, w.deps); }], ["no LeagueMember role", async (w: World) => { w.roles.shift(); }]] as const) {
+  test(`with ${name}, the tab doesn't say members were tagged`, async () => {
+    const w = draftWorld();
+    await setUp(w);
+    await spoil(w);
+    await setDate(w);
+    const status = (await draftView("test", w.deps))!.status;
+    assert.equal(status.some((s) => s.label === "Members tagged" && /\d/.test(s.value)), false);
+    assert.match(status.find((s) => s.label === "Draft time posted")!.value, /nobody tagged/);
+  });
+}
+
+test("the board's footer says what CPU means", () => {
+  assert.match(BOARD_FOOT, /CPU: computer team, picks automatically\./);
+});
 
 test("an empty export gives no draft year, rookie baseline or order", async () => {
   const w = draftWorld();

@@ -3,7 +3,7 @@
 // and draftRun.ts then brings Discord up to date. Admin checks are the callers' (handlers.ts, the admin route).
 import { buildBoard, trackerChanges, type Mark } from "../draft/board";
 import {
-  classArrived, clockText, draftDue, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
+  classArrived, clearPage, clockText, draftDue, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
   rookieBase, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
 } from "../draft/state";
 import { parseEasternWhen } from "../kickoff";
@@ -240,6 +240,19 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
   const done = await patchDraft(deps, lg.id, (s) => {
     same = s.at === at;
     if (same) return false;
+    // the class is in but not all posted: this date is the next draft's, and the recap carries on by itself
+    if (data && classArrived(data, s.base)) {
+      const act = readActivity(lg);
+      const recap = s.recap ?? { ea: rookieBase(data), at: s.at, todo: data.teams.filter((t) => userRunTeam(act, data, t)).map((t) => t.id), posts: {} };
+      const year = s.year ?? draftYearFor(data, {}) - 1;
+      clearPage(s);
+      s.recap = { ...recap, apart: year };
+      s.base = recap.ea;
+      s.lastYear = Math.max(s.lastYear ?? 0, year);
+      delete s.told; delete s.toldAt; delete s.toldQuiet; delete s.line;
+      // an event still to come is moved to the new date
+      if (!s.event?.at || Date.parse(s.event.at) <= deps.now()) delete s.event;
+    }
     s.at = at;
     s.setAt = new Date(deps.now()).toISOString();
     s.open = true;
@@ -253,8 +266,25 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
   if (same) return { ok: true, message: `The draft is already set for ${whenET(at)}.` };
   const st = done.st;
   const run = await runDraft(slug, { from: "admin" }, deps);
-  const where = st.draftId ? "#draft, the calendar event and the board are updated; answers are kept." : "Run /draftchannels in the server to post it.";
+  const read = await patchDraft(deps, lg.id, () => false);
+  const cur = read.saved ? read.st : st;
+  // only what this run really brought up to date is named
+  const ran = (step: string) => Boolean(run.done?.includes(step));
+  const updated = [
+    cur.post?.id && ran("the draft post") && "the #draft post",
+    cur.event?.id && cur.event.at === at && ran("the calendar event") && "the calendar event",
+    cur.chart?.id && ran("the draft board") && "the board",
+  ].filter(Boolean);
+  const where = !st.draftId ? "Run /draftchannels in the server to post it."
+    : [updated.length ? `Updated: ${updated.join(", ")}.` : "Discord isn't updated yet.", run.failed || run.busy ? "What's left is tried again within a few minutes." : "", "Answers are kept."].filter(Boolean).join(" ");
   return { ok: true, message: `Draft set for **${whenET(at)}**. ${where}${notes(run)}` };
+}
+
+/** The admin panel's time box is 24-hour ("10:00" is the morning), unlike a time typed after /draft set. */
+export function setDraftDateFromPanel(slug: string, date: string, time: string, deps: DraftDeps = realDraftDeps()): Promise<Changed> {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  const h = m ? Number(m[1]) : 0;
+  return setDraftDate(slug, date, m ? `${h % 12 || 12}:${m[2]}${h < 12 ? "am" : "pm"}` : time, deps);
 }
 
 // ---------- settings ----------
@@ -476,7 +506,9 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     { label: "#draft post", value: posted(st.post) },
     { label: "#draftskips board", value: posted(st.chart) },
     { label: "Calendar event", value: !s.event ? "Off" : st.event?.id ? "Made" : st.event?.pending ? "Being checked" : "Not made" },
-    { label: "Members tagged", value: st.told && st.told === st.at && st.toldAt ? whenET(st.toldAt) : "Not for this time yet" },
+    st.told && st.told === st.at && st.toldAt
+      ? st.toldQuiet ? { label: "Draft time posted", value: `${whenET(st.toldAt)}, nobody tagged` } : { label: "Members tagged", value: whenET(st.toldAt) }
+      : { label: "Members tagged", value: s.tag === "none" ? "Off (nobody is tagged)" : "Not for this time yet" },
     ...s.reminders.map((m) => {
       const slot = st.rem?.[String(m)];
       const value = slot?.at === st.at && slot?.id ? "Sent" : slot?.at === st.at && slot?.pending ? "Being checked"
@@ -508,7 +540,9 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     rounds: board.rounds.map((picks, i) => ({
       round: i + 1,
       time: clockText(s.times[i]),
-      picks: picks.map((p) => ({ key: p.key, pick: p.pick, orig: p.orig.id, owner: p.owner.id, auto: p.auto.id, user: p.user, mark: p.mark, skip: p.skip })),
+      picks: picks.map((p) => ({ key: p.key, pick: p.pick, orig: p.orig.id, owner: p.owner.id,
+        // with the tracker unread there's nothing to compare the saved order with
+        auto: ledger === null ? p.owner.id : p.auto.id, user: p.user, mark: p.mark, skip: p.skip })),
     })),
     status,
   };

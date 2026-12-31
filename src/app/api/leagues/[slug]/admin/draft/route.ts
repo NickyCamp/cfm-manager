@@ -2,7 +2,7 @@
 // POST /api/leagues/<slug>/admin/draft  { action: "date", date, time } | { action: "settings", ... } | { action: "order", year, owners, skips, seenAt }
 // For the league's commissioner only. The admin comes from the session and the league from the URL, never the body.
 import { NextResponse } from "next/server";
-import { draftView, saveDraftOrder, saveDraftSettings, setDraftDate } from "@/lib/discord/draft";
+import { draftView, saveDraftOrder, saveDraftSettings, setDraftDateFromPanel } from "@/lib/discord/draft";
 import { forgetLeagueData } from "@/lib/league/load";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { isSameOriginJson } from "@/lib/store/csrf";
@@ -41,7 +41,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ slug: string }
   if (!b) return send({ error: "Bad request." }, 400);
   forgetLeagueData(slug);
   try {
-    const r = b.action === "date" ? await setDraftDate(slug, String(b.date ?? ""), String(b.time ?? ""))
+    const r = b.action === "date" ? await setDraftDateFromPanel(slug, String(b.date ?? ""), String(b.time ?? ""))
       : b.action === "settings" ? await saveDraftSettings(slug, b)
         : b.action === "order" ? await saveDraftOrder(slug, b, { id: who.id, name: (await memberNames([who.id])).get(who.id) || "Commissioner" })
           : null;

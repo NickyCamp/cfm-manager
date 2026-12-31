@@ -117,7 +117,10 @@ export type DraftState = {
   answers?: Record<string, DraftAnswer>;
   verified?: Verified;
   /** The class being posted: `todo` the user teams, `posts` what has gone out, per team id. */
-  recap?: { ea: number; at?: string; todo: number[]; posts: Record<string, Slot> };
+  /** `apart`: the class year of a recap still unfinished after the next draft was given its date. */
+  recap?: { ea: number; at?: string; todo: number[]; posts: Record<string, Slot>; apart?: number };
+  /** The tag line for `told` went out without tagging anyone. */
+  toldQuiet?: boolean;
   /** Something failed: the 5-minute cron tries again until then. */
   retry?: string;
 };
@@ -128,6 +131,13 @@ export const readDraft = (settings: Record<string, unknown> | null | undefined):
 export const hasStarted = (st: Pick<DraftState, "at">, now: number) => Boolean(st.at) && now >= Date.parse(st.at!);
 
 export const pickKey = (round: number, orig: number) => `${round}-${orig}`;
+
+/** A finished draft's answers, order, posts and reminders are cleared, ready for the next one. */
+export function clearPage(s: DraftState): void {
+  s.seq = (s.seq ?? 0) + 1;
+  s.rev = (s.rev ?? 0) + 1;
+  delete s.answers; delete s.verified; delete s.chart; delete s.post; delete s.rem; delete s.year; delete s.retry;
+}
 export const PICK_KEY = /^[1-7]-\d{1,9}$/;
 
 // ---------- the draft class ----------
