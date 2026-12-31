@@ -129,10 +129,6 @@ export type OtaPlanInput = {
   noSeasonCap?: boolean;
 };
 
-/** The OTA kinds a player can use: OL players can also use the regular ones. */
-const otaKindsFor = (position: string, catalog: Catalog = DEFAULT_CATALOG): OtaKey[] =>
-  otaItems(catalog).filter((k) => positionAllows(position, k.rule.positions)).map((k) => k.key);
-
 // ---------- from the calculator's ratings ----------
 
 const CODE_OF_KEY: Record<string, string> = Object.fromEntries(Object.entries(RATING_KEY).map(([code, key]) => [key, code]));

@@ -12,7 +12,6 @@ export type CalcReq = [type: "arch" | "rating" | "ovr", key: string, min: number
 /** estimated: our own numbers from league data, not published ones. */
 type CalcTier = { tier: CalcTierName; pos: string[]; slots: number[] | null; reqs: CalcReq[]; estimated?: boolean };
 export type CalcAbility = { key: string; title: string; kind: string; tiers: CalcTier[] };
-type CalcSlot = { ovr: number; locked: boolean };
 
 const idx = (k: string) => RATING_KEYS.indexOf(k as never);
 

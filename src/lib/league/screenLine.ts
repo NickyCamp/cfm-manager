@@ -13,7 +13,7 @@ type Deal = { length: number; yearsLeft: number; salary: number; bonus: number; 
  * the old deal's. Chosen as the k whose straight line fits the recorded salaries (hit minus bonus share).
  */
 function fitRecorded(s: ScreenDeal, known?: number) {
-  const { length: L, yearsLeft: rem0, salary: S, bonus: B } = s.deal;
+  const { length: L, yearsLeft: rem0, bonus: B } = s.deal;
   const el0 = L - rem0;
   const shown = Math.min(s.hits.length, rem0);
   type Fit = { k: number; a: number; d: number; res: number };
@@ -33,7 +33,7 @@ function fitRecorded(s: ScreenDeal, known?: number) {
     let res = 0, tot = 0;
     for (const [x, y] of pts) { res += Math.abs(y - (a + d * x)); tot += Math.abs(y) + Bn; }
     // a negative salary can't be: that k can't be this deal's
-    if (pts.some(([x, y]) => y < -0.02 * Math.max(Bn, 1))) res += tot;
+    if (pts.some(([, y]) => y < -0.02 * Math.max(Bn, 1))) res += tot;
     if (k === known) asKnown = { k, a, d, res: res / tot };
     if (!best || res / tot < best.res - 0.005) best = { k, a, d, res: res / tot };
   }

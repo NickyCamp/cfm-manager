@@ -9,17 +9,6 @@ import { AutoRefresh } from "./AutoRefresh";
 
 export { TeamBadge };
 
-function TeamLink({ slug, team, showRecord = false }: { slug: string; team: Team | undefined; showRecord?: boolean }) {
-  if (!team) return <span className="team-link">TBD</span>;
-  return (
-    <Link className="team-link" href={`/l/${slug}/teams/${team.abbr.toLowerCase()}`}>
-      <TeamBadge team={team} size={24} />
-      <span>{team.city} {team.name}</span>
-      {showRecord && <span className="muted">{record(team)}</span>}
-    </Link>
-  );
-}
-
 export function PlayerLink({ slug, player }: { slug: string; player: Player | undefined }) {
   if (!player) return <span>Unknown</span>;
   if (player.archived) return <span title="No longer in the league">{player.first[0] ? `${player.first[0]}. ` : ""}{player.last}</span>;

@@ -17,7 +17,6 @@ type SeasonFile = { games: [string, number, string, string, number, string, numb
 
 const rows = (index as unknown as { players: IndexRow[] }).players;
 const match = rowMatcher(rows as unknown as Row[]);
-const realStatsUpdated = (index as unknown as { updated: string }).updated;
 
 const seasonFiles = new Map<number, Promise<SeasonFile>>();
 function seasonFile(year: number): Promise<SeasonFile> {

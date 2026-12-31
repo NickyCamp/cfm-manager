@@ -1,7 +1,7 @@
 // Read-side helpers over LeagueData: lookups, standings, schedules, box
 // scores, season totals and leaders. Pure functions; safe to call per request.
 
-import type { Game, LeagueData, Player, StatLine, Team, Week } from "./types";
+import type { Game, LeagueData, Player, StatLine, Team } from "./types";
 import { isCapSet, leagueCap, projectedLeagueCap } from "./cap";
 import { capUnknown } from "./format";
 import { projectPlayer } from "./projection";
@@ -44,11 +44,6 @@ export function defaultScoresWeek(d: LeagueData): { stage: number; week: number 
 
 export function gamesForWeek(d: LeagueData, stage: number, week: number): Game[] {
   return d.games.filter((g) => g.stage === stage && g.week === week);
-}
-
-function weeksWithGames(d: LeagueData): Week[] {
-  const have = new Set(d.games.filter((g) => g.home || g.away).map((g) => weekKey(g.stage, g.week)));
-  return d.weeks.filter((w) => have.has(weekKey(w.stage, w.week)));
 }
 
 export const record = (t: Team) => `${t.rec.w}-${t.rec.l}${t.rec.t ? `-${t.rec.t}` : ""}`;

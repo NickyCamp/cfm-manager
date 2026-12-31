@@ -30,7 +30,6 @@ export function buildAmnestyData(d: LeagueData) {
   });
   return { year: td.year, years: td.years, players, teams };
 }
-type AmnestyData = ReturnType<typeof buildAmnestyData>;
 
 /** Plan inputs for a player (hits/bonus/dead are already by season from this season on). */
 export const amnestyInput = (p: AmnestyPlayer) => ({ capHit: p.c.capHit, saves: p.c.saves, pen: p.c.pen, bonus: p.bonus, hits: p.hits, dead: p.dead, ub: p.ub, ps: p.ps });
