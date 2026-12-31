@@ -88,7 +88,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   const setOwner = (key: string, saved: number, v: number) => setOwners((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; });
   const setSkip = (key: string, saved: boolean | null, v: boolean | null) => setSkips((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; });
   const differs = view.verified ? rows.filter((p) => ownerOf(p.key, p.owner) !== p.auto) : [];
-  const useTracker = () => differs.forEach((p) => setOwner(p.key, p.owner, p.auto));
+  const acceptTracker = () => differs.forEach((p) => setOwner(p.key, p.owner, p.auto));
 
   const saveOrder = async () => {
     const skipsOut: Record<string, boolean> = {};
@@ -150,7 +150,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
               {differs.slice(0, 8).map((p) => <li key={p.key}>Pick {p.pick} (R{p.key[0]}, {abbr.get(p.orig)}&apos;s): tracker says {abbr.get(p.auto)}, this order says {abbr.get(ownerOf(p.key, p.owner))}</li>)}
               {differs.length > 8 && <li>and {differs.length - 8} more, marked in the rounds below</li>}
             </ul>
-            <button type="button" className="btn btn-quiet" onClick={useTracker}>Use the tracker&apos;s owners</button> <span className="muted small">then save to accept.</span>
+            <button type="button" className="btn btn-quiet" onClick={acceptTracker}>Use the tracker&apos;s owners</button> <span className="muted small">then save to accept.</span>
           </div>
         )}
         {view.rounds.map((r) => (

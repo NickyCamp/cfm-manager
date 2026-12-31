@@ -70,7 +70,7 @@ function forgetPosts(s: DraftState) {
 
 /** A channel replaced by a new one: what was posted in the old one is posted again in the new. Reminders and tags
  *  already sent stay sent, so nobody is pinged twice. */
-function useChannel(s: DraftState, key: Key, id: string) {
+function takeChannel(s: DraftState, key: Key, id: string) {
   if (s[key] && s[key] !== id) {
     if (key === "draftId") delete s.post;
     if (key === "skipsId") delete s.chart;
@@ -158,14 +158,14 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
     ids[ch.key] = String((r.data as { id: string }).id);
     made.push(`<#${ids[ch.key]}>`);
     // kept at once, so a channel made before a later failure is found again and locked
-    await patchDraft(deps, lg.id, (s) => { s.guildId = guildId; s.categoryId = categoryId; useChannel(s, ch.key, ids[ch.key]); });
+    await patchDraft(deps, lg.id, (s) => { s.guildId = guildId; s.categoryId = categoryId; takeChannel(s, ch.key, ids[ch.key]); });
   }
 
   const data = await deps.data(slug).catch(() => null);
   const done = await patchDraft(deps, lg.id, (s) => {
     s.guildId = guildId;
     s.categoryId = categoryId;
-    for (const ch of DRAFT_CHANNELS) useChannel(s, ch.key, ids[ch.key]);
+    for (const ch of DRAFT_CHANNELS) takeChannel(s, ch.key, ids[ch.key]);
     s.adopted = [...adopted].filter((id) => Object.values(ids).includes(id));
     s.open = true;
     s.rev = (s.rev ?? 0) + 1;
