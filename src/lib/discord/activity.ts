@@ -403,6 +403,8 @@ function line(d: LeagueData, g: Game, r: Rec, only?: Status): string {
   };
   const people = [who(a), who(h)].filter(Boolean).join(" · ");
   const match = `${a?.abbr ?? "?"} @ ${h?.abbr ?? "?"}`;
+  // one side of a played game, named: an admin's fix gave it that result
+  if (r.how === "played" && only) return `⚖️ ${a?.abbr ?? "?"} ${g.as} @ ${h?.abbr ?? "?"} ${g.hs} · ${people}`;
   if (r.how === "played") return `✅ ${label(a)} ${g.as} @ ${label(h)} ${g.hs} · ${Object.keys(r.by).length === 2 ? "both played" : `${people.replace(/^✅ /, "")}`}`;
   if (r.how === "disconnect") return `🔌 ${match} · disconnect, not replayed · ${people}`;
   if (r.how === "forced") return `⚖️ ${g.final && g.simmed === false ? `${a?.abbr ?? "?"} ${g.as} @ ${h?.abbr ?? "?"} ${g.hs}` : match} · ${forceText(d, g)} · ${people || "no user teams"}`;
@@ -1203,12 +1205,19 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     const rule = ruleFor(st, w);
     const only: Status | undefined = rule.played === rule.missed ? undefined : rule.missed ? "M" : "P";
     const setByAdmins = (g: Game, r: Rec) => { if (!only || Object.values(r.by).some((x) => x.s === only)) forced.push(line(d, g, r, only)); };
+    // where only misses count, a played game with a miss on it (an admin's fix) is listed with what admins set
+    const fixedMiss = (r: Rec) => only === "M" && Object.values(r.by).some((x) => x.s === "M");
     for (const g of games) {
       const prev = st.games[String(g.id)];
-      if ((prev?.how === "played" && !g.forced && !g.disconnect) || (prev?.how === "disconnect" && g.disconnect)) { if (prev.how === "played") nPlayed++; else setByAdmins(g, prev); continue; }
+      if ((prev?.how === "played" && !g.forced && !g.disconnect) || (prev?.how === "disconnect" && g.disconnect)) {
+        if (prev.how === "played") nPlayed++;
+        if (prev.how !== "played" || fixedMiss(prev)) setByAdmins(g, prev);
+        continue;
+      }
       const r = judge(d, g, st);
       st.games[String(g.id)] = r;
-      if (r.how === "played") { nPlayed++; assumed.push(`${label(d.teams.find((t) => t.id === g.away))} ${g.as} @ ${label(d.teams.find((t) => t.id === g.home))} ${g.hs}${g.simmed === true ? " · EA says simmed" : g.simmed == null ? " · EA didn't say" : ""}`); }
+      if (r.how === "played" && fixedMiss(r)) { nPlayed++; setByAdmins(g, r); }
+      else if (r.how === "played") { nPlayed++; assumed.push(`${label(d.teams.find((t) => t.id === g.away))} ${g.as} @ ${label(d.teams.find((t) => t.id === g.home))} ${g.hs}${g.simmed === true ? " · EA says simmed" : g.simmed == null ? " · EA didn't say" : ""}`); }
       else if (r.how === "forced" || r.how === "disconnect") setByAdmins(g, r);
       else if (r.how === "unknown") unknown.push(line(d, g, r));
       else if (rule.missed) missed.push(line(d, g, r));

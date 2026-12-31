@@ -1536,6 +1536,37 @@ test("misses only: a playoff game recorded with a miss isn't posted on its own, 
   await x.sync();
   assert.deepEqual(x.posts(), []);
   assert.match(totalsEdits(x).join(), /\(PIT\): 0 played · 2 missed/);
+
+  // the week's wrap-up names the miss: recorded before the advance, then (EA says simmed) only judged by the wrap-up itself
+  const fixedMissWrap = async (y: ReturnType<typeof tracked>, d: LeagueData) => {
+    y.clear();
+    y.use(d);
+    await y.sync();
+    return y.posts().filter((p) => p.includes("activity wrap-up")).join();
+  };
+  const both = { g3: { final: true }, g4: { final: true } };
+  const recorded = await fixedMissWrap(x, data(19, both));
+  const unrecorded = chosen("misses");
+  await unrecorded.sync();
+  edit(unrecorded, (s) => { (s.activity as ActivityState).admin = { fixes: [{ game: "3", year: 2027, team: "PIT", s: "M", at: force.at, by: "Commish" }] }; });
+  for (const wrap of [recorded, await fixedMissWrap(unrecorded, simmedAdvance(both))]) {
+    assert.match(wrap, /Set by admins\*\*\\n⚖️ PIT 17 @ CAR 21 · ❌ \w+ \(PIT\) missed/);
+    assert.doesNotMatch(wrap, /No misses this week|both played/);
+    // the game with the miss isn't also on the list of games with none
+    assert.doesNotMatch(wrap.split("No miss recorded (no /set)")[1] ?? "", /PIT/);
+  }
+});
+
+test("all: a played playoff game with a fixed miss is wrapped up as before", async () => {
+  const x = chosen("all");
+  await x.sync();
+  edit(x, (s) => { (s.activity as ActivityState).admin = { fixes: [{ game: "3", year: 2027, team: "PIT", s: "M", at: force.at, by: "Commish" }] }; });
+  x.clear();
+  x.use(simmedAdvance({ g3: { final: true }, g4: { final: true } }));
+  await x.sync();
+  const wrap = x.posts().filter((p) => p.includes("activity wrap-up")).join();
+  assert.doesNotMatch(wrap, /Set by admins/);
+  assert.match(wrap.split("Counted as played (no /set)")[1] ?? "", /PIT/);
 });
 
 test("misses only: a recount with no miss before or after it says nothing; one that takes a miss away is posted", async () => {
