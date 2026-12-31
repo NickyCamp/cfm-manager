@@ -68,6 +68,17 @@ function forgetPosts(s: DraftState) {
   if (s.recap) s.recap.posts = {};
 }
 
+/** A channel replaced by a new one: what was posted in the old one is posted again in the new. Reminders and tags
+ *  already sent stay sent, so nobody is pinged twice. */
+function useChannel(s: DraftState, key: Key, id: string) {
+  if (s[key] && s[key] !== id) {
+    if (key === "draftId") delete s.post;
+    if (key === "skipsId") delete s.chart;
+    if (key === "recapId" && s.recap) s.recap.posts = {};
+  }
+  s[key] = id;
+}
+
 export async function draftChannelsCmd(slug: string, remove: boolean, deps: SetupDeps = realDraftDeps()): Promise<string> {
   try {
     const lg = await deps.league(slug);
@@ -86,7 +97,17 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
   const lg = await deps.league(slug);
   if (!lg) return "Couldn't read the league just now; try again.";
   const saved = readDraft(lg.settings) ?? {};
-  const here = !saved.guildId || saved.guildId === guildId ? saved : {}; // ids from another server mean nothing here
+  // ids from another server mean nothing here: it starts over, and the new server's members are told the date
+  const moved = Boolean(saved.guildId && saved.guildId !== guildId);
+  const here: DraftState = moved ? {} : saved;
+  if (moved) {
+    const reset = await patchDraft(deps, lg.id, (s) => {
+      forgetPosts(s);
+      delete s.categoryId; delete s.draftId; delete s.skipsId; delete s.recapId; delete s.adopted;
+      s.guildId = guildId;
+    });
+    if (!reset.saved) return "Couldn't save the league's settings just now. Run /draftchannels again.";
+  }
   const list = await deps.dc("GET", `/guilds/${guildId}/channels`);
   if (!list.ok || !Array.isArray(list.data)) return `Discord said ${list.status} listing the server's channels.`;
   const chans = list.data as Chan[];
@@ -137,19 +158,14 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
     ids[ch.key] = String((r.data as { id: string }).id);
     made.push(`<#${ids[ch.key]}>`);
     // kept at once, so a channel made before a later failure is found again and locked
-    await patchDraft(deps, lg.id, (s) => { s.guildId = guildId; s.categoryId = categoryId; s[ch.key] = ids[ch.key]; });
+    await patchDraft(deps, lg.id, (s) => { s.guildId = guildId; s.categoryId = categoryId; useChannel(s, ch.key, ids[ch.key]); });
   }
 
   const data = await deps.data(slug).catch(() => null);
   const done = await patchDraft(deps, lg.id, (s) => {
-    if (s.guildId && s.guildId !== guildId) forgetPosts(s);
-    // a new channel: what was posted in the old one is posted again there
-    if (s.draftId !== ids.draftId) delete s.post;
-    if (s.skipsId !== ids.skipsId) delete s.chart;
-    if (s.recapId !== ids.recapId && s.recap) s.recap.posts = {};
     s.guildId = guildId;
     s.categoryId = categoryId;
-    Object.assign(s, ids);
+    for (const ch of DRAFT_CHANNELS) useChannel(s, ch.key, ids[ch.key]);
     s.adopted = [...adopted].filter((id) => Object.values(ids).includes(id));
     s.open = true;
     s.rev = (s.rev ?? 0) + 1;
