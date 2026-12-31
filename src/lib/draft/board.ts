@@ -55,7 +55,8 @@ export function buildBoard(d: LeagueData, o: { year: number; ledger: PickLedger 
     const owner = verified ? teams.get(verified.owners[key] ?? orig.id) ?? orig : auto;
     const cpu = !userRun.get(owner.id);
     const answer = o.state.answers?.[String(owner.id)]?.a;
-    const out = answer === "out" || (!attend && answer !== "in");
+    // with no date set yet, everyone is attending
+    const out = Boolean(o.state.at) && (answer === "out" || (!attend && answer !== "in"));
     const skip = verified?.skips[key] ?? null;
     // the admin's switch first; then what nobody can change (a simmed round, a computer team); then the answer
     const mark: Mark = skip === true ? "skip" : times[round - 1] === 0 ? "sim" : cpu ? "cpu" : skip === false ? "" : out ? "skip" : "";
