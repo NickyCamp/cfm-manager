@@ -72,7 +72,8 @@ export async function draftSyncCmd(i: Caller, lg: LinkedLeague, base: string, de
   const siteUser = who?.id ? await deps.siteUser(who.id).catch(() => null) : null;
   const r = await deps.request(lg.slug, { minGapMs: DRAFT_SYNC_GAP_MS, mode: "full", by: `discord:${who?.id || ""}`, userId: siteUser });
   if (!r.started) {
-    if (r.reason === "recent") return no(`A sync of **${lg.name}** was asked for in the last 2 minutes. It updates the draft channels when it finishes.`);
+    // "recent" covers a request whose dispatch failed too, so nothing is promised
+    if (r.reason === "recent") return no("A sync was requested less than 2 minutes ago. If it doesn't show up, run `/draftsync` again in 2 minutes.");
     if (r.reason === "not-configured") return no("On-demand syncing isn't set up on the site yet (GITHUB_DISPATCH_TOKEN), so the league syncs on its schedule.");
     return no("Couldn't start the sync. Try again in a few minutes.");
   }
@@ -115,6 +116,11 @@ async function draftStep(lg: LinkedLeague, startedAt: number, deps: DraftSyncDep
   }
   if (st.recap) {
     const posted = Object.values(st.recap.posts).filter((p) => p.id).length;
+    // an earlier draft's recap still going: its counts, and whether this export has a newer class
+    if (st.recap.apart) {
+      const waiting = data && !classArrived(data, st.base) ? " There's no new draft class in this export yet (EA doesn't export players while the draft is running): run `/draftsync` again once the draft is finished." : "";
+      return `${synced} The ${st.recap.apart} draft class is still being posted: ${posted} of ${st.recap.todo.length} teams so far, and the rest are tried again.${waiting}${notes}`;
+    }
     return `${synced} The draft class is in; ${posted} of ${st.recap.todo.length} teams are posted so far and the rest are tried again.${notes}`;
   }
   if (run.failed || run.busy) return `${synced} The draft channels aren't updated yet; they're tried again within a few minutes.${notes}`;

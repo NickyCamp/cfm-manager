@@ -472,7 +472,7 @@ async function sendRecap(ctx: Ctx): Promise<void> {
     const core = recapLine(t, newest);
     const sent = await postOnce(ctx, {
       channel, key: `recap|${cls}|${id}`, what: `${t.abbr}'s draft class`,
-      body: { content: `${mention(role)}${core}`, embeds: [rookiesEmbed(d, t, url, footer)], ...tagging(role) },
+      body: { content: `${mention(role)}${core}`, embeds: [rookiesEmbed(d, t, url, footer, st.recap!.apart)], ...tagging(role) },
       io: {
         get: (s) => s.recap?.posts[String(id)],
         set: (s, v) => { if (s.recap?.ea !== cls) return false; if (v) s.recap.posts[String(id)] = v; else delete s.recap.posts[String(id)]; },

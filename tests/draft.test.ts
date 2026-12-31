@@ -854,6 +854,24 @@ test("a date set while last draft's recap is still unfinished finishes that one 
   assert.equal(w.state().year, 2030);
 });
 
+test("an old recap that was stuck posts its own class, also once a newer class is in", async () => {
+  const w = await ready();
+  at(w, -200);
+  arrive(w.data);
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 99);
+  await run(w, "sync");
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  assert.equal(w.state().recap!.apart, 2029);
+  for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
+  w.fails.length = 0;
+  await run(w, "sync");
+  const post = w.messages("draftrecap").find((m) => m.content.includes("Buffalo") && m.content.includes("your 2029 draft class"))!;
+  assert.match(post.embeds![0].title!, /2029 draft class \(7\)/);
+  assert.match(post.embeds![0].description!, /Rookie5101\b/);
+  assert.doesNotMatch(post.embeds![0].description!, /Rookie9101\b/);
+});
+
 test("a later sync with a newer rookie year never posts a team twice", async () => {
   const w = await ready();
   w.fail((m, p, b) => m === "POST" && String(b.content).includes("Miami"), "timeout");

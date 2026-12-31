@@ -52,7 +52,8 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
       s.syncRequestedBy = opts.by;
       return s;
     });
-    if (!r.ok || !r.changed) return { started: false, reason: "recent", nextAt: now + opts.minGapMs };
+    // not saved is a failure; saved by someone else first is a recent request
+    if (!r.ok || !r.changed) return { started: false, reason: r.ok ? "recent" : "failed", nextAt: now + opts.minGapMs };
     const ok = await triggerSync(slug, opts.mode, conns);
     return ok ? { started: true } : { started: false, reason: "failed" };
   }

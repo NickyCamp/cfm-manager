@@ -1,6 +1,8 @@
 // /draftsync: who may run it, when, and what its reply says. A made-up league and server (tests/fixtures/draftWorld.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { createRequire } from "node:module";
 import { draftChannelsCmd, setDraftDate } from "../src/lib/discord/draft";
 import { DRAFT_SYNC_GAP_MS, draftSyncCmd, type DraftSyncDeps } from "../src/lib/discord/draftSync";
 import { isRunning, waitForRun, type SyncRun } from "../src/lib/sync";
@@ -49,19 +51,44 @@ function deps(w: World, o: { admin?: boolean; runs?: SyncRun[]; asked?: number; 
 const lg = (w: World) => w.lg as unknown as LinkedLeague;
 const send = (w: World, d: DraftSyncDeps) => draftSyncCmd(ADMIN, lg(w), "https://example.test", d);
 const finish = async (m: Awaited<ReturnType<typeof send>>) => (await m.followUp!())!.content!;
-const refused = (m: Awaited<ReturnType<typeof send>>) => { assert.equal(m.followUp, undefined); assert.equal(m.flags, 64); return m.content!; };
+/** What the real interactions route answers first to a command. The command's reply fills that answer in, so its
+ *  "only you can see this" comes from here: flags set on the reply afterwards change nothing. */
+async function deferred(name: string): Promise<unknown> {
+  // the work after the answer isn't run: only the answer is looked at
+  const server = createRequire(__filename)("next/server") as { after: (fn: () => unknown) => void };
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const was = process.env.DISCORD_PUBLIC_KEY, after = server.after;
+  process.env.DISCORD_PUBLIC_KEY = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  server.after = () => {};
+  try {
+    const { POST } = await import("../src/app/api/discord/interactions/route");
+    const body = JSON.stringify({ type: 2, id: "1", application_id: "2", token: "t", ...ADMIN, data: { name } });
+    const at = String(Math.floor(Date.now() / 1000));
+    const headers = { "x-signature-ed25519": sign(null, Buffer.from(at + body), privateKey).toString("hex"), "x-signature-timestamp": at };
+    return await (await POST(new Request("https://example.test/api/discord/interactions", { method: "POST", headers, body }))).json();
+  } finally {
+    server.after = after;
+    if (was === undefined) delete process.env.DISCORD_PUBLIC_KEY; else process.env.DISCORD_PUBLIC_KEY = was;
+  }
+}
+/** A refusal: no follow-up work, and seen only by who ran it. */
+const refused = async (m: Awaited<ReturnType<typeof send>>) => {
+  assert.equal(m.followUp, undefined);
+  assert.deepEqual(await deferred("draftsync"), { type: 5, data: { flags: 64 } });
+  return m.content!;
+};
 
 test("only a league admin can run it", async () => {
   const w = await world();
   const { d, calls } = deps(w, { admin: false });
-  assert.match(refused(await send(w, d)), /admin/);
+  assert.match(await refused(await send(w, d)), /admin/);
   assert.equal(calls.length, 0);
 });
 
 test("refused while the season is still going", async () => {
   const w = await world({ offseason: false });
   const { d, calls } = deps(w);
-  assert.match(refused(await send(w, d)), /opens when the playoffs are over/);
+  assert.match(await refused(await send(w, d)), /opens when the playoffs are over/);
   assert.equal(calls.length, 0);
 });
 
@@ -74,19 +101,19 @@ test("open once the Super Bowl is final, before the offseason shows", async () =
 test("refused until the bot has seen the league before the draft", async () => {
   const w = draftWorld();
   w.data.season.stage = 2;
-  assert.match(refused(await send(w, deps(w).d)), /draftchannels/);
+  assert.match(await refused(await send(w, deps(w).d)), /draftchannels/);
   // channels made before the league had any rookies to measure from
   w.lg.settings.draft = { guildId: "900000", draftId: "1", open: true };
-  assert.match(refused(await send(w, deps(w).d)), /before the draft/);
+  assert.match(await refused(await send(w, deps(w).d)), /before the draft/);
 });
 
 test("refused once this draft's class is posted, in the offseason and after it", async () => {
   const w = await world();
   await finish(await send(w, deps(w, { after: () => arrive(w.data) }).d));
-  assert.match(refused(await send(w, deps(w).d)), /2029 draft class is already posted/);
+  assert.match(await refused(await send(w, deps(w).d)), /2029 draft class is already posted/);
   w.data.season.stage = 0;
   w.data.season.year = 2029;
-  assert.match(refused(await send(w, deps(w).d)), /2029 draft class is already posted/);
+  assert.match(await refused(await send(w, deps(w).d)), /2029 draft class is already posted/);
 });
 
 test("still open after it while a class is in but not all posted", async () => {
@@ -104,7 +131,7 @@ test("still open after it while a class is in but not all posted", async () => {
 test("refused while a sync is running, and a run that died long ago doesn't count", async () => {
   const w = await world();
   const going = deps(w, { runs: [{ started_at: iso(w.now - 5 * MIN), finished_at: null, result: null }] });
-  assert.match(refused(await send(w, going.d)), /already running/);
+  assert.match(await refused(await send(w, going.d)), /already running/);
   assert.equal(going.calls.length, 0);
   const dead = deps(w, { runs: [{ started_at: iso(w.now - 60 * MIN), finished_at: null, result: null }] });
   assert.ok((await send(w, dead.d)).followUp);
@@ -115,7 +142,7 @@ test("allowed right after a /sync, whose 15 minutes don't apply; a second tap is
   const synced = deps(w, { runs: [{ started_at: iso(w.now - 3 * MIN), finished_at: iso(w.now - 1 * MIN), result: "synced" }] });
   assert.ok((await send(w, synced.d)).followUp);
   assert.deepEqual(synced.calls.map((c) => [c.minGapMs, c.mode, c.by]), [[DRAFT_SYNC_GAP_MS, "full", "discord:a1"]]);
-  assert.match(refused(await send(w, deps(w, { asked: w.now - MIN }).d)), /last 2 minutes/);
+  assert.match(await refused(await send(w, deps(w, { asked: w.now - MIN }).d)), /^A sync was requested less than 2 minutes ago\. If it doesn.t show up, run `\/draftsync` again in 2 minutes\.$/);
 });
 
 test("the class found: it is posted and the reply says how many teams", async () => {
@@ -188,4 +215,23 @@ test("waiting for a run: it polls until that run finishes, and gives up at the d
   assert.deepEqual(asked, [995_000, 995_000, 995_000, 995_000]);
   assert.equal(await waitForRun("L1", 1_000_000, now + MIN, io), null);
   assert.equal(isRunning(null), false);
+});
+
+test("the route's answer is public for a public command, so the check above can tell the two apart", async () => {
+  assert.deepEqual(await deferred("sync"), { type: 5, data: {} });
+});
+
+test("an earlier draft's recap still posting is named, and isn't called the new class", async () => {
+  const w = await world();
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 99);
+  arrive(w.data);
+  const { runDraft } = await import("../src/lib/discord/draftRun");
+  await runDraft("test", { from: "sync" }, w.deps);
+  w.data.season.year = 2029;
+  await setDraftDate("test", "3/20/2030", "8pm", w.deps);
+  assert.equal(w.state().recap!.apart, 2029);
+  const text = await finish(await send(w, deps(w, { result: "unchanged" }).d));
+  assert.match(text, /The 2029 draft class is still being posted: 0 of 8 teams so far/);
+  assert.match(text, /no new draft class in this export yet/);
+  assert.doesNotMatch(text, /draft class is in/);
 });

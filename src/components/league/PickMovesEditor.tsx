@@ -60,8 +60,9 @@ export function PickMovesEditor({ slug, years, teams, owners, moves, trades, onS
           {teams.filter((t) => t.id !== owner).map((t) => <option key={t.id} value={t.id}>{t.abbr}</option>)}
         </select>
         {dest > 0 && <TradeChoice trades={between} value={chosen?.key ?? ""} onChange={setTrade} label={`Which trade sent it to ${abbr(dest)}?`} />}
-        <input aria-label="Note" placeholder="Note (optional)" value={note} maxLength={80} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 180 }} />
-        <button type="button" className="btn" disabled={busy || !dest} onClick={async () => { if (await send({ action: "add", y, r, o, to: dest, note, trade: chosen?.key ?? "" })) { setNote(""); setTo(0); setTrade(""); } }}>{busy ? "Saving…" : "Record"}</button>
+        {/* a pick put on a trade has nowhere to keep a note */}
+        {!chosen && <input aria-label="Note" placeholder="Note (optional)" value={note} maxLength={80} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 180 }} />}
+        <button type="button" className="btn" disabled={busy || !dest} onClick={async () => { if (await send({ action: "add", y, r, o, to: dest, note: chosen ? "" : note, trade: chosen?.key ?? "" })) { setNote(""); setTo(0); setTrade(""); } }}>{busy ? "Saving…" : "Record"}</button>
         {msg && <span className="small neg">{msg}</span>}
       </div>
 

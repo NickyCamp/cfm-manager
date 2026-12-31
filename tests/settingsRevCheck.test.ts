@@ -63,3 +63,28 @@ test("once the check works, writes go through, guarded", async () => {
   assert.equal(r.ok, true);
   assert.deepEqual(w.row.settings, { kept: 1, added: 1 });
 });
+
+test("a sync request whose claim can't be saved says it failed, not that one was just asked for", async () => {
+  const was = process.env.GITHUB_DISPATCH_TOKEN, real = globalThis.fetch;
+  process.env.GITHUB_DISPATCH_TOKEN = "test-token";
+  let dispatched = 0;
+  globalThis.fetch = (async () => { dispatched++; return new Response(null, { status: 204 }); }) as typeof fetch;
+  const w = fakeLeagues("b", {});
+  w.hooks.fail = (op) => op.kind === "update";
+  const none = () => {
+    const q: Record<string, unknown> = {};
+    for (const m of ["select", "eq", "order", "limit"]) q[m] = () => q;
+    q.maybeSingle = async () => ({ data: null, error: null });
+    return q;
+  };
+  const leagues = w.client() as { from: (t: string) => unknown };
+  standInSupabaseAdmin({ from: (t: string) => (t === "leagues" ? leagues.from(t) : none()) });
+  try {
+    const { result } = await logged(() => requestSync("b", { minGapMs: 60_000, mode: "full", by: "test" }));
+    assert.equal(result.reason, "failed");
+    assert.deepEqual([result.started, w.writes, dispatched], [false, 0, 0]);
+  } finally {
+    globalThis.fetch = real;
+    if (was === undefined) delete process.env.GITHUB_DISPATCH_TOKEN; else process.env.GITHUB_DISPATCH_TOKEN = was;
+  }
+});
