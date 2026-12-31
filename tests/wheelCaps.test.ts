@@ -211,6 +211,10 @@ test("a new wheel is unticked unless ticked, a draft's box can change, and a pos
   assert.ok(!off.ok && off.code === "locked");
   assert.match(off.error, /can't change\. Nothing was saved/);
   assert.equal(await read(id), true);
+  // refused before anything is sent to the database (which refuses it too: wheelCapsSql.test.ts)
+  const unsent = { ...w.db, saveWheel: async (): Promise<never> => { throw new Error("sent to the database"); } };
+  const early = await updateWheel(unsent, id, { title: "Spin", useByWeek: 9, storeCaps: false }, ADMIN, w.season);
+  assert.ok(!early.ok && early.code === "locked");
   assert.ok((await save(true)).ok);
   assert.ok((await save()).ok);
   assert.equal(await read(id), true);
