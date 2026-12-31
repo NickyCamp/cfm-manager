@@ -9,7 +9,10 @@ import {
 import { parseEasternWhen } from "../kickoff";
 import { loadPickLedger } from "../league/pickLedgerLoad";
 import type { PickLedger, PickMove } from "../league/picks";
-import { getLeagueData } from "../league/load";
+import { getLeagueData, getLeagueHistory } from "../league/load";
+import { tradeKey, type TradePicks, type TxEvent } from "../league/history";
+import { attachPicks, syncedTrades, type Attach, type Attached, type SyncedTrade } from "../draft/tradeAttach";
+import { notePicksAdded } from "./tradePicksNote";
 import type { LeagueData, Team } from "../league/types";
 import { updateLeagueSettings } from "../leagueSettings";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
@@ -36,6 +39,7 @@ export const realDraftDeps = (): SetupDeps => ({
   league: leagueBySlugStrict,
   update: updateLeagueSettings,
   data: getLeagueData,
+  history: async (slug) => (await getLeagueHistory(slug))?.events ?? null,
   ledger: loadPickLedger,
   linked: async (leagueId, discordId) => {
     const [{ userForDiscord }, { teamsOfUser }] = await Promise.all([import("../tickets"), import("../marketStore")]);
@@ -343,7 +347,38 @@ export async function saveDraftSettings(slug: string, input: SettingsInput, deps
 
 // ---------- the pick order ----------
 
-export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown };
+/** `attach`: pick key → the synced trade a changed owner came from. */
+export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; seenAt?: unknown; attach?: unknown };
+
+/** Posts the #trades note for each trade that was given picks. */
+async function noteTrades(slug: string, settings: unknown, d: LeagueData, events: TxEvent[], tradePicks: TradePicks, keys: string[], deps: DraftDeps): Promise<void> {
+  for (const key of keys) {
+    await notePicksAdded({ slug, settings, d, trade: events.filter((e) => e.kind === "trade" && !e.deal && tradeKey(e) === key), picks: tradePicks[key] ?? {}, send: (m, p, b) => deps.dc(m, p, b) });
+  }
+}
+
+/** A pick trade fix made on a trade itself (the Pick trades section): the pick is added to that trade's picks. */
+export async function savePickOnTrade(slug: string, input: { y: unknown; r: unknown; o: unknown; to: unknown; trade: unknown }, deps: DraftDeps = realDraftDeps()): Promise<Changed> {
+  const no = (message: string): Changed => ({ ok: false, message });
+  const [lg, data, events] = await Promise.all([deps.league(slug), rosterData(slug, deps), deps.history(slug).catch(() => null)]);
+  if (!lg || !data) return no("Couldn't read the league just now; try again.");
+  if (!events) return no("Couldn't read the transaction log just now, so nothing was saved.");
+  const list = [{ y: Number(input.y), r: Number(input.r), o: Number(input.o), to: Number(input.to), trade: String(input.trade ?? "") }];
+  let problem = "", added: Extract<Attached, { ok: true }> | null = null;
+  const done = await patchDraft(deps, lg.id, (_st, s) => {
+    problem = "";
+    const r = attachPicks({ d: data, events, tradePicks: (s.tradePicks as TradePicks | undefined) ?? {}, moves: (s.pickMoves as PickMove[] | undefined) ?? [], list });
+    if (!r.ok) { problem = r.error; return false; }
+    if (!r.trades.length) { problem = "That team already has this pick."; return false; }
+    added = r;
+    s.tradePicks = r.tradePicks;
+  });
+  if (problem) return no(problem);
+  const a = added as Extract<Attached, { ok: true }> | null;
+  if (!done.applied || !a) return no("Couldn't save just now; try again.");
+  await noteTrades(slug, lg.settings, data, events, a.tradePicks, a.trades, deps);
+  return { ok: true, message: "Added to the trade's picks." };
+}
 
 /** Saves the order an admin has checked: every pick's owner and Skip switch at once. The board uses it from then on. */
 export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: string; name: string }, deps: DraftDeps = realDraftDeps()): Promise<Changed> {
@@ -365,20 +400,42 @@ export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: 
     if (!goodKey(k) || typeof v !== "boolean") return no("One of the skips isn't valid. Reload the page.");
     skips[k] = v;
   }
+  const attach: Attach[] = [];
+  for (const [k, v] of Object.entries((input.attach && typeof input.attach === "object" ? input.attach : {}) as Record<string, unknown>)) {
+    const to = (input.owners as Record<string, unknown>)[k];
+    if (!goodKey(k) || typeof v !== "string" || typeof to !== "number") return no("One of the trade choices isn't valid. Reload the page. Nothing was saved.");
+    const [r, o] = k.split("-").map(Number);
+    if (v) attach.push({ y: year, r, o, to, trade: v });
+  }
+  const events = attach.length ? await deps.history(slug).catch(() => null) : [];
+  if (!events) return no("Couldn't read the transaction log just now, so nothing was saved.");
   const seenAt = typeof input.seenAt === "string" ? input.seenAt : "";
-  let stale = false;
-  const done = await patchDraft(deps, lg.id, (s) => {
+  let stale = false, problem = "", added: Extract<Attached, { ok: true }> | null = null;
+  const done = await patchDraft(deps, lg.id, (s, settings) => {
     // another admin saved while this page was open
     stale = (s.verified?.year === year ? s.verified.at : "") !== seenAt;
     if (stale) return false;
+    // the trades and the order go in one write: all of it, or none
+    problem = "";
+    added = null;
+    if (attach.length) {
+      const r = attachPicks({ d: data, events, tradePicks: (settings.tradePicks as TradePicks | undefined) ?? {}, moves: (settings.pickMoves as PickMove[] | undefined) ?? [], list: attach });
+      if (!r.ok) { problem = r.error; return false; }
+      added = r;
+      settings.tradePicks = r.tradePicks;
+    }
     s.verified = { year, by: by.id, name: by.name, at: new Date(deps.now()).toISOString(), owners, skips };
     s.year = year;
     s.rev = (s.rev ?? 0) + 1;
   });
   if (stale) return no("Someone else saved the order since you opened this page. Reload it and check again.");
-  if (!done.saved) return no("Couldn't save the order just now; try again.");
+  if (problem) return no(`${problem} Nothing was saved.`);
+  if (!done.saved) return no("Couldn't save the order just now; try again. Nothing was saved.");
+  const a = added as Extract<Attached, { ok: true }> | null;
+  if (a) await noteTrades(slug, lg.settings, data, events, a.tradePicks, a.trades, deps);
   const run = await runDraft(slug, { from: "admin" }, deps);
-  return { ok: true, message: `Order saved and verified.${done.st.skipsId ? " #draftskips is updated." : ""}${notes(run)}` };
+  const trades = a?.trades.length ? ` Picks added to ${a.trades.length === 1 ? "1 trade" : `${a.trades.length} trades`}.` : "";
+  return { ok: true, message: `Order saved and verified.${trades}${done.st.skipsId && run.done?.includes("the draft board") ? " #draftskips is updated." : ""}${notes(run)}` };
 }
 
 // ---------- the buttons ----------
@@ -481,6 +538,8 @@ export type DraftView = {
   trackerDown: boolean;
   /** picks the trade tracker would give to someone else than the saved order */
   changes: number;
+  /** The trades the syncs found, newest first: what a changed pick can be attached to. */
+  trades: SyncedTrade[];
   /** The pick tracker, for the Pick trades section. Null: it couldn't be read. */
   tracker: { years: number[]; owners: Record<string, number>; notes: string[]; moves: { id: string; text: string; src: string; note: string; by: string; at: string }[] } | null;
   rounds: { round: number; time: string; picks: { key: string; pick: number; orig: number; owner: number; auto: number; user: string; mark: Mark; skip: boolean | null }[] }[];
@@ -552,6 +611,7 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     teams: [...data.teams].sort((a, b) => a.abbr.localeCompare(b.abbr)).map((t) => ({ id: t.id, abbr: t.abbr })),
     verified: board.verified ? { name: board.verified.name, at: board.verified.at } : null,
     trackerDown: ledger === null,
+    trades: syncedTrades(data, (await deps.history(slug).catch(() => null)) ?? [], (lg.settings as { tradePicks?: TradePicks }).tradePicks ?? {}),
     tracker: ledger ? trackerPanel(data, ledger, (lg.settings as { pickMoves?: PickMove[] }).pickMoves ?? []) : null,
     changes: ledger ? trackerChanges(board).length : 0,
     rounds: board.rounds.map((picks, i) => ({

@@ -11,6 +11,7 @@ import {
   classArrived, clearPage, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
   type DraftState, type Slot,
 } from "../draft/state";
+import type { TxEvent } from "../league/history";
 import type { PickLedger } from "../league/picks";
 import type { LeagueData, Team } from "../league/types";
 import { readActivity, userRunTeam } from "./activity";
@@ -30,6 +31,8 @@ export type DraftDeps = {
   league(slug: string): Promise<LinkedLeague | null>;
   update(leagueId: string, mutate: (s: Record<string, unknown>) => Record<string, unknown> | null): Promise<{ ok: boolean; error?: string }>;
   data(slug: string): Promise<LeagueData | null>;
+  /** The league's transaction log, or null when it can't be read. */
+  history: (slug: string) => Promise<TxEvent[] | null>;
   /** null: the pick tracker can't be trusted right now. */
   ledger(slug: string, d: LeagueData, settings: Record<string, unknown>): Promise<PickLedger | null>;
   /** The teams (abbreviations) this Discord user runs by their linked site account; throws when it can't be checked. */
@@ -61,12 +64,12 @@ const idOf = (r: DcReply) => String((r.data as { id?: unknown } | null)?.id ?? "
 const unix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 /** Changes the draft state on a fresh read of the settings. `fn` returning false leaves them alone. */
-export async function patchDraft(deps: Pick<DraftDeps, "update">, leagueId: string, fn: (st: DraftState) => boolean | void): Promise<{ saved: boolean; applied: boolean; st: DraftState }> {
+export async function patchDraft(deps: Pick<DraftDeps, "update">, leagueId: string, fn: (st: DraftState, settings: Record<string, unknown>) => boolean | void): Promise<{ saved: boolean; applied: boolean; st: DraftState }> {
   let applied = false;
   let st: DraftState = {};
   const r = await deps.update(leagueId, (s) => {
     st = structuredClone(readDraft(s) ?? {});
-    applied = fn(st) !== false;
+    applied = fn(st, s) !== false;
     if (!applied) return null;
     s.draft = st;
     return s;

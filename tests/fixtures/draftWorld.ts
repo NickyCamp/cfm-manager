@@ -5,6 +5,7 @@ import type { DraftState } from "../../src/lib/draft/state";
 import type { Board } from "../../src/lib/draft/board";
 import type { FileUpload } from "../../src/lib/discord/api";
 import type { PickLedger } from "../../src/lib/league/picks";
+import type { TxEvent } from "../../src/lib/league/history";
 import type { LeagueData, Player } from "../../src/lib/league/types";
 import { standingsLeague } from "./standingsLeague";
 
@@ -56,6 +57,8 @@ export function draftWorld(settings: Record<string, unknown> = {}) {
     linked: {} as Record<string, string[]>,
     trades: new Map<string, { owner: number; y?: number; r?: number; o?: number }>(),
     notes: [] as string[],
+    /** The league's transaction log (null: it can't be read). */
+    log: [] as TxEvent[] | null,
     trackerDown: false,
     drawn: [] as Board[],
     calls: [] as string[],
@@ -148,6 +151,7 @@ export function draftWorld(settings: Record<string, unknown> = {}) {
       return { ok: true };
     },
     data: async () => w.data,
+    history: async () => w.log,
     ledger: async () => (w.trackerDown ? null : ({ years: [2029, 2030], picks: w.trades, notes: w.notes } as unknown as PickLedger)),
     linked: async (_league, discordId) => w.linked[discordId] ?? [],
     lock: async (_id, busy, fn) => (w.busy ? busy : fn()),

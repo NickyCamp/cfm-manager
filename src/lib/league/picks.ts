@@ -75,7 +75,7 @@ export function parsePickText(s: string): { y?: number; r: number; n?: number; v
  * The one team a name in a pick text points at (abbreviation, "City Nickname", nickname or city, each only when it
  * matches exactly one team), or undefined when it matches none or several (an old abbreviation, "New York").
  */
-function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
+export function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
   const k = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (!k) return undefined;
   const tries: ((t: Pick<Team, "id" | "abbr" | "city" | "name">) => string)[] = [(t) => t.abbr, (t) => `${t.city} ${t.name}`, (t) => t.name, (t) => t.city];

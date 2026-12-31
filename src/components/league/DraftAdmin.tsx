@@ -4,6 +4,7 @@
 // Pick edits stay on this page until "Save and verify order"; nothing redraws before that.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PickMovesEditor } from "./PickMovesEditor";
+import { TradeChoice } from "./TradeChoice";
 import type { DraftView } from "@/lib/discord/draft";
 import { clockText, PICK_MAX, PICK_STEP, ROUNDS, whenET } from "@/lib/draft/state";
 
@@ -21,6 +22,8 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   // only what has been changed on this page, so a reload after another save keeps it
   const [owners, setOwners] = useState<Record<string, number>>({});
   const [skips, setSkips] = useState<Record<string, boolean | null>>({});
+  // pick → the synced trade its new owner came from
+  const [attach, setAttach] = useState<Record<string, string>>({});
   // picks filled in by "Use the tracker's owners", not yet saved
   const fromTracker = useRef(new Set<string>());
   const [date, setDate] = useState("");
@@ -94,7 +97,8 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   const rows = view.rounds.flatMap((r) => r.picks);
   const ownerOf = (key: string, saved: number) => owners[key] ?? saved;
   const skipOf = (key: string, saved: boolean | null) => (key in skips ? skips[key] : saved);
-  const setOwner = (key: string, saved: number, v: number) => { fromTracker.current.delete(key); setOwners((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; }); };
+  const dropTrade = (key: string) => setAttach((o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key)));
+  const setOwner = (key: string, saved: number, v: number) => { fromTracker.current.delete(key); dropTrade(key); setOwners((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; }); };
   const setSkip = (key: string, saved: boolean | null, v: boolean | null) => setSkips((o) => { const n = { ...o }; if (v === saved) delete n[key]; else n[key] = v; return n; });
   const compare = Boolean(view.verified) && !view.trackerDown;
   const differs = compare ? rows.filter((p) => ownerOf(p.key, p.owner) !== p.auto) : [];
@@ -103,8 +107,9 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   const saveOrder = async () => {
     const skipsOut: Record<string, boolean> = {};
     for (const p of rows) { const s = skipOf(p.key, p.skip); if (s !== null) skipsOut[p.key] = s; }
-    const done = await send("order", { action: "order", year: view.year, seenAt: view.verified?.at ?? "", owners: Object.fromEntries(rows.map((p) => [p.key, ownerOf(p.key, p.owner)])), skips: skipsOut });
-    if (done) { setOwners({}); setSkips({}); }
+    const attachOut = Object.fromEntries(rows.filter((p) => attach[p.key] && p.key in owners && owners[p.key] !== p.auto).map((p) => [p.key, attach[p.key]]));
+    const done = await send("order", { action: "order", year: view.year, seenAt: view.verified?.at ?? "", owners: Object.fromEntries(rows.map((p) => [p.key, ownerOf(p.key, p.owner)])), skips: skipsOut, attach: attachOut });
+    if (done) { setOwners({}); setSkips({}); setAttach({}); }
   };
 
   const saveSettings = () => send("settings", {
@@ -189,6 +194,10 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
                     <span className="draft-detail muted small">
                       {[owner !== p.orig && `via ${abbr.get(p.orig)}`, edited ? "save to update" : p.mark !== "cpu" && p.user, !view.trackerDown && owner !== p.auto && `tracker: ${abbr.get(p.auto)}`].filter(Boolean).join(" · ")}
                     </span>
+                    {p.key in owners && !view.trackerDown && owner !== p.auto && (
+                      <TradeChoice trades={view.trades.filter((t) => t.teams.includes(p.auto) && t.teams.includes(owner))} value={attach[p.key] ?? ""}
+                        onChange={(v) => setAttach((o) => ({ ...o, [p.key]: v }))} label={`Pick ${p.pick}: which trade?`} />
+                    )}
                   </li>
                 );
               })}
@@ -197,14 +206,14 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
         ))}
         <div className="draft-save">
           <button type="button" className="btn" disabled={busy !== null || view.trackerDown} onClick={() => void saveOrder()}>{busy === "order" ? "Saving…" : "Save and verify order"}</button>
-          {dirty > 0 && <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => { setOwners({}); setSkips({}); }}>Discard changes</button>}
+          {dirty > 0 && <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => { setOwners({}); setSkips({}); setAttach({}); }}>Discard changes</button>}
           <span className="muted small">{dirty > 0 ? `${dirty} unsaved change${dirty === 1 ? "" : "s"}` : "No unsaved changes"}</span>
         </div>
         {note("order")}
       </section>
 
       {view.tracker ? (
-        <PickMovesEditor slug={slug} years={view.tracker.years} teams={view.teams} owners={view.tracker.owners} moves={view.tracker.moves} onSaved={() => void load()}>
+        <PickMovesEditor slug={slug} years={view.tracker.years} teams={view.teams} owners={view.tracker.owners} moves={view.tracker.moves} trades={view.trades} onSaved={() => void load()}>
           {view.tracker.notes.length > 0 && (
             <div className="notice">
               <p><strong>Check these</strong></p>

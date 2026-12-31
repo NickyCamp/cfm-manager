@@ -1,14 +1,17 @@
 "use client";
 // Commissioners record a pick changing hands (or undo one) for the pick tracker.
 import { useState } from "react";
+import { TradeChoice } from "./TradeChoice";
+import type { SyncedTrade } from "@/lib/draft/tradeAttach";
 
 const ROUNDS = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 type Move = { id: string; text: string; src: string; note: string; by: string; at: string };
 
-export function PickMovesEditor({ slug, years, teams, owners, moves, onSaved, children }: {
+export function PickMovesEditor({ slug, years, teams, owners, moves, trades, onSaved, children }: {
   slug: string; years: number[]; teams: { id: number; abbr: string }[]; owners: Record<string, number>; moves: Move[];
-  onSaved: () => void; children?: React.ReactNode;
+  trades: SyncedTrade[]; onSaved: () => void; children?: React.ReactNode;
 }) {
+  const [trade, setTrade] = useState("");
   const [y, setY] = useState(years[0]);
   const [r, setR] = useState(1);
   const [o, setO] = useState(teams[0]?.id ?? 0);
@@ -20,6 +23,9 @@ export function PickMovesEditor({ slug, years, teams, owners, moves, onSaved, ch
   // The pick can be with someone else by now (after a refresh): a chosen team that already holds it is not a choice.
   const dest = to === owner ? 0 : to;
   const abbr = (id: number) => teams.find((t) => t.id === id)?.abbr || "?";
+  const between = dest ? trades.filter((t) => t.teams.includes(owner) && t.teams.includes(dest)) : [];
+  // a choice made for other teams doesn't carry over
+  const chosen = between.find((t) => t.key === trade);
 
   const send = async (body: Record<string, unknown>) => {
     setBusy(true); setMsg("");
@@ -53,10 +59,13 @@ export function PickMovesEditor({ slug, years, teams, owners, moves, onSaved, ch
           <option value={0}>to team…</option>
           {teams.filter((t) => t.id !== owner).map((t) => <option key={t.id} value={t.id}>{t.abbr}</option>)}
         </select>
+        {dest > 0 && <TradeChoice trades={between} value={chosen?.key ?? ""} onChange={setTrade} label={`Which trade sent it to ${abbr(dest)}?`} />}
         <input aria-label="Note" placeholder="Note (optional)" value={note} maxLength={80} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 180 }} />
-        <button type="button" className="btn" disabled={busy || !dest} onClick={async () => { if (await send({ action: "add", y, r, o, to: dest, note })) { setNote(""); setTo(0); } }}>{busy ? "Saving…" : "Record"}</button>
+        <button type="button" className="btn" disabled={busy || !dest} onClick={async () => { if (await send({ action: "add", y, r, o, to: dest, note, trade: chosen?.key ?? "" })) { setNote(""); setTo(0); setTrade(""); } }}>{busy ? "Saving…" : "Record"}</button>
         {msg && <span className="small neg">{msg}</span>}
       </div>
+
+      <p className="small muted">A pick put on a trade shows on the Transactions tab, where the trade&apos;s picks can be edited or removed.</p>
 
       {moves.length > 0 && (
         <>
