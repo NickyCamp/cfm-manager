@@ -27,7 +27,7 @@ export async function recordTradePicks(proposals: TradeChannels["proposals"], pr
       return s;
     });
     // this trade isn't looked for again, so the commissioner has to know
-    if (!r.ok) { log("- Pick tracker: picks couldn't be saved; record them on the Draft picks page."); return null; }
+    if (!r.ok) { log("- Pick tracker: picks couldn't be saved; record them under Admin, Draft on the site."); return null; }
     if (n) log(`- Pick tracker: picks from ${n} approved trade${n === 1 ? "" : "s"} recorded.`);
     return r.settings;
   } catch (e) {

@@ -3,6 +3,7 @@
 // the reminders and what has been posted. The same draft the Discord channels show (src/lib/discord/draft.ts).
 // Pick edits stay on this page until "Save and verify order"; nothing redraws before that.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PickMovesEditor } from "./PickMovesEditor";
 import type { DraftView } from "@/lib/discord/draft";
 import { clockText, PICK_MAX, PICK_STEP, ROUNDS, whenET } from "@/lib/draft/state";
 
@@ -201,6 +202,22 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
         </div>
         {note("order")}
       </section>
+
+      {view.tracker ? (
+        <PickMovesEditor slug={slug} years={view.tracker.years} teams={view.teams} owners={view.tracker.owners} moves={view.tracker.moves} onSaved={() => void load()}>
+          {view.tracker.notes.length > 0 && (
+            <div className="notice">
+              <p><strong>Check these</strong></p>
+              <ul>{view.tracker.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+            </div>
+          )}
+        </PickMovesEditor>
+      ) : (
+        <section className="panel mk-setup">
+          <h3>Pick trades</h3>
+          <p className="notice error">Couldn&apos;t load pick trades right now. Reload to try again.</p>
+        </section>
+      )}
 
       <section className="panel mk-setup">
         <h3>Settings</h3>

@@ -54,7 +54,8 @@ export function draftWorld(settings: Record<string, unknown> = {}) {
     roles: [{ id: MEMBER_ROLE, name: "LeagueMember" }, ...data.teams.slice(0, 8).map((t) => ({ id: `7001${t.id}`, name: t.name }))],
     members: {} as Record<string, string[]>,
     linked: {} as Record<string, string[]>,
-    trades: new Map<string, { owner: number }>(),
+    trades: new Map<string, { owner: number; y?: number; r?: number; o?: number }>(),
+    notes: [] as string[],
     trackerDown: false,
     drawn: [] as Board[],
     calls: [] as string[],
@@ -147,7 +148,7 @@ export function draftWorld(settings: Record<string, unknown> = {}) {
       return { ok: true };
     },
     data: async () => w.data,
-    ledger: async () => (w.trackerDown ? null : ({ picks: w.trades } as unknown as PickLedger)),
+    ledger: async () => (w.trackerDown ? null : ({ years: [2029, 2030], picks: w.trades, notes: w.notes } as unknown as PickLedger)),
     linked: async (_league, discordId) => w.linked[discordId] ?? [],
     lock: async (_id, busy, fn) => (w.busy ? busy : fn()),
     draw: async (board) => {

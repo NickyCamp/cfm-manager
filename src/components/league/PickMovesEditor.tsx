@@ -1,15 +1,14 @@
 "use client";
 // Commissioners record a pick changing hands (or undo one) for the pick tracker.
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 
 const ROUNDS = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 type Move = { id: string; text: string; src: string; note: string; by: string; at: string };
 
-export function PickMovesEditor({ slug, years, teams, owners, moves }: {
+export function PickMovesEditor({ slug, years, teams, owners, moves, onSaved, children }: {
   slug: string; years: number[]; teams: { id: number; abbr: string }[]; owners: Record<string, number>; moves: Move[];
+  onSaved: () => void; children?: React.ReactNode;
 }) {
-  const router = useRouter();
   const [y, setY] = useState(years[0]);
   const [r, setR] = useState(1);
   const [o, setO] = useState(teams[0]?.id ?? 0);
@@ -29,13 +28,16 @@ export function PickMovesEditor({ slug, years, teams, owners, moves }: {
     const j = (await res.json().catch(() => ({}))) as { error?: string };
     setBusy(false);
     if (!res.ok) { setMsg(j.error || "Couldn't save."); return false; }
-    router.refresh();
+    onSaved();
     return true;
   };
 
   return (
     <section className="panel">
-      <h3 style={{ marginTop: 0 }}>Record a pick move</h3>
+      <h3 style={{ marginTop: 0 }}>Pick trades</h3>
+      <p className="small muted" style={{ marginTop: 0 }}>Fixes here change the pick tracker. The saved pick order above only changes when you save it.</p>
+      {children}
+      <h4>Record a pick move</h4>
       <p className="small muted" style={{ marginTop: 0 }}>
         For a pick trade the site couldn&apos;t see (made in Madden without an approved proposal, or a synced trade&apos;s picks), or to fix the tracker.
         Synced trades can also get their picks on the Transactions tab (Add picks on the trade).

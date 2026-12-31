@@ -2086,13 +2086,13 @@ function picksEmbed(d: LeagueData, l: PickLedger, t: Team | null, year: number |
       const out = gone.filter((p) => p.y === y).map((p) => `~~${R[p.r]}~~ → ${abbr(p.owner)}`);
       return { name: `${y} draft (${held.filter((p) => p.y === y).length} picks)`, value: [own.length ? `Own: ${own.map((r) => R[r]).join(", ")}` : "None of its own", ...extra, ...out].join("\n").slice(0, 1024), inline: true };
     });
-    return { title: `${t.city} ${t.name}: draft picks`, url: url(`/picks?team=${t.abbr.toLowerCase()}`), color: hexColor(t.primary), fields, footer };
+    return { title: `${t.city} ${t.name}: draft picks`, url: url(`/draft?team=${t.abbr.toLowerCase()}`), color: hexColor(t.primary), fields, footer };
   }
   const moved = [...l.picks.values()].filter((p) => years.includes(p.y) && p.owner !== p.o).sort((a, b) => a.y - b.y || a.r - b.r || abbr(a.o).localeCompare(abbr(b.o)));
   const lines = moved.map((p) => `${p.y} ${R[p.r]} (${abbr(p.o)}) → **${abbr(p.owner)}**`);
   return {
     title: "Draft picks that changed hands",
-    url: url("/picks"),
+    url: url("/draft"),
     description: (lines.length ? lines.join("\n") : "No picks have changed hands in these drafts.").slice(0, 4000),
     fields: l.notes.length ? [{ name: "⚠️ For a commissioner to check", value: l.notes.slice(0, 5).map((n) => `• ${n}`).join("\n").slice(0, 1024) }] : [],
     footer: { text: `${footer.text} · add team: for one team's full list` },

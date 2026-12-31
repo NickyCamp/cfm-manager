@@ -524,15 +524,69 @@ test("pick trades: the Draft and Trade pages and the trade builder say when they
   assert.doesNotMatch((await tradeBuilderStart(y.lg())).embeds![0].description!, note);
 });
 
-test("pick trades: the Picks page says so when the league's settings can't be read", async () => {
+test("pick trades: the Draft page says so when the league's settings can't be read", async () => {
   const x = stored();
   x.state.history = { version: 1, trackedSince: "", events: [] };
-  const { default: Picks } = await import("../src/app/l/[slug]/picks/page");
-  const page = async () => renderToStaticMarkup(await Picks({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve({}) }));
+  const { default: Draft } = await import("../src/app/l/[slug]/draft/page");
+  const page = async () => renderToStaticMarkup(await Draft({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve({}) }));
   const note = /Couldn(&#x27;|')t load pick trades/;
   assert.doesNotMatch((await logged(page)).result, note);
   x.db.hooks.fail = (op) => (op.table === "leagues" ? { message: "timeout" } : null);
   assert.match((await logged(page)).result, note);
+});
+
+test("the Draft page shows each team's picks and nothing else; ?team= shows one team, and old picks links land there", async () => {
+  process.env.LOCAL_LEAGUE_DATA = LOCAL;
+  const x = discordWorld();
+  fs.writeFileSync(path.join(LOCAL, `${x.slug}.history.json`), JSON.stringify({ version: 1, trackedSince: "", events: [] }));
+  const { default: Draft } = await import("../src/app/l/[slug]/draft/page");
+  const draft = async (sp: { team?: string; year?: string } = {}) => renderToStaticMarkup(await Draft({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve(sp) }));
+  const d = (await getLeagueData(x.slug))!;
+  const rows = (html: string) => html.split("<tbody>")[1].split("</tbody>")[0].split("<tr").length - 1;
+  const all = await draft();
+  assert.equal(rows(all), d.teams.length);
+  assert.match(all, /<th>Team<\/th><th>Picks<\/th>/);
+  assert.match(all, /<b>R1<\/b> #\d/);
+  for (const gone of ["SOS", "Check these", "Record a pick move", "Pick trades", "Why here", "Held by"]) assert.equal(all.includes(gone), false, gone);
+  const t = d.teams[1];
+  const one = await draft({ team: t.abbr.toLowerCase() });
+  assert.equal(rows(one), 1);
+  assert.match(one, /All teams/);
+  // a later draft has no pick numbers yet
+  const later = await draft({ year: String(d.season.year + 2) });
+  assert.match(later, new RegExp(`<h2>${d.season.year + 2} Draft</h2>`));
+  assert.match(later, /<b>R1<\/b>/);
+  assert.doesNotMatch(later, /<b>R1<\/b> #\d/);
+  const { default: Picks } = await import("../src/app/l/[slug]/picks/page");
+  for (const [team, to] of [[undefined, `/l/${x.slug}/draft`], ["car", `/l/${x.slug}/draft?team=car`]] as const) {
+    await assert.rejects(async () => Picks({ params: Promise.resolve({ slug: x.slug }), searchParams: Promise.resolve({ team }) }),
+      (e: { digest?: string }) => String(e.digest).startsWith("NEXT_REDIRECT") && String(e.digest).split(";")[2] === to);
+  }
+});
+
+test("a team's Draft tab: what it holds by draft, what it got (via) and its own picks now with another team", async () => {
+  process.env.LOCAL_LEAGUE_DATA = LOCAL;
+  const x = discordWorld({ slug: "team-draft-tab" });
+  const d = x.data;
+  const [a, b] = d.teams, year = d.season.year + 1;
+  // a logged deal: the first team gets the second's 1st, the second gets the first's 2nd
+  const deal = { teams: [a.id, b.id], got: { [a.id]: [{ pick: `${year} 1st round pick (via ${b.abbr})` }], [b.id]: [{ pick: `${year} 2nd round pick (via ${a.abbr})` }] } };
+  const ev = { id: "deal", kind: "trade", at: null, wk: { year: d.season.year, stage: 1, week: 1, title: "Week 2" }, p: 0, name: "", pos: "", age: 0, ovr: 0, dev: 0, deal };
+  fs.writeFileSync(path.join(LOCAL, `${x.slug}.history.json`), JSON.stringify({ version: 1, trackedSince: "", events: [ev] }));
+  const { default: TeamPage } = await import("../src/app/l/[slug]/teams/[abbr]/page");
+  // the tab itself is async: render by stream, which waits for it
+  const { renderToReadableStream } = await import("react-dom/server.edge");
+  const stream = await renderToReadableStream(await TeamPage({ params: Promise.resolve({ slug: x.slug, abbr: a.abbr.toLowerCase() }), searchParams: Promise.resolve({ tab: "draft" }) }));
+  await stream.allReady;
+  const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
+  assert.match(html, /aria-current="page"[^>]*>Draft</);
+  const first = html.split(`<h3>${year} draft</h3>`)[1].split("</section>")[0];
+  assert.match(first, new RegExp(`<li class="traded"><b>R1</b> #\\d+ via ${b.abbr}</li>`));
+  assert.match(first, new RegExp(`Its own picks now with another team.*<b>R2</b> #\\d+ with ${b.abbr}`));
+  // the next draft along is there too, without numbers
+  const later = html.split(`<h3>${year + 1} draft</h3>`)[1].split("</section>")[0];
+  assert.match(later, /<b>R1<\/b><\/li>/);
+  assert.doesNotMatch(later, /#\d/);
 });
 
 // ---------- 6. the book cache ----------

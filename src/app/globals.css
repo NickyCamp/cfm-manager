@@ -1625,6 +1625,11 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .draft-admin input:not([type="checkbox"]), .draft-admin select { min-height: 44px; max-width: 100%; }
 .draft-when { font: 700 1.35rem var(--display); margin: 4px 0 10px; }
 .draft-people, .draft-picks { list-style: none; margin: 0; padding: 0; }
+/* each team's picks as small chips that wrap: the public Draft tab and a team page's Draft tab */
+.draft-holdings td:first-child { white-space: nowrap; width: 1%; vertical-align: top; }
+.draft-held { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.draft-held li { border: 1px solid var(--line); border-radius: var(--radius-chip); padding: 2px 8px; font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.draft-held li.traded { border-color: currentColor; font-weight: 700; }
 .draft-people li { display: grid; grid-template-columns: 4ch minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 40px; border-bottom: 1px solid var(--line); }
 .draft-people li:last-child { border-bottom: 0; }
 .draft-user { overflow-wrap: anywhere; }

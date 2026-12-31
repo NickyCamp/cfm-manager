@@ -7,7 +7,7 @@
 //      settings.tradePicks: filled in by the worker from the admin-approved proposal the trade matches,
 //      or added by a commissioner on the Transactions tab.
 //   3. settings.pickMoves: approved pick-only trades (no player moves, so a sync can never see them) and
-//      moves a commissioner records or fixes by hand on the Draft picks page.
+//      moves a commissioner records or fixes by hand on the admin panel's Draft tab.
 // Nothing is stored as "the standing": change or remove a move and the standing follows.
 //
 // A pick is (draft year, round, original team). Imported MyMadden picks without a year belong to the draft
@@ -208,25 +208,11 @@ export function buildPickLedger({ d, events, tradePicks = {}, moves = [] }: Ledg
     p.trail.push({ from: x.from, to: x.to, at: x.at, wk: x.wk, src: x.src, text: x.text, ref: x.ref });
   }
 
-  // The draft that just happened: does any team have more rookies from a round than picks it held?
-  // (Madden's draftRound/rookieYear; a rookie traded since shows on his new team, so this is a hint only.)
-  const last = firstDraft - 1;
-  const rookies = d.players.filter((p) => !p.gone && p.team && p.yearsPro === 0 && p.draft?.year === last && p.draft.round >= 1 && p.draft.round <= 7);
-  if (rookies.length >= 32) {
-    for (const r of PICK_ROUNDS) {
-      for (const t of d.teams) {
-        const had = [...picks.values()].filter((p) => p.y === last && p.r === r && p.owner === t.id).length + (picks.has(pickId(last, r, t.id)) ? 0 : 1);
-        const drafted = rookies.filter((p) => p.team === t.id && p.draft.round === r).length;
-        // Only "more rookies than picks": a pick trade the tracker missed. (Fewer is normal: cut or traded rookies.)
-        if (drafted > had) notes.push(`${last} draft, round ${r}: ${t.abbr} has ${drafted} rookies from this round but the tracker had it holding ${had} pick${had === 1 ? "" : "s"}. A pick trade may be missing (or a rookie was traded to ${t.abbr} after the draft).`);
-      }
-    }
-  }
   return { firstDraft, years, picks, notes };
 }
 
 /**
- * Who holds each team's pick in one round of one draft: original team id → holder. The Draft page ("Held by") and
+ * Who holds each team's pick in one round of one draft: original team id → holder. The draft order picture and
  * /draftorder both read it, so they always agree. Only the draft the ledger starts at (nextDraftYear) is tracked;
  * for any other year every team holds its own.
  */

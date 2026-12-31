@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource react */
-// /draftorder as a picture: round 1 of the next draft, in the same order as the site's Draft page
+// /draftorder as a picture: round 1 of the next draft, in the NFL order the draft board uses
 // (draftOrder + roundOrder from playoffs.ts), two columns of 16 so it reads on a phone. A pick that changed hands shows
 // the team that holds it now, with the team whose pick it was in muted parentheses: "DAL (via NYG)".
 // Satori (next/og), same dark style as /standings.
@@ -54,20 +54,20 @@ export type DraftPicture = {
   year: number;
   rows: DraftRow[];
   subtitle: string;
-  /** how the order is grouped, as the Draft page words it */
+  /** how the order is grouped, in words */
   groupLabel: (g: number) => string;
   traded: number;
   /** the pick tracker could not be read */
   unavailable: boolean;
 };
 
-/** The wording under the title: the same as the Draft page's first sentence. */
+/** The wording under the title: how the order is worked out. */
 export const draftSubtitle = (realPlayoffs: boolean, throughWeek: number) =>
   realPlayoffs ? "Playoff results applied" : throughWeek ? `If the season ended today, through Week ${throughWeek}` : "No games played yet, so the order isn't set";
 
 /**
- * Round 1 of the next draft: the Draft page's order (year + 1, as its heading says), each pick with the team that holds it.
- * owners: original team id → holder (roundHolders() in league/picks.ts, the Draft page's source too); a team missing from it holds its own pick.
+ * Round 1 of the next draft: the NFL order (year + 1), each pick with the team that holds it.
+ * owners: original team id → holder (roundHolders() in league/picks.ts); a team missing from it holds its own pick.
  * null: the pick tracker could not be read, so no pick shows as traded and the picture says so.
  */
 export function draftPicture(d: LeagueData, owners: Map<number, number> | null): DraftPicture {

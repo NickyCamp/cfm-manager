@@ -8,6 +8,7 @@ import {
 } from "../draft/state";
 import { parseEasternWhen } from "../kickoff";
 import { loadPickLedger } from "../league/pickLedgerLoad";
+import type { PickLedger, PickMove } from "../league/picks";
 import { getLeagueData } from "../league/load";
 import type { LeagueData, Team } from "../league/types";
 import { updateLeagueSettings } from "../leagueSettings";
@@ -480,9 +481,24 @@ export type DraftView = {
   trackerDown: boolean;
   /** picks the trade tracker would give to someone else than the saved order */
   changes: number;
+  /** The pick tracker, for the Pick trades section. Null: it couldn't be read. */
+  tracker: { years: number[]; owners: Record<string, number>; notes: string[]; moves: { id: string; text: string; src: string; note: string; by: string; at: string }[] } | null;
   rounds: { round: number; time: string; picks: { key: string; pick: number; orig: number; owner: number; auto: number; user: string; mark: Mark; skip: boolean | null }[] }[];
   status: { label: string; value: string }[];
 };
+
+const ORDINAL = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
+function trackerPanel(d: LeagueData, l: PickLedger, moves: PickMove[]): NonNullable<DraftView["tracker"]> {
+  const abbr = (id: number) => d.teams.find((t) => t.id === id)?.abbr || "?";
+  return {
+    years: l.years,
+    owners: Object.fromEntries([...l.picks.values()].filter((p) => l.years.includes(p.y)).map((p) => [`${p.y}-${p.r}-${p.o}`, p.owner])),
+    notes: l.notes,
+    moves: [...moves].sort((a, b) => b.at.localeCompare(a.at)).map((m) => ({
+      id: m.id, text: `${m.y} ${ORDINAL[m.r]} (${abbr(m.o ?? m.from)}'s): ${abbr(m.from)} → ${abbr(m.to)}`, src: m.src, note: m.note || "", by: m.by || "", at: m.at,
+    })),
+  };
+}
 
 const posted = (x: { id?: string; pending?: string } | undefined) => (x?.id ? "Posted" : x?.pending ? "Being checked" : "Not posted");
 
@@ -536,6 +552,7 @@ export async function draftView(slug: string, deps: DraftDeps = realDraftDeps())
     teams: [...data.teams].sort((a, b) => a.abbr.localeCompare(b.abbr)).map((t) => ({ id: t.id, abbr: t.abbr })),
     verified: board.verified ? { name: board.verified.name, at: board.verified.at } : null,
     trackerDown: ledger === null,
+    tracker: ledger ? trackerPanel(data, ledger, (lg.settings as { pickMoves?: PickMove[] }).pickMoves ?? []) : null,
     changes: ledger ? trackerChanges(board).length : 0,
     rounds: board.rounds.map((picks, i) => ({
       round: i + 1,
