@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { ActivityAdminData } from "@/lib/discord/activityAdmin";
 import type { Sheet } from "@/lib/discord/activity";
+import { starred, USED_NOTE } from "@/lib/activityPayouts/rules";
 
 function useAction(slug: string) {
   const router = useRouter();
@@ -149,7 +150,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
       <section className="panel mk-setup">
         <h3>Free misses</h3>
         <p className="muted small">
-          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts still show the games actually missed, with a Free column beside them.
+          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
           One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
         </p>
         <form className="admin-row" onSubmit={(e) => {
@@ -199,7 +200,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
         {D.free.holders.length > 0 && (
           <>
             <h3>Use on an old miss</h3>
-            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It counts for the No Miss streak and the charts, never for that season&apos;s base pay. A bonus that rises can be sent from that season&apos;s payouts: if one was paid outside the site, record it there first.</p>
+            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It adds back that season&apos;s pay for the miss and counts for the No Miss streak and the charts. Where the season was already paid, send that from its payouts, one row at a time, along with any bonus that rises: if one was paid outside the site, record it there first. The final season has no payout.</p>
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
                 <thead><tr><th scope="col">User</th><th className="num" scope="col">Held</th><th scope="col">Missed game</th></tr></thead>
@@ -215,9 +216,9 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                           {picked ? (
                             <div className="admin-row">
                               <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
-                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {o.misses} missed</option>)}
+                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {starred(o.misses, Boolean(o.lowered))} missed</option>)}
                               </select>
-                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
+                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? ${picked.effect}`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
                             </div>
                           ) : <span className="muted small">No old missed game to use it on</span>}
                           {note(key)}
@@ -228,6 +229,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                 </tbody>
               </table>
             </div>
+            {D.free.holders.some((h) => h.open.some((o) => o.lowered)) && <p className="muted small">{USED_NOTE}</p>}
           </>
         )}
         {D.free.spends.length > 0 && (
@@ -240,7 +242,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                   {s.state === "held" && <span className="muted"> · nothing left there to cover, so it&apos;s held again</span>}
                   {s.state === "released" && <span className="muted"> · nothing was left there to cover, so it&apos;s theirs again</span>}
                   {s.state === "undone" && <span className="muted"> · undone</span>}{" "}
-                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. It's refused once a payment has included the streak bonus this free miss raised.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
+                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. It's refused once a payment has included the pay or streak bonus this free miss added.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
                   {note(`s${s.id}`)}
                 </li>
               ))}
@@ -332,6 +334,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
         <h3>Past seasons</h3>
         <p className="muted small">
           The league&apos;s own record from before the bot, shown on #activity-tracker-cycle. Each season has games and misses per user; set games to 0 for a season a user wasn&apos;t in.
+          Type the games actually missed: the chart takes free misses off them.
           Link each row to the user&apos;s EA gamertag so his seasons here and the bot&apos;s seasons add up as one person; a row without one goes by its name (a user you name in Change a team&apos;s user joins it).
           {D.sheetFromCode && " This is the sheet loaded when tracking started; saving here makes this page the one to edit from now on."}
         </p>

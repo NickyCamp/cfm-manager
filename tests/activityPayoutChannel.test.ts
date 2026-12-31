@@ -10,6 +10,7 @@ import { removeActivityChannels } from "../src/lib/discord/activity";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import { usesTickets } from "../src/lib/tickets";
+import { onStoppedClock } from "./fixtures/stoppedClock";
 import { LEAGUE, league, member, SLUG, state, team, world } from "./fixtures/payoutWorld";
 
 type Msg = { id: string; content: string; components: { components: { custom_id: string; label: string }[] }[]; picture: PayoutPicture; edits: number };
@@ -241,6 +242,19 @@ test("next season, everyone paid: the post waits for the first game, then is rep
   assert.deepEqual(x.s.saved!.posts, [{ season: 2028, messageId: "msg-1" }]);
 });
 
+test("next season, everyone paid but the free misses can't be worked out: the finished post isn't taken over", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = server();
+  await x.redraw();
+  await x.press();
+  nextSeason(x, true);
+  x.w.st.admin = { freeMisses: {} as never };
+  await x.redraw();
+  assert.equal(x.s.messages.length, 2);
+  assert.match(x.s.messages[0].content, /^\*\*2027 activity payouts\*\*/);
+  assert.match(x.s.messages[1].content, /2028 activity payouts/);
+});
+
 test("next season, someone unpaid: the finished post stays with its button and the new one goes below", async () => {
   const x = server();
   await x.redraw();
@@ -300,7 +314,7 @@ test("a bonus across two records is shown as not sent and counted as owed; one f
 
 // ---------- old posts never cost the current one its draw ----------
 
-test("with several old posts the current season's is drawn and on record, however slow they are", async () => {
+test("with several old posts the current season's is drawn and on record, however slow they are", async (t) => {
   for (const opening of [false, true]) {
     const x = server();
     x.s.channels.push({ id: "chan-0", name: "activity-payouts", type: 0, parent_id: "cat" } as (typeof x.s.channels)[number]);
@@ -308,9 +322,14 @@ test("with several old posts the current season's is drawn and on record, howeve
     x.s.messages = seasons.map((season) => ({ id: `old-${season}`, content: `**${season} activity payouts**`, components: [], picture: { title: "", subtitle: "", rows: [], total: 0 }, edits: 0 }));
     x.s.saved = { channelId: "chan-0", posts: seasons.map((season) => ({ season, messageId: `old-${season}` })) };
     const view = x.chan.view;
+    let stuck = false;
     // opening: the newest earlier season is the one post looked at before the current one
-    x.chan.view = (slug, id, season) => (season !== null && season < (opening ? 2026 : 2027) ? new Promise<never>(() => {}) : view(slug, id, season));
-    const res = await redrawPayoutPost(SLUG, { ms: 200 }, x.chan);
+    x.chan.view = (slug, id, season) => {
+      if (season === null || season >= (opening ? 2026 : 2027)) return view(slug, id, season);
+      stuck = true;
+      return new Promise<never>(() => {});
+    };
+    const res = await onStoppedClock(t, 200, () => stuck, () => redrawPayoutPost(SLUG, { ms: 200 }, x.chan));
     assert.match(res.problem!, /Ran out of time/, String(opening));
     const taken = x.s.messages.find((m) => m.id === (opening ? "old-2026" : "old-2027"))!;
     assert.match(taken.content, /^\*\*2027 activity payouts/);
@@ -351,11 +370,12 @@ test("a Discord failure comes back as a note and never throws into the sync", as
 
 // ---------- the time limit ----------
 
-test("a Discord call that never answers is given up on, and the lock is let go", async () => {
+test("a Discord call that never answers is given up on, and the lock is let go", async (t) => {
   for (const stuck of [(m: string, p: string) => m === "GET" && p.endsWith("/channels"), (_m: string, p: string) => p === "create", (m: string, p: string) => m === "POST" && p.endsWith("/messages")]) {
     const x = server();
-    x.s.hang = (m, p) => (stuck(m, p) ? "lost" : null);
-    const r = await redrawPayoutPost(SLUG, { ms: 40 }, x.chan);
+    let reached = false;
+    x.s.hang = (m, p) => (stuck(m, p) ? ((reached = true), "lost") : null);
+    const r = await onStoppedClock(t, 40, () => reached, () => redrawPayoutPost(SLUG, { ms: 40 }, x.chan));
     assert.match(r.problem!, /time/);
     assert.equal(x.s.held, false);
     x.s.hang = null;
@@ -364,18 +384,27 @@ test("a Discord call that never answers is given up on, and the lock is let go",
   }
 });
 
-test("nothing more is sent or saved once the time is up", async () => {
+test("nothing more is sent or saved once the time is up", async (t) => {
   const x = server();
-  x.s.slow = 80;
-  assert.match((await redrawPayoutPost(SLUG, { ms: 20 }, x.chan)).problem!, /time/);
+  // the first read answers only after the time given has run out
+  let asked = false, answer = () => {};
+  const held = new Promise<void>((r) => { answer = r; });
+  const dc = x.chan.dc;
+  x.chan.dc = async (...call) => {
+    if (call[0] === "GET") { asked = true; await held; }
+    return dc(...call);
+  };
+  assert.match((await onStoppedClock(t, 20, () => asked, () => redrawPayoutPost(SLUG, { ms: 20 }, x.chan))).problem!, /time/);
+  answer();
   await new Promise((r) => setTimeout(r, 150));
   assert.deepEqual([x.s.made, x.s.messages.length, x.s.saved], [0, 0, null]);
 });
 
-test("a post Discord took but never answered is found again, not posted twice", async () => {
+test("a post Discord took but never answered is found again, not posted twice", async (t) => {
   const x = server();
   x.s.hang = (m, p) => (m === "POST" && p.endsWith("/messages") ? "done" : null);
-  assert.match((await redrawPayoutPost(SLUG, { ms: 40 }, x.chan)).problem!, /time/);
+  const taken = () => x.s.messages.length > 0;
+  assert.match((await onStoppedClock(t, 40, taken, () => redrawPayoutPost(SLUG, { ms: 40 }, x.chan))).problem!, /time/);
   x.s.hang = null;
   await x.redraw();
   assert.deepEqual([x.s.messages.length, x.s.messages[0].edits, x.s.saved!.posts], [1, 1, [{ season: 2027, messageId: "msg-1" }]]);

@@ -1,11 +1,13 @@
 // #activity-tracker-season and #activity-tracker-cycle charts (Nick, 2026-11-19), styled after the league's
 // activity sheet: one row per user, sorted by miss %, the row tinted green (no misses) through red.
 import { ImageResponse } from "next/og";
+import { starred, USED_NOTE } from "../activityPayouts/rules";
 import type { Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
-export type ActivityRow = { user: string; /** EA gamertag, shown beside the name (Nick, 2026-12-02) */ tag?: string | null; key?: string; team?: Team; teamAbbr: string; played: number; missed: number; /** Free misses used on those (the payout and streak take them off; `missed` doesn't). */ free?: number; seasons?: number; perSeason?: (number | null)[] };
+export type ActivityRow = { user: string; /** EA gamertag, shown beside the name (Nick, 2026-12-02) */ tag?: string | null; key?: string; team?: Team; teamAbbr: string; played: number; missed: number; /** Free misses used on those: the chart shows `missed` less these. */ free?: number; seasons?: number; perSeason?: (number | null)[];
+  /** How many of each of perSeason's a free miss took. */ freePer?: number[] };
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const ROW = 40;
@@ -21,16 +23,29 @@ export function missColor(pct: number): string {
   return "#8a2230";
 }
 
-export const missPct = (r: { played: number; missed: number }) => (r.played + r.missed ? r.missed / (r.played + r.missed) : 0);
+/** The misses left after free misses. */
+export const netMissed = (r: { missed: number; free?: number }) => r.missed - (r.free ?? 0);
+/** What's left of the games: a free miss takes the miss off, not the game. */
+export const missPct = (r: { played: number; missed: number; free?: number }) => (r.played + r.missed ? netMissed(r) / (r.played + r.missed) : 0);
 
-export async function renderActivity(o: { title: string; subtitle: string; rows: ActivityRow[]; seasonLabels?: string[] }): Promise<Buffer> {
+type Chart = { title: string; subtitle: string; rows: ActivityRow[]; seasonLabels?: string[] };
+
+export async function renderActivity(o: Chart): Promise<Buffer> {
+  const teams = [...new Map(o.rows.filter((r) => r.team).map((r) => [r.team!.id, r.team!])).values()];
+  const logos = new Map(await Promise.all(teams.map(async (t) => [t.id, await logoOf(t).catch(() => undefined)] as const)));
+  const { node, width, height } = activityChart(o, logos);
+  const img = new ImageResponse(node, { width, height, fonts: await cardFonts() });
+  return Buffer.from(await img.arrayBuffer());
+}
+
+/** The chart as drawn. */
+export function activityChart(o: Chart, logos: ReadonlyMap<number, Awaited<ReturnType<typeof logoOf>> | undefined>) {
   const seasonCols = o.seasonLabels || [];
   const cycle = seasonCols.length > 0;
   const cols: [string, number][] = [["#", 46], ["", 40], ["User", 180], ["Gamertag", 220], ["Team", 70], ["Miss %", 100], ["Games", 80],
-    ...(cycle ? [["Seasons", 86] as [string, number]] : [["Played", 80] as [string, number]]), ["Misses", 84], ["Free", 70], ...seasonCols.map((l) => [l, 92] as [string, number])];
+    ...(cycle ? [["Seasons", 86] as [string, number]] : [["Played", 80] as [string, number]]), ["Misses", 84], ...seasonCols.map((l) => [l, 92] as [string, number])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
-  const teams = [...new Map(o.rows.filter((r) => r.team).map((r) => [r.team!.id, r.team!])).values()];
-  const logos = new Map(await Promise.all(teams.map(async (t) => [t.id, await logoOf(t).catch(() => undefined)] as const)));
+  const anyUsed = o.rows.some((r) => r.free);
   const height = 120 + 44 + Math.max(1, o.rows.length) * ROW + 40;
   const cell = (w: number, child: React.ReactNode, opts: { left?: boolean; bold?: boolean; color?: string } = {}) => (
     <div style={{ width: w, display: "flex", justifyContent: opts.left ? "flex-start" : "center", alignItems: "center", fontSize: 22, fontWeight: opts.bold ? 800 : 600, color: opts.color || INK, overflow: "hidden" }}>{child}</div>
@@ -56,19 +71,18 @@ export async function renderActivity(o: { title: string; subtitle: string; rows:
               {cell(220, r.tag && r.tag.toLowerCase() !== r.user.toLowerCase() ? r.tag : "", { left: true, color: SOFT })}
               {cell(70, r.teamAbbr, { color: SOFT })}
               <div style={{ width: 100, display: "flex", justifyContent: "center" }}>
-                <div style={{ display: "flex", padding: "2px 10px", borderRadius: 6, backgroundColor: games ? missColor(pct) : "transparent", fontSize: 22, fontWeight: 800 }}>{games ? pct.toFixed(3) : "—"}</div>
+                <div style={{ display: "flex", padding: "2px 10px", borderRadius: 6, backgroundColor: games ? missColor(pct) : "transparent", fontSize: 22, fontWeight: 800 }}>{games ? starred(pct.toFixed(3), Boolean(r.free)) : "—"}</div>
               </div>
               {cell(80, String(games))}
               {cycle ? cell(86, (r.seasons ?? 0).toFixed(1)) : cell(80, String(r.played))}
-              {cell(84, String(r.missed), { bold: true })}
-              {cell(70, r.free ? String(r.free) : "—", { color: r.free ? INK : SOFT })}
-              {seasonCols.map((_, k) => <div key={k} style={{ display: "flex" }}>{cell(92, r.perSeason?.[k] == null ? "—" : String(r.perSeason[k]), { color: SOFT })}</div>)}
+              {cell(84, starred(netMissed(r), Boolean(r.free)), { bold: true })}
+              {seasonCols.map((_, k) => <div key={k} style={{ display: "flex" }}>{cell(92, r.perSeason?.[k] == null ? "—" : starred(r.perSeason[k]! - (r.freePer?.[k] ?? 0), Boolean(r.freePer?.[k])), { color: SOFT })}</div>)}
             </div>
           );
         })}
       </div>
+      {anyUsed ? <div style={{ display: "flex", height: 40, alignItems: "center", padding: "0 32px", fontSize: 20, fontWeight: 700, color: SOFT }}>{USED_NOTE}</div> : null}
     </div>
   );
-  const img = new ImageResponse(node, { width: W, height, fonts: await cardFonts() });
-  return Buffer.from(await img.arrayBuffer());
+  return { node, width: W, height };
 }

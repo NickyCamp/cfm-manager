@@ -34,7 +34,7 @@ import { dc, isGone, sleep, withMaxWait } from "./rest";
 import { botAndAdmins, makeChannel } from "./tradeChannels";
 import { postToChannel } from "./api";
 import { clearChannel } from "./marketChannels";
-import { missPct, renderActivity, type ActivityRow } from "./activityImage";
+import { missPct, netMissed, renderActivity, type ActivityRow } from "./activityImage";
 import { seedFor } from "./activitySeeds";
 
 type Status = "P" | "M"; // played, missed
@@ -517,14 +517,6 @@ export function teamUserName(st: ActivityState | null | undefined, d: LeagueData
 /** This season, one row per team (CPU teams included, with no counts). */
 function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null = null): ActivityRow[] {
   const curWk = wkOf(d.season.stage, d.season.week);
-  // a person's free misses not yet shown on a row (they may run two teams)
-  const unshown = new Map<string, number>();
-  const freeOn = (key: string, missed: number) => {
-    const have = unshown.get(key) ?? (ledger ? ledger.freeFor(st.season, [key]) + ledger.spentFor(st.season, [key]) + ledger.endFor(st.season, [key]) : 0);
-    const free = Math.min(have, missed);
-    unshown.set(key, have - free);
-    return free;
-  };
   const rows: ActivityRow[] = d.teams.map((t) => {
     let played = 0, missed = 0;
     // a CPU right now by an admin's say-so, or a team with no user and no one named for it
@@ -535,9 +527,24 @@ function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null 
       const x = r.by[String(t.id)];
       if (x && personOf(st, d, t.id, x.u, r.wk).key === me.key) { if (x.s === "P") played++; else missed++; }
     }
-    return { user: me.name, tag: t.user || tagOf(st, d, me.key), key: me.key, team: t, teamAbbr: t.abbr, played, missed, free: freeOn(me.key, missed) };
+    return { user: me.name, tag: t.user || tagOf(st, d, me.key), key: me.key, team: t, teamAbbr: t.abbr, played, missed, free: 0 };
   });
-  return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || a.missed - b.missed || b.played - a.played || a.user.localeCompare(b.user));
+  if (ledger) {
+    // A person's misses on no row here (another team they ran) take their free misses first: a row only comes down when what's
+    // left of all their misses is less than what it shows.
+    const all = totals(d, st);
+    const shownOn = new Map<string, number>();
+    for (const r of rows) if (r.key) shownOn.set(r.key, (shownOn.get(r.key) ?? 0) + r.missed);
+    const spare = new Map<string, number>();
+    for (const r of rows) {
+      if (!r.key) continue;
+      const k = r.key;
+      const have = spare.get(k) ?? Math.max(0, ledger.freeFor(st.season, [k]) + ledger.spentFor(st.season, [k]) + ledger.endFor(st.season, [k]) - Math.max(0, (all.get(k)?.m ?? 0) - shownOn.get(k)!));
+      r.free = Math.min(have, r.missed);
+      spare.set(k, have - r.free);
+    }
+  }
+  return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || netMissed(a) - netMissed(b) || b.played - a.played || a.user.localeCompare(b.user));
 }
 
 /** Every season: the sheet's seasons, then each season the bot counted (this one included). */
@@ -577,16 +584,22 @@ function cycleRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null =
       p.per[seedCols + i] = { p: pl, m: mi };
     }
   });
+  // the season each of a person's counts is from: the sheet's columns only when it has one a season, and not one the bot counted
+  const yearOf = (k: number) => (k >= seedCols ? years[k - seedCols] : seedN === seedCols && !st.history?.[String(CYCLE_FIRST_YEAR + k)] && st.season !== CYCLE_FIRST_YEAR + k ? CYCLE_FIRST_YEAR + k : null);
   const rows: ActivityRow[] = [...people.values()].map((p) => {
     const t = p.key.startsWith("name:") ? d.teams.find((x) => x.abbr === p.teamAbbr) : d.teams.find((x) => x.user && x.user.toLowerCase() === p.key);
     const played = p.per.reduce((s, x) => s + (x?.p || 0), 0), missed = p.per.reduce((s, x) => s + (x?.m || 0), 0);
     // the sheet's columns count as games / a season's games (EML's sheet: 12 games = 0.7), the bot's seasons as 1 each
     const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (sheet!.gamesPerSeason || 17) : 1), 0);
     // newest season first, like the sheet
-    const free = ledger ? seasonList(st).reduce((s, x) => s + ledger.freeFor(x.year, [p.key]) + ledger.spentFor(x.year, [p.key]) + ledger.endFor(x.year, [p.key]), 0) : 0;
-    return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, free, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
+    const freePer = p.per.map((x, k) => {
+      const year = yearOf(k);
+      return ledger && x && year != null ? Math.min(x.m, ledger.freeFor(year, [p.key]) + ledger.spentFor(year, [p.key]) + ledger.endFor(year, [p.key])) : 0;
+    });
+    const free = freePer.reduce((s, n) => s + n, 0);
+    return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, free, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)), freePer: freePer.reverse() };
   }).filter((r) => r.played + r.missed > 0 || r.team);
-  rows.sort((a, b) => missPct(a) - missPct(b) || a.missed - b.missed || a.user.localeCompare(b.user));
+  rows.sort((a, b) => missPct(a) - missPct(b) || netMissed(a) - netMissed(b) || a.user.localeCompare(b.user));
   return { rows, labels: [...labels].reverse() };
 }
 
@@ -706,6 +719,7 @@ const endedFor = (st: ActivityState, d: LeagueData) => (st.admin?.freeMisses?.le
 
 export const FREE_UNREAD = "Free misses couldn't be worked out just now, so none are counted.";
 export const SPENDS_UNREAD = "Free misses used on old misses couldn't be read, so they aren't counted; grants still are.";
+export const SHEET_FREE_UNREAD = "The past-seasons sheet couldn't be read, so free misses granted for its seasons are held back until it can be.";
 
 /** Releases the spends with nothing left to cover (changes `st`), so one never takes its free miss back. Nothing is released
  *  without a ledger. */
@@ -765,23 +779,34 @@ function playoffMisses(st: ActivityState, d: LeagueData, year: number): Record<s
   return out;
 }
 
-/** Every person's regular season misses per season. A season the tracker counted is read from it, not from the sheet. */
-export function freeEntries(st: ActivityState, d: LeagueData): FreeEntry[] {
+/** The seasons the tracker counted. */
+const countedByTracker = (st: ActivityState) => new Set([...Object.keys(st.history || {}).map(Number), st.season]);
+
+/** Every person's regular season misses per season. A season the tracker counted is read from it, not from the sheet.
+ *  badSheet: given when the sheet's seasons can be left out if they can't be read (it's called then); else that throws. */
+export function freeEntries(st: ActivityState, d: LeagueData, badSheet?: () => void): FreeEntry[] {
   const out: FreeEntry[] = [];
-  const bot = new Set([...Object.keys(st.history || {}).map(Number), st.season]);
+  const bot = countedByTracker(st);
   for (const year of bot) {
     const playoff = playoffMisses(st, d, year);
     for (const u of seasonUsers(st, d, year)) out.push({ year, key: u.key, tags: u.tags, misses: Math.max(0, u.missed - (playoff[u.key] ?? 0)) });
   }
-  const sheet = sheetOf(st);
-  // a column that adds seasons together can't be split between them
-  if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return out;
-  for (const { key, tags, row } of sheetPeople(st)) {
-    row.misses.slice(0, sheet.seasons.length).forEach((misses, k) => {
-      if (!bot.has(CYCLE_FIRST_YEAR + k)) out.push({ year: CYCLE_FIRST_YEAR + k, key, tags, misses, aka: `name:${row.name.toLowerCase()}` });
-    });
+  try {
+    const sheet = sheetOf(st), past: FreeEntry[] = [];
+    // a column that adds seasons together can't be split between them
+    if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return out;
+    for (const { key, tags, row } of sheetPeople(st)) {
+      row.misses.slice(0, sheet.seasons.length).forEach((misses, k) => {
+        if (!bot.has(CYCLE_FIRST_YEAR + k)) past.push({ year: CYCLE_FIRST_YEAR + k, key, tags, misses, aka: `name:${row.name.toLowerCase()}` });
+      });
+    }
+    return [...out, ...past];
+  } catch (e) {
+    if (!badSheet) throw e;
+    console.error("activity: the past-seasons sheet couldn't be read for the free misses", (e as Error).message);
+    badSheet();
+    return out;
   }
-  return out;
 }
 
 /** The most the charts wait for the members' accounts and the payment records. */
@@ -796,13 +821,26 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
     const used = Math.max(r.amount > 0 ? freeUsed(r, r.misses) : 0, r.status === "paying" ? freeUsed(r, r.pending_misses ?? r.misses) : 0);
     if (!used) return [];
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
-    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|unsent):/.test(x)), r.user_key, ...linked] }];
+    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|unsent|spent|owed):/.test(x)), r.user_key, ...linked] }];
+  });
+}
+
+/** What can still be counted without the past-seasons sheet. A grant for one of its seasons (from before the tracker's) may have
+ *  gone on a miss there, so it's left out rather than moved to a later season's and paid again. A free miss put on one of the sheet's
+ *  misses is still gone from its grant. */
+function withoutSheet(st: ActivityState, grants: FreeGrant[], spends: FreeSpend[]): FreeGrant[] {
+  const first = Math.min(...countedByTracker(st));
+  const gone = spends.filter((s) => !s.undone && !s.released && s.season < first);
+  return grants.filter((g) => g.season >= first).map((g) => {
+    const used = gone.filter((s) => s.grant === g.at && s.person === g.person).length;
+    return used ? { ...g, count: Math.max(0, g.count - used) } : g;
   });
 }
 
 /** The free misses ledger. Never throws: when it can't be worked out, none are free and `note` says so. `members`: for the
- *  accounts under one Discord account. `records`: every season's payments; null when they couldn't be read. */
-export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readonly Member[], records: readonly PayoutRecord[] | null): { ledger: FreeLedger | null; note: string } {
+ *  accounts under one Discord account. `records`: every season's payments; null when they couldn't be read. sheetUnread: the
+ *  past-seasons sheet couldn't be read, so only what doesn't depend on it is counted (`note` says so too). */
+export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readonly Member[], records: readonly PayoutRecord[] | null): { ledger: FreeLedger | null; note: string; sheetUnread?: true } {
   try {
     const grants = grantsOf(st.admin?.freeMisses);
     if (!grants.length) return { ledger: null, note: "" };
@@ -818,7 +856,11 @@ export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readon
     const accounts = new Map<string, string[]>();
     for (const m of members) if (m.discordId) accounts.set(m.discordId, [...(accounts.get(m.discordId) || []), ...m.tags]);
     const linked = [...accounts.values()].flatMap((tags) => tags.slice(1).map((t) => [tags[0], t] as const));
-    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends), note };
+    let sheetUnread = false;
+    const entries = freeEntries(st, d, () => { sheetUnread = true; });
+    const ledger = freeLedger(sheetUnread ? withoutSheet(st, grants, spends) : grants, entries, [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends);
+    // nothing is released for good on part of the picture
+    return sheetUnread ? { ledger: { ...ledger, idle: new Set<string>() }, note: [note, SHEET_FREE_UNREAD].filter(Boolean).join(" "), sheetUnread } : { ledger, note };
   } catch (e) {
     console.error("activity: the free misses couldn't be worked out", e instanceof Error ? e.stack : e);
     return { ledger: null, note: FREE_UNREAD };
@@ -1359,6 +1401,28 @@ export type SeasonUser = { key: string; name: string; teams: string[]; tags: str
 /** The seasons the bot counted, plus the league's current one, newest first. The sheet's seasons before the bot aren't here. */
 export function seasonYears(st: ActivityState, d: LeagueData): number[] {
   return [...new Set([...Object.keys(st.history || {}).map(Number), st.season, d.season.year])].sort((a, b) => b - a);
+}
+
+/** The past-seasons sheet's years the tracker didn't count, when the sheet has a column a season. They were paid by hand before the
+ *  site tracked payouts, so only a free miss used on one of their old misses is owed there (owedRows). */
+export function sheetYears(st: ActivityState, d: LeagueData): number[] {
+  const sheet = sheetOf(st);
+  if (!sheet || (sheet.count || sheet.seasons.length) !== sheet.seasons.length) return [];
+  const counted = new Set(seasonYears(st, d));
+  return sheet.seasons.map((_, k) => CYCLE_FIRST_YEAR + k).filter((year) => !counted.has(year));
+}
+
+/** A sheet year's users, as seasonUsers gives a counted season's: one per person, their rows added up. */
+export function sheetUsers(st: ActivityState, d: LeagueData, year: number): SeasonUser[] {
+  if (!sheetYears(st, d).includes(year)) return [];
+  const sheet = sheetOf(st)!, k = year - CYCLE_FIRST_YEAR;
+  const out = new Map<string, SeasonUser>();
+  for (const { key, tags, row } of sheetPeople(st)) {
+    const u = out.get(key) ?? { key, name: shown(st, key, row.name), teams: [], tags: [], played: 0, missed: 0 };
+    const games = row.games?.[k] ?? sheet.gamesPerSeason, missed = row.misses[k] ?? 0;
+    out.set(key, { ...u, teams: [...new Set([...u.teams, row.team].filter(Boolean))], tags: [...new Set([...u.tags, ...tags])], played: u.played + Math.max(0, games - missed), missed: u.missed + missed });
+  }
+  return [...out.values()];
 }
 
 /** Every user with a game counted in `year`, with the same totals as the tracker's messages and charts. Teams are summed per user. */

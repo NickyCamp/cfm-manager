@@ -17,7 +17,8 @@
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
 import { depsForAdmin, NO_TICKETS, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, postingOn, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { PAYMENT_BUSY } from "@/lib/activityPayouts/paidOn";
+import { inPayAll, oneAtATime, postingOn, remaining, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
 import type { Team } from "@/lib/league/types";
@@ -26,7 +27,7 @@ import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import type { FileUpload } from "./api";
 import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { LOCK_UNCHECKED, namedLock } from "./lock";
+import { LOCK_UNCHECKED, LOCK_UNREAD, namedLock } from "./lock";
 import { drawPng } from "./pictures";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { botOnly, botUserId, makeChannel } from "./tradeChannels";
@@ -107,8 +108,8 @@ const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" &&
 const streakLabel = (r: PayoutRow) => (r.topUp && !r.left ? `+${n0(r.topUp)} not sent` : r.bonus ? `${r.streak != null && r.streak >= 2 ? `${r.streak}${r.streak >= 4 ? "+" : ""} in a row · ` : ""}+${n0(r.bonus)}` : r.bonusPending ? "Pending" : "—");
 
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included, or who
- *  has a streak bonus still to be sent. */
-const settled = (v: PayoutView) => v.final || v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r));
+ *  has a streak bonus still to be sent. Never while the free misses can't be worked out: the figures may be off. */
+const settled = (v: PayoutView) => !v.freeNote && (v.final || v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r)));
 
 /** A short fingerprint of the figures a table shows: each user's payout, who's left out as on no team, and the two amounts. It goes in the
  *  button's id, so someone who is back since the table was drawn isn't paid by a press that didn't show them. */
@@ -119,13 +120,11 @@ export type PostModel = { picture: PayoutPicture; content: string; components: u
 
 export function postModel(v: PayoutView, o: { slug: string; leagueName: string }): PostModel {
   const rates = `${n0(v.rates.base)} − ${n0(v.rates.perMiss)} per miss`;
-  // the table explains a payout, so only the free misses that count for it; with no payout, all of them
-  const freeShown = (r: PayoutRow) => r.free + (v.final ? r.spent + r.endFree : 0);
   const label = `${v.season} activity payouts${v.final ? " · No payout" : v.payable ? "" : " · Projected"}`;
   const { streak } = v;
   const bonuses = streak.on ? `No Miss streak bonus: 2 in a row ${n0(streak.two)} · 3 in a row ${n0(streak.three)} · 4+ ${n0(streak.four)} (highest only)` : "";
-  const rows = [...v.rows].sort((a, b) => a.misses - b.misses || a.name.localeCompare(b.name))
-    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, ...(v.rows.some((x) => freeShown(x)) ? { free: freeShown(r) } : {}), payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
+  const rows = [...v.rows].sort((a, b) => remaining(a).misses - remaining(b).misses || a.name.localeCompare(b.name))
+    .map((r) => ({ name: r.name, teams: r.teams, misses: remaining(r).misses, ...(remaining(r).used ? { used: true } : {}), payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
   if (v.final) {
     return { picture: { title: label, subtitle: `${o.leagueName} · final season`, rows, total: 0, noPayout: true }, content: [`**${label}**`, v.why, v.freeNote].filter(Boolean).join("\n"), components: [] };
   }
@@ -141,7 +140,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     v.payable ? `Paid ${n0(paid)} · still unpaid ${n0(owed)}.` : v.why,
     v.payable && v.blocked ? "Tickets can't be sent from here right now." : "",
   ].filter(Boolean).join("\n");
-  const button = v.payable && v.rows.some((r) => r.canPay || r.canPayDifference);
+  const button = v.payable && v.rows.some(inPayAll);
   return {
     picture: { title: label, subtitle: `${o.leagueName} · ${rates}${streak.on ? " + No Miss streak bonus" : ""}`, rows, total },
     content,
@@ -361,7 +360,8 @@ export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league:
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
 
 /**
- * "Pay all unpaid": the site's Pay all, and any difference still owed to someone already paid, one user at a time through the same
+ * "Pay all unpaid": the site's Pay all, and any difference still owed to someone already paid (not one from a free miss used on an
+ * old miss: spendDue), one user at a time through the same
  * claim, so nobody is paid twice however it's pressed. Nothing is paid if the figures aren't the ones on the post any more.
  * The custom_id is "actpay|<season>|<slug>|<figures>". Returns the private reply, and `slug` when the post should be redrawn.
  * Never throws.
@@ -387,9 +387,11 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     if (!before.payable) return { reply: before.why, slug };
     if (before.blocked) return { reply: before.blocked, slug };
     if (figures(before) !== shown) return { reply: FIGURES_CHANGED, slug };
-    const due = before.rows.filter((r) => r.canPay || r.canPayDifference);
+    const due = before.rows.filter(inPayAll);
 
     let paid = 0, sent = 0, skipped = 0;
+    // the ones the lock kept waiting, by why
+    const waiting = new Map<string, number>();
     let stopped = "", outOfTime = false;
     tried = true;
     const left = await oneAtATime(due, async (r) => {
@@ -397,6 +399,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
       const kind = r.canPay ? "pay" : "difference", amount = r.canPay ? r.payout : r.difference;
       const a = (await postPayouts(slug, { op: "pay", season, key: r.key, kind, expect: amount }, deps)).body as { result?: string; error?: string };
       if (a.result === "paid") { paid++; sent += amount; }
+      else if (a.error === PAYMENT_BUSY || a.error === LOCK_UNREAD) waiting.set(a.error, (waiting.get(a.error) ?? 0) + 1);
       else if (a.result === "skipped" || a.result === "taken") skipped++;
       else if (a.result !== "failed") stopped = a.error || "No clear answer.";
       return a;
@@ -407,15 +410,18 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const rest = after ? ` · failed ${count("failed")} · waiting ${count("paying")} (check UnbelievaBoat) · not linked ${count("unlinked")}` : "";
     const gone = after?.rows.filter(notSent).length;
     const pending = after?.rows.filter((r) => r.bonusPending && !notSent(r)).length;
+    const held = (after ?? before).rows.filter((r) => r.heldBack).length;
     return {
       slug,
       reply: [
         `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}${pending ? ` · streak bonus pending ${pending} (not included: see Admin → Activity)` : ""}.`,
         skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
+        ...[...waiting].map(([why, n]) => `Not paid ${n}: ${why}`),
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         // oneAtATime's count leaves out the one it stopped on
         outOfTime ? `Out of time: ${left + 1} not tried. Tap Pay all unpaid again for the rest.` : "",
-        !due.length ? "Nobody was left to pay." : "",
+        held ? `${held} held back: check ${held === 1 ? "it" : "them"} in the payouts tab.` : "",
+        !due.length && !held ? "Nobody was left to pay." : "",
       ].filter(Boolean).join("\n"),
     };
   } catch (e) {
