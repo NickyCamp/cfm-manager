@@ -11,6 +11,7 @@ import { buildBoard, trackerChanges } from "../src/lib/draft/board";
 import { classArrived, draftDue, draftYearFor, easternBoxes, hasStarted, reminderDue, rookieBase, timesLine } from "../src/lib/draft/state";
 import { parseEasternWhen } from "../src/lib/kickoff";
 import { pickId } from "../src/lib/league/picks";
+import { draftOrder, roundOrder } from "../src/lib/league/playoffs";
 import { settingsOnNewTeamIds } from "../worker/renumber";
 import { arrive, DRAFT_AT, draftWorld, GUILD, MEMBER_ROLE, MIN, START_NOW, type Mode, type World } from "./fixtures/draftWorld";
 
@@ -956,14 +957,43 @@ test("something changed while a run was going is picked up by the same run", asy
 
 // ---------- the order, the year, renumbering ----------
 
-test("rounds 2 to 7 repeat round 1's order", () => {
+// The test league's ties: NO and SEA hold picks 1-2 on the same record, ARI, PIT and PHI picks 4-6.
+const bare = (w: World, state = {}) => buildBoard(w.data, { year: 2029, ledger: { picks: w.trades } as never, state, activity: null });
+const span = (b: ReturnType<typeof bare>, from: number, to: number) => b.rounds.map((r) => r.slice(from, to).map((x) => x.orig.abbr).join(" "));
+
+test("rounds 2 to 7 rotate a tie of two", () => {
+  assert.deepEqual(span(bare(draftWorld()), 0, 2), ["NO SEA", "SEA NO", "NO SEA", "SEA NO", "NO SEA", "SEA NO", "NO SEA"]);
+});
+
+test("rounds 2 to 7 rotate a tie of three", () => {
+  assert.deepEqual(span(bare(draftWorld()), 3, 6), ["ARI PIT PHI", "PIT PHI ARI", "PHI ARI PIT", "ARI PIT PHI", "PIT PHI ARI", "PHI ARI PIT", "ARI PIT PHI"]);
+});
+
+test("an untied pick keeps its place, every team picks once a round and overall numbers run on", () => {
+  const b = bare(draftWorld());
+  assert.deepEqual(new Set(span(b, 2, 3)), new Set([b.rounds[0][2].orig.abbr]));
+  for (const r of b.rounds) assert.equal(new Set(r.map((x) => x.orig.id)).size, 32);
+  assert.deepEqual(b.rounds.flat().map((x) => x.pick), Array.from({ length: 224 }, (_, i) => i + 1));
+  const noTracker = buildBoard(draftWorld().data, { year: 2029, ledger: null, state: {}, activity: null });
+  assert.equal(noTracker.trackerDown, true);
+  assert.equal(trackerChanges(noTracker).length, 0);
+});
+
+test("a traded pick follows its team's place in that round", () => {
   const w = draftWorld();
-  const b = buildBoard(w.data, { year: 2029, ledger: null, state: {}, activity: null });
-  const order = b.rounds[0].map((r) => r.orig.id);
-  for (const r of b.rounds) assert.deepEqual(r.map((x) => x.orig.id), order);
-  assert.deepEqual(b.rounds[1][0].pick, 33);
-  assert.equal(b.trackerDown, true);
-  assert.equal(trackerChanges(b).length, 0);
+  trade(w, 2, 29, 1); // ARI's second: third of the tied three in round 2
+  const b = bare(w);
+  assert.deepEqual([b.rounds[1][5].orig.abbr, b.rounds[1][5].owner.abbr, b.rounds[1][5].pick], ["ARI", "BUF", 38]);
+  assert.equal(b.rounds[2][4].owner.abbr, "ARI");
+});
+
+test("the #draftskips board and the Draft tab use the Draft page's order in every round", async () => {
+  const w = await ready();
+  const { slots } = draftOrder(w.data);
+  const want = [1, 2, 3, 4, 5, 6, 7].map((r) => roundOrder(slots, r).map((x) => x.c.id));
+  assert.deepEqual(w.drawn.at(-1)!.rounds.map((r) => r.map((x) => x.orig.id)), want);
+  const view = (await draftView("test", w.deps))!;
+  assert.deepEqual(view.rounds.map((r) => r.picks.map((p) => p.orig)), want);
 });
 
 test("the draft year, and the base that tells a new class from the old", () => {

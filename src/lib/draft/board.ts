@@ -1,8 +1,8 @@
 // Every pick of the draft in order, with who holds it, their user and whether it is skipped: what #draftskips draws and
 // the admin panel's Draft tab lists. Pure.
 //
-// The order: EA's export has no pick list, so round 1 is the site's Draft page order (playoffs.ts) and Madden repeats it
-// in every later round. Owners are the pick tracker's (picks.ts: trades logged on the site) until an admin saves the
+// The order: EA's export has no pick list, so it is the site's Draft page order (playoffs.ts), the NFL's: teams tied on
+// record rotate within their tie each round. Owners are the pick tracker's (picks.ts: trades logged on the site) until an admin saves the
 // order as checked; from then on the saved owners are used (state.ts Verified).
 import { teamUserName, userRunTeam, type ActivityState } from "../discord/activity";
 import { pickId, PICK_ROUNDS, type PickLedger } from "../league/picks";
@@ -43,13 +43,13 @@ export type Board = {
 
 export function buildBoard(d: LeagueData, o: { year: number; ledger: PickLedger | null; state: DraftState; activity: ActivityState | null }): Board {
   const { slots, realPlayoffs, pic } = draftOrder(d);
-  const order = roundOrder(slots, 1).map((x) => x.c.team);
   const { times, attend } = settingsOf(o.state);
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const userRun = new Map(d.teams.map((t) => [t.id, userRunTeam(o.activity, d, t)]));
   const userName = new Map(d.teams.map((t) => [t.id, userRun.get(t.id) ? teamUserName(o.activity, d, t) || t.user : "CPU"]));
   const verified = o.state.verified?.year === o.year ? o.state.verified : null;
-  const rounds = PICK_ROUNDS.map((round) => order.map((orig, i): BoardRow => {
+  const rounds = PICK_ROUNDS.map((round) => roundOrder(slots, round).map((slot, i): BoardRow => {
+    const orig = slot.c.team;
     const key = pickKey(round, orig.id);
     const auto = teams.get(o.ledger?.picks.get(pickId(o.year, round, orig.id))?.owner ?? orig.id) ?? orig;
     const owner = verified ? teams.get(verified.owners[key] ?? orig.id) ?? orig : auto;
@@ -60,7 +60,7 @@ export function buildBoard(d: LeagueData, o: { year: number; ledger: PickLedger 
     const skip = verified?.skips[key] ?? null;
     // the admin's switch first; then what nobody can change (a simmed round, a computer team); then the answer
     const mark: Mark = skip === true ? "skip" : times[round - 1] === 0 ? "sim" : cpu ? "cpu" : skip === false ? "" : out ? "skip" : "";
-    return { key, round, pick: (round - 1) * order.length + i + 1, orig, owner, auto, user: userName.get(owner.id) || "", mark, skip };
+    return { key, round, pick: (round - 1) * slots.length + i + 1, orig, owner, auto, user: userName.get(owner.id) || "", mark, skip };
   }));
   return { year: o.year, rounds, times, realPlayoffs, throughWeek: pic.throughWeek, trackerDown: o.ledger === null && !verified, verified };
 }
