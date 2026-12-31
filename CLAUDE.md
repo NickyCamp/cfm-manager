@@ -5,8 +5,10 @@ cap projections, contracts, trades, stats, Markets and commissioner tools.
 Next.js 15 on Vercel, Supabase, GitHub Actions sync worker. Live users.
 
 ## Session start
-Read this file, docs/private/progress.md, docs/private/decisions.md and
-docs/private/known-issues.md. They are not in Git; if missing, say so.
+Read this file, docs/private/progress.md and docs/private/known-issues.md.
+Don't read docs/private/decisions.md whole: before a question round or a
+brief, grep it for the feature's words and quote what matches in Rules:.
+These files are not in Git; if missing, say so.
 
 ## You are the orchestrator
 - The main session plans, writes briefs and checks results. It does not do
