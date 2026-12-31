@@ -57,8 +57,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   stack, what counts, and when it becomes payable. When Nick names seasons
   ("S2"), map them to the data's years from the notes before asking.
 - Before offering an option in a question round, check it can be built as
-  described (sizes, run time), and that no two options in the round
-  contradict each other; if they can, ask how they combine in the same round.
+  described (sizes, run time), that no number in it passes a limit that
+  bounds it (a bet cap above the weekly balance), and that no two options in
+  the round contradict each other; if they can, ask how they combine in the
+  same round.
 - Run at most 3 workers at once, counting engineers still working on fixes,
   and fewer for image-heavy work (each video still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
   A worker stopped by a limit doesn't restart: resume it with SendMessage.
@@ -67,6 +69,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   the job to engineer. Never pass on a worker's report unchecked.
 - Code that sends Tickets or grants items gets a reviewer pass on its final
   commit, including fix commits, before the PR is offered for merge.
+- Keep display-only changes on their own PR from changes that pay or grant:
+  one reviewer pass, fix only blockers, merge. When one request mixes both,
+  ship the display first and tell Nick the paying part takes longer.
 - Before telling Nick what he'll see after a deploy, trace the order the code
   runs in (e.g. which sync phase comes first), not just what the PR does.
 - After a merge, check that Vercel's production deploy is on the merge commit
@@ -111,6 +116,10 @@ at session end, so a cut-off session doesn't lose them.
 ## Checks
 - `npm test` (totals are the lines starting "ℹ tests", "ℹ pass", "ℹ fail")
 - `npx tsc --noEmit`
+- When a "use client" file gains an import from src/lib, also run
+  `npx next build`: tsc doesn't catch server code pulled into the browser.
+- Use node (or npx tsx) for scratch scripts: python isn't installed here and
+  its Windows alias waits instead of failing.
 - `npx eslint src scripts tests` (warnings exist; add no errors). Scratch
   scripts go in `.tmp/` (excluded in .git/info/exclude); plain `npm run lint`
   also lints them.
