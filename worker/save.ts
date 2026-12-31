@@ -11,7 +11,7 @@ import { readJsonGz, type WorkerStorage } from "./files";
 import { incompletePull } from "./check";
 import { buildLeagueData, mergeHistory, recordGameUsers } from "../src/lib/league/build";
 import { healRenumberedLog, remapHistoryTeams, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
-import { appendEvents, diffLeague, diffNames, dropRefound, seedHistory, type LeagueHistory, type Rename } from "../src/lib/league/history";
+import { appendEvents, diffLeague, diffNames, dropRefound, repairBonusResetTrades, seedHistory, type LeagueHistory, type Rename } from "../src/lib/league/history";
 import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
 import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type SeasonStats } from "../src/lib/league/seasonStats";
@@ -129,6 +129,12 @@ function updateHistory(slug: string, saved: LeagueHistory | null, prev: LeagueDa
   }
   const healed = healRenumberedLog(hist, data);
   if (healed.dropped) { hist = healed.hist; log(`- Transaction log: dropped ${healed.dropped} fake trades from a team-id renumbering and moved ${healed.fixed} older moves onto the new team ids.`); }
+  // Before dropRefound, which then also takes out a repaired copy left by a save that failed. Never costs the sync.
+  try {
+    const fixed = repairBonusResetTrades(hist);
+    hist = fixed.hist;
+    if (fixed.repaired) log(`- Transaction log: ${fixed.repaired} player move${fixed.repaired === 1 ? "" : "s"} logged as cut and signed now read${fixed.repaired === 1 ? "s" : ""} as traded (Madden zeroes the bonus in a trade).`);
+  } catch (e) { log(`- Couldn't repair old trades in the transaction log: ${logError(e)}`); }
   const at = data.pulledAt || new Date().toISOString();
   const events = diffLeague(prev, data, at, { approved });
   // name changes, for the rule audits: a failure here mustn't cost the sync its transaction log
