@@ -235,7 +235,7 @@ export function recordsOf<R extends Pick<PayoutRecord, "id" | "discord_user_id" 
 export const ON_ANOTHER_ROW = "A free miss on this row is already recorded as paid on another row: check that one before paying anything here.";
 
 /** A payment that took a used free miss in stays with that use, however its row has been renamed or relinked since. Each row keeps
- *  just as many spend ids as it has used ones (first those on its own payments, then those on none). A payment no row matches goes
+ *  just as many spend ids as it has used ones (those on its own payments first). A payment no row matches goes
  *  to the row holding a use it paid for; a row whose use is on another row's payment is neither paid nor marked (`elsewhere`).
  *  `records`: one season's. */
 export function settleSpends<U extends PayUser>(users: U[], records: readonly PayoutRecord[]): U[] {
@@ -246,7 +246,7 @@ export function settleSpends<U extends PayUser>(users: U[], records: readonly Pa
   const recorded = new Set(list.flatMap(spentOn));
   const taken = new Set<string>();
   const ids = users.map(() => [] as string[]);
-  for (const fits of [(i: number, id: string) => onOwn[i].has(id), (_: number, id: string) => !recorded.has(id), () => true]) {
+  for (const fits of [(i: number, id: string) => onOwn[i].has(id), () => true]) {
     users.forEach((u, i) => {
       for (const id of u.spendIds ?? []) {
         if (ids[i].length < (u.spent ?? 0) && !taken.has(id) && fits(i, id)) { ids[i].push(id); taken.add(id); }

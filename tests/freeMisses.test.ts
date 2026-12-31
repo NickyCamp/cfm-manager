@@ -3328,6 +3328,8 @@ test("what a use adds: the season's own amount once paid, the current one until 
   assert.equal(adds(unpaid, 2027), 20_000);
   // 7 misses are 5,000 below 0: one fewer is worth 10,000, not 15,000; 9 are still at 0 with 8
   assert.deepEqual([adds(pays(0, 7), 2027), adds(pays(0, 9), 2027)], [10_000, 0]);
+  // a sheet season has no base pay to be down at 0
+  assert.equal(adds(pays(9, 0), 2026), 15_000);
   const sheet = pays(2, 0, { grants: [grant("alpha", 2, 2029)] });
   sheet.w.settings = dearer;
   assert.equal(adds(sheet, 2026), 20_000);
