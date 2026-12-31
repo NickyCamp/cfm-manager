@@ -503,7 +503,7 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
     };
   }
   if (fresh) {
-    await post(ch, { content: `**User activity.** Every user game played posts here after each sync. After each advance, the week that ended gets a wrap-up: games an admin set with \`/set\` first (the team picked for \`activity\` gets a game played, not a miss), then every other game, which counts as played for both users unless an admin sets Force Sim on it with \`/set force\` (a miss for both). Season totals are in the next message and stay up to date.` });
+    await post(ch, { content: `**User activity.** Every user game played posts here after each sync. After each advance, the week that ended gets a wrap-up: games an admin set with \`/set\` first (the team picked for \`activity\` gets a game played, not a miss), then every other game, which counts as played for both users unless an admin sets Force Sim on it with \`/set force\` (a miss for both). Season totals are in the next message and stay up to date.${playoffsCount(lg.settings) ? "" : " Playoff games don't count in this league: they aren't posted, and nothing in them is a game played or a miss."}` });
   }
   await save(lg, st);
   return st;
