@@ -32,6 +32,7 @@ import { seasonNow } from "./seasonNow";
 import { seasonOk } from "./wheel";
 import { createWheel, postWheel, updateWheel } from "./wheelActions";
 import { wheelDb } from "./wheelDb";
+import { storeCapsCatalog } from "./storeCaps";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
@@ -170,6 +171,9 @@ export type ActionDeps = {
   /** The league's redemption inventory; null when it can't be read (never throws): redeeming then goes by the built-in one. Left out
    *  (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog | null>;
+  /** The league's store catalog, for a wheel that follows the store's OTA caps (storeCaps.ts); null when it can't be read (never
+   *  throws). Left out (tests): as unread. */
+  storeCatalog?(leagueId: string): Promise<Catalog | null>;
   leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string; season?: { year: number; stage: number; week: number } } | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
@@ -181,6 +185,7 @@ export const realActionDeps: ActionDeps = {
   useDb: (leagueId) => grantUseDb(leagueId),
   seasonStarts: (leagueId) => seasonStarts(leagueId),
   catalog: (leagueId) => inventoryOrNull(leagueId),
+  storeCatalog: (leagueId) => storeCapsCatalog(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
   now: () => new Date(),
   picked: (e) => afterResponse(() => afterPick(e)),
@@ -221,6 +226,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
       season: seasonOk(league?.season) ? league.season : null,
+      storeCatalog: async () => (await deps.storeCatalog?.(who.leagueId)) ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use", league.pulledAt) : null,
     });
@@ -334,6 +340,9 @@ export type UseData = {
   now: string;
   /** The league's redemption inventory: what the page's own checks go by. */
   catalog: Catalog;
+  /** The league's store catalog, read only when the member can use something of a wheel that follows the store's OTA caps. null: it
+   *  couldn't be read. */
+  storeCatalog?: Catalog | null;
 };
 /** One of the member's own uses of redeemed items. */
 type MyGrantUse = { requestId: string; item: string; /** "Alex Example (QB): what was asked for". */ players: string[]; note: string | null; usedAt: string; status: UseStatus; text: string };
@@ -349,7 +358,9 @@ async function loadUseData(slug: string, leagueId: string, discordId: string, st
   const league = await getLeagueData(slug).catch(() => null);
   const [mine, pending, uses] = await Promise.all([ownRoster(slug, wantsRatings), db.pending(discordId), db.limitUses(discordId)]);
   const applied = await db.applied(discordId, league?.pulledAt ?? null);
-  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
+  const wantsStore = events.some((e) => e.event.storeCaps && e.mine?.held.some((h) => h.left > 0 && !h.expired));
+  const store = wantsStore ? { storeCatalog: await storeCapsCatalog(leagueId) } : {};
+  return { ...store, team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
 }
 
 /** The inventory the member's page goes by, read only when there is an event or a past use of theirs to describe. */

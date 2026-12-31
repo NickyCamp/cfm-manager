@@ -110,7 +110,8 @@ test("import boundary: redemption code never loads or saves the store's catalog,
     const text = readFileSync(f, "utf8");
     assert.ok(!text.includes("store_catalogs"), `${f} names the store's table`);
     for (const i of imports(f)) {
-      if (i.from === "src/lib/store/catalogDoc/db.ts") assert.fail(`${f} imports ${i.names.trim()} from the store catalog's database`);
+      // one exception (Nick, 2026-12-31): a wheel that follows the store's OTA caps reads them there, and only reads
+      if (i.from === "src/lib/store/catalogDoc/db.ts") assert.deepEqual([f, i.names.trim()], ["src/lib/redemptions/storeCaps.ts", "{ loadCatalog }"]);
       // the Store tab's handlers are borrowed for the redemption table: only with the redemption's own dependencies
       if (i.from === "src/lib/store/catalogApi.ts") assert.equal(f, "src/lib/redemptions/inventoryApi.ts");
     }

@@ -73,6 +73,9 @@ export type UseGrantInput = GrantRequest & {
   /** Where the league stands in the synced data, for a wheel reward whose use-by isn't stamped yet (left out: it couldn't be read, and
    *  the stamped date alone decides). */
   season?: SeasonNow | null;
+  /** Reads the store's catalog, asked only for a wheel that follows the store's OTA caps (storeCaps.ts). null, a throw or left out: it
+   *  couldn't be read, and no OTA of such a wheel is used. */
+  storeCatalog?: () => Promise<Catalog | null>;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
 
@@ -109,11 +112,12 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
-      const wheel = event.kind === "wheel";
+      const wheel = event.kind === "wheel", storeCaps = wheel && Boolean(event.storeCaps);
+      const store = storeCaps ? await Promise.resolve(input.storeCatalog?.()).catch(() => null) : null;
       const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
       const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units, as: input.as },
-        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread, ...(wheel ? { wheel } : {}) });
+        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread, ...(wheel ? { wheel } : {}), ...(storeCaps ? { storeCaps, store } : {}) });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
       if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog, input.fromSite));
 

@@ -46,6 +46,9 @@ export type RedeemPort = {
   /** The league's redemption inventory; null when it can't be read (redeeming goes on, by the built-in one). Left out (tests): the
    *  built-in one. */
   catalog?(who: RedeemMember): Promise<Catalog | null>;
+  /** The league's store catalog, for a wheel that follows the store's OTA caps; null when it can't be read. Left out (tests): as
+   *  unread. */
+  storeCatalog?(who: RedeemMember): Promise<Catalog | null>;
   /** What the check before Confirm needs besides the roster. */
   useContext(slug: string, who: RedeemMember): Promise<UseContext>;
   /** The member's uses still waiting for an admin. */
@@ -61,6 +64,7 @@ const realPort: RedeemPort = {
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),
   catalog: async (who) => { const port = await real(); return port.catalog ? port.catalog(who) : DEFAULT_REDEMPTION_CATALOG; },
+  storeCatalog: async (who) => (await (await real()).storeCatalog?.(who)) ?? null,
   useContext: async (slug, who) => (await real()).useContext(slug, who),
   waiting: async (who) => (await real()).waiting(who),
   pick: async (who, eventId, optionId) => (await real()).pick(who, eventId, optionId),
@@ -375,8 +379,10 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
 
   // the checks the server makes under the lock on Confirm, read-only here, so an ineligible use is refused up front
   const ctx = await env.port.useContext(slug, who);
+  const storeCaps = line.event.kind === "wheel" && Boolean(line.event.storeCaps);
+  const store = storeCaps ? (await env.port.storeCatalog?.(who)) ?? null : null;
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null, ...(line.event.kind === "wheel" ? { wheel: true } : {}) });
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null, ...(line.event.kind === "wheel" ? { wheel: true } : {}), ...(storeCaps ? { storeCaps, store } : {}) });
   if (!check.ok) return say(clip([`❌ ${check.errors.join(" ")}`, asHint(catalog, held.grantKey, useAs)].filter(Boolean).join("\n"), 1900));
 
   const rid = env.newId();

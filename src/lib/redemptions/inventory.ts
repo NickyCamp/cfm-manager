@@ -1,5 +1,5 @@
 // The redemption inventory (Nick, 2026-12-22): redemption events' own items, limits and rating caps, separate from the store's. Neither
-// reads the other's saved document. This module is what a league has until it saves its own (redemption_catalogs, inventoryDb.ts): a
+// reads the other's saved document, but for a wheel that follows the store's OTA caps (storeCaps.ts). This module is what a league has until it saves its own (redemption_catalogs, inventoryDb.ts): a
 // one-time copy of the built-in store items plus the items only redemptions have, with no limits and no rating caps (members use all
 // they're granted; an admin adds their own). Pure; the browser loads it.
 import { OTHER_KEY } from "@/lib/store/items";
