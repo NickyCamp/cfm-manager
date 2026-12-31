@@ -416,9 +416,9 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
       endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, unsent: status === "paid" ? unsent : 0, status, left,
-      canTopUp: o.payable && topUp > 0 && sendable,
-      canMarkTopUp: o.payable && topUp > 0 && !sendable,
-      canEnterBonus: o.payable && status === "paid" && Boolean(bonusPending), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
+      canTopUp: open && topUp > 0 && sendable,
+      canMarkTopUp: open && topUp > 0 && !sendable,
+      canEnterBonus: open && status === "paid" && Boolean(bonusPending), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
       discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference, spendDue,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),

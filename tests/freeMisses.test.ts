@@ -3364,6 +3364,20 @@ test("pay: Discord's Pay all says who's held back for a use on another row, neve
   assert.deepEqual([x.sent(), (await x.view(2027)).rows.map((r) => [r.name, r.heldBack])], [[100_000], [["Alpha", true], ["Bravo", false]]]);
 });
 
+test("a row held back for a use on another row offers no streak bonus either: not sent, recorded or typed in", () => {
+  const user = (key: string, discordId: string) => ({ key, keys: [key], tags: [key], name: key, teams: [], played: 17, misses: 0, account: { discordId, discordName: key }, unlinked: "", here: "yes", playsAs: [], markedLeft: false }) as unknown as PayUser;
+  const paid = (key: string, discordId: string) => ({ id: key, season: 2027, user_key: key, user_name: key, discord_user_id: discordId, aliases: [key], status: "paid", amount: 100_000, pending_amount: null, misses: 0, base: 100_000, per_miss: 15_000, source: "payout" }) as unknown as PayoutRecord;
+  // a bonus to send, one that can only be recorded (paid to another account), and one that can't be told
+  const users = [user("send", "1"), user("record", "2"), user("typed", "3")];
+  const records = [paid("send", "1"), paid("record", "9"), paid("typed", "3")];
+  const earned = { known: true as const, bonus: 10_000, seasons: 2, why: "" };
+  const streaks = new Map<string, unknown>([["send", earned], ["record", earned], ["typed", { known: false, why: "can't be told" }]]);
+  const offers = (elsewhere: boolean) => Object.fromEntries(payoutRows({ users: users.map((u) => ({ ...u, elsewhere })), records, rates: DEFAULT_RATES, streaks: streaks as never, final: false, payable: true, now: 0 })
+    .map((r) => [r.key, [r.canTopUp, r.canMarkTopUp, r.canEnterBonus, r.heldBack]]));
+  assert.deepEqual(offers(false), { send: [true, false, false, false], record: [false, true, false, false], typed: [false, false, true, false] });
+  assert.deepEqual(offers(true), { send: [false, false, false, true], record: [false, false, false, true], typed: [false, false, false, false] });
+});
+
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
   const st = state([]);
   assert.match(spendEffect(st, 2027, 20_000), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);
