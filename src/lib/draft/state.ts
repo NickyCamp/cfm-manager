@@ -166,6 +166,9 @@ export function easternBoxes(iso: string | undefined): { date: string; time: str
   return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
 }
 
+/** "Sat, Jan 16, 8:00 PM ET". */
+export const whenET = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ET`;
+
 /** A short stable code of some text (FNV-1a). */
 export function hashOf(s: string): string {
   let h = 2166136261;
