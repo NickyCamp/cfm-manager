@@ -159,9 +159,11 @@ test("a trade sent the other way, or seen before the proposal was made, isn't it
     assert.deepEqual(x.settings.proposalPicks, { p: "unmatched" });
   }
   // each side is checked on its own
-  const x = league(byId(prop("p", { pa: [], pb: [2] })));
-  await x.sync([moved(2, A.id, B.id)]);
-  assert.equal(x.settings.tradePicks, undefined);
+  for (const [o, e] of [[{ pa: [], pb: [2] }, moved(2, A.id, B.id)], [{ pa: [1], pb: [] }, moved(1, B.id, A.id)]] as const) {
+    const x = league(byId(prop("p", { pa: [...o.pa], pb: [...o.pb] })));
+    await x.sync([e]);
+    assert.equal(x.settings.tradePicks, undefined);
+  }
 });
 
 test("a trade that isn't in the log yet is said once, then recorded when it shows up", async () => {
