@@ -1,5 +1,5 @@
 // Free misses (Nick, 2026-12-30): prizes (a wheel spin, a holiday event) that each cancel one miss for the season payout and the
-// No Miss streak bonus. The charts and tables still show the games actually missed, with the free misses used beside them.
+// No Miss streak bonus. The charts and tables show the misses left, marked where one was used.
 // Nothing is ever marked "used": what each grant covers is worked out again from the grants and the real misses every time, so a fixed
 // count, a removed grant or a finished season corrects itself. Only regular season misses can use one.
 // End of the cycle (Nick, 2026-12-30): once the season marked as the cycle's last is over, whatever is still held clears open misses

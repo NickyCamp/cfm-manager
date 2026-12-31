@@ -1925,7 +1925,7 @@ test("/freemiss: what's held, the old season, a confirmation, and one use", asyn
   // the same confirmation again uses nothing more
   assert.equal((await x.tap(yes.custom_id)).message!.content, ALREADY_USED);
   assert.equal(x.stored().length, 1);
-  // the Free column counts it in the season it cleared
+  // the free count is in the season it cleared
   const season = _test.seasonRows(x.data(), x.st(), x.full()).find((r) => r.key === "user3")!;
   const cycle = _test.cycleRows(x.data(), x.st(), x.full()).rows.find((r) => r.key === "user3")!;
   assert.deepEqual([season.missed, season.free, cycle.missed, cycle.free], [1, 1, 2, 2]);
@@ -2212,7 +2212,7 @@ test("spend: it comes out of the grant later misses could least want", () => {
   assert.equal(from(wide, late), late);
 });
 
-test("one used on this season shows in this season's Free column", async () => {
+test("one used on this season counts in this season's free ones", async () => {
   // Season 1's own free miss with nothing to do there: this season's miss stays open for it
   const x = await inventory({ sheetMisses: 0, count: 1 });
   await x.remove();
