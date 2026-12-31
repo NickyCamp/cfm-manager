@@ -435,8 +435,9 @@ async function say(channelId: string, body: Record<string, unknown>, what: strin
   }
 }
 
-/** Finds or makes the Activity category and #activity-tracker-week (bot-only). Keeps the counts if they exist. */
-async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): Promise<ActivityState | string> {
+/** Finds or makes the Activity category and #activity-tracker-week (bot-only). Keeps the counts if they exist.
+ *  unrepaired: gets the channels whose permissions couldn't be set. */
+async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean, unrepaired: string[] = []): Promise<ActivityState | string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   const old = readActivity(lg);
@@ -462,9 +463,17 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
   const one = async (known: string | undefined, name: string, topic: string): Promise<string> => {
     let id = (known && chans.find((c) => c.id === known)?.id) || chans.find((c) => c.type === 0 && c.parent_id === cat && c.name === name)?.id;
     if (id && repair) {
-      // a topic change can be rate limited for minutes: not waited for
-      const r = await dc("PATCH", `/channels/${id}`, { permission_overwrites: locked, topic, parent_id: cat }, undefined, { maxWaitMs: 2_000 });
-      if (!r.ok) console.error(`activity: #${name} wasn't repaired (Discord ${r.status})`);
+      const set = (body: Record<string, unknown>) => dc("PATCH", `/channels/${id}`, body, undefined, { maxWaitMs: 2_000 });
+      // a topic change can be rate limited for minutes: not waited for, and the permissions don't wait on it
+      const r = await set({ permission_overwrites: locked, topic, parent_id: cat });
+      if (!r.ok) {
+        console.error(`activity: #${name}'s topic wasn't set (Discord ${r.status}), repairing without it`);
+        const bare = await set({ permission_overwrites: locked, parent_id: cat });
+        if (!bare.ok) {
+          console.error(`activity: #${name} wasn't repaired (Discord ${bare.status})`);
+          unrepaired.push(id);
+        }
+      }
     }
     if (!id) {
       const r = await makeChannel(guildId, { name, type: 0, parent_id: cat, topic }, locked);
@@ -481,9 +490,11 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
     cycleCh = await one(old?.cycleChannelId, CYCLE_CH, CYCLE_TOPIC);
   } catch (e) { return (e as Error).message; }
   const fresh = Boolean(made[CHANNEL]);
+  // not marked as having the new lock while a channel still lacks it: the next run tries again
+  const lock = unrepaired.length ? old?.lock : 2;
   const st: ActivityState = old
-    ? { ...old, lock: 2, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: fresh ? null : old.totalsMessageId }
-    : withPlayoffRule({ lock: 2, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: null, season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [] }, lg.settings);
+    ? { ...old, lock, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: fresh ? null : old.totalsMessageId }
+    : withPlayoffRule({ lock, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: null, season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [] }, lg.settings);
   // the league's sheet for the seasons before the bot (once)
   // (again when the sheet in activitySeeds.ts changes version, e.g. a user leaving: Melo → Lee on the Saints)
   const seed = seedFor(lg.slug, lg.name);
@@ -1341,12 +1352,14 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const d = await getLeagueData(slug);
     if (!d) return "No league data yet.";
     const isNew = !readActivity(fresh);
-    const st = await ensureChannel(fresh, d, true);
+    const unrepaired: string[] = [];
+    const st = await ensureChannel(fresh, d, true, unrepaired);
     if (typeof st === "string") return st;
     const res = await runActivity(fresh, st, d, true);
     ran = true;
     return [
-      isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; ${st.playoffsOff ? "preseason and playoff games never count (playoffs are switched off in Admin, Activity)" : "preseason never counts"}.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> repaired and up to date.`,
+      isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; ${st.playoffsOff ? "preseason and playoff games never count (playoffs are switched off in Admin, Activity)" : "preseason never counts"}.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> ${unrepaired.length ? "updated" : "repaired and up to date"}.`,
+      unrepaired.length ? `The bot couldn't set the permissions on ${unrepaired.map((id) => `<#${id}>`).join(", ")}: check it has Manage Channels and Manage Permissions there, then run /activitychannels again.` : "",
       st.seed ? `The all-seasons chart starts from the league's sheet (${st.seed.seasons.join(", ")}): ${st.seed.rows.filter((r) => !r.ea).length ? `couldn't match ${st.seed.rows.filter((r) => !r.ea).map((r) => r.name).join(", ")} to a team with a user` : "every row matched to its team's user"}.` : "",
       "It updates after every sync: played games right away, and after each advance a wrap-up with admin forces (/set, with the `activity` team getting a game played) and every other game counted as played unless an admin sets Force Sim (a miss for both users).",
       res,

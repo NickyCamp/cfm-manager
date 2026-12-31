@@ -435,7 +435,55 @@ test("a topic rate limit isn't waited for, on the switch or /activitychannels, a
   assert.ok(said().includes("activity: the season channel's topic wasn't changed (Discord 429)"), said().join("\n"));
   assert.equal(due(x), undefined, "the topic alone doesn't keep the charts redrawing");
   await activityChannelsCmd(x.slug, false);
-  assert.ok(said().includes("activity: #activity-tracker-season wasn't repaired (Discord 429)"), said().join("\n"));
+  assert.ok(said().includes("activity: #activity-tracker-season's topic wasn't set (Discord 429), repairing without it"), said().join("\n"));
+});
+
+// ---------- /activitychannels' repair ----------
+
+const patches = (x: ReturnType<typeof tracked>, which: "week" | "season" | "cycle") => x.discord.calls.filter((c) => c.method === "PATCH" && c.path === `/channels/${x.channels[which]}`).map((c) => Object.keys(c.body as Row).sort());
+/** A change made behind the tracker's back: the revision moves too, so the held copy of the settings is read again. */
+const edit = (x: ReturnType<typeof tracked>, change: (s: Row) => void) => { change(x.settings()); x.row().settings_rev = Number(x.row().settings_rev) + 1; };
+const lockNow = (x: ReturnType<typeof tracked>) => (x.settings().activity as ActivityState).lock;
+
+test("a topic rate limit on the repair: the permissions and category are set without it", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  x.discord.on = (method, p, body) => (method === "PATCH" && p === `/channels/${x.channels.season}` && "topic" in body ? new Response(JSON.stringify({ retry_after: 60 }), { status: 429 }) : undefined);
+  x.clear();
+  const reply = await activityChannelsCmd(x.slug, false);
+  assert.deepEqual(patches(x, "season"), [["parent_id", "permission_overwrites", "topic"], ["parent_id", "permission_overwrites"]]);
+  assert.deepEqual(patches(x, "week"), [["parent_id", "permission_overwrites", "topic"]], "no second try when the first one works");
+  const channel = x.discord.channels.find((c) => c.id === x.channels.season) as unknown as Row;
+  assert.ok((channel.permission_overwrites as unknown[]).length);
+  assert.equal(channel.parent_id, (x.settings().activity as ActivityState).categoryId);
+  assert.match(reply, /repaired and up to date/);
+  assert.equal(lockNow(x), 2);
+});
+
+test("a channel whose permissions can't be set isn't reported as repaired or marked, and a later run retries while tracking goes on", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  edit(x, (s) => { (s.activity as ActivityState).lock = 1; });
+  x.discord.on = (method, p) => (method === "PATCH" && p === `/channels/${x.channels.cycle}` ? new Response("{}", { status: 403 }) : undefined);
+  const reply = await activityChannelsCmd(x.slug, false);
+  assert.doesNotMatch(reply, /repaired/);
+  assert.match(reply, new RegExp(`couldn't set the permissions on <#${x.channels.cycle}>:`));
+  assert.equal(lockNow(x), 1);
+  x.use(played());
+  x.clear();
+  await x.sync();
+  assert.equal(patches(x, "cycle").length, 2, "tried again");
+  assert.equal(lockNow(x), 1);
+  assert.ok(x.posts().length > 0, "the played game is still posted");
+  x.discord.on = undefined;
+  x.clear();
+  await x.sync();
+  assert.equal(lockNow(x), 2);
+  x.clear();
+  await x.sync();
+  assert.deepEqual(patches(x, "cycle"), [], "nothing left to repair");
 });
 
 test("each switch redraws the all-seasons chart, with that way's totals", async () => {
@@ -474,6 +522,17 @@ test("a new week channel's first message says playoffs don't count only when the
     const first = w.discord.sent("POST", /\/messages$/).find((c) => JSON.stringify(c.body).includes("**User activity.**"))!;
     assert.equal(/Playoff games don't count in this league/.test(JSON.stringify(first.body)), says);
   }
+});
+
+test("first setup over a channel already there whose permissions can't be set: on, told so, and not marked", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = discordWorld({ data: data(18) });
+  w.discord.channels.push({ id: "cat", name: "Activity", type: 4 }, { id: "old-week", name: "activity-tracker-week", type: 0, parent_id: "cat" });
+  w.discord.on = (method, p) => (method === "PATCH" && p === "/channels/old-week" ? new Response("{}", { status: 403 }) : undefined);
+  const reply = await activityChannelsCmd(w.slug, false);
+  assert.match(reply, /^Activity tracking is on:/);
+  assert.match(reply, /couldn't set the permissions on <#old-week>:/);
+  assert.equal((w.settings().activity as ActivityState).lock, undefined);
 });
 
 // ---------- /set ----------
