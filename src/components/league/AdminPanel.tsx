@@ -8,6 +8,7 @@ import { ActivityPayouts } from "@/components/league/ActivityPayouts";
 import { ActivitySection } from "@/components/league/ActivitySection";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
+import { DraftAdmin } from "@/components/league/DraftAdmin";
 import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
 import { SpecialRedemptions } from "@/components/league/redemptions/SpecialRedemptions";
 import { WheelRedemptions } from "@/components/league/redemptions/WheelRedemptions";
@@ -92,12 +93,14 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const [storeDirty, setStoreDirty] = useState(false);
   const [itemsDirty, setItemsDirty] = useState(false);
   const [rulesDirty, setRulesDirty] = useState(false);
+  const [draftDirty, setDraftDirty] = useState(false);
   const tabs = [
     ["games", "Games"],
     ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
     ["markets", "Markets"],
     ["awards", "Awards"],
     ["activity", "Activity"],
+    ["draft", draftDirty ? "Draft (unsaved)" : "Draft"],
     ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
     ["redemption-items", itemsDirty ? "Redemption items (unsaved)" : "Redemption items"],
@@ -117,6 +120,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
   if (tab === "rules" && !rulesOpened) setRulesOpened(true);
   const [activityOpened, setActivityOpened] = useState(tab === "activity"); // stays mounted, so "Pay all" goes on behind another tab
   if (tab === "activity" && !activityOpened) setActivityOpened(true);
+  const [draftOpened, setDraftOpened] = useState(tab === "draft"); // the Draft tab keeps unsaved pick edits
+  if (tab === "draft" && !draftOpened) setDraftOpened(true);
   const [scheduleSlot, setScheduleSlot] = useState<HTMLDivElement | null>(null); // the Activity tab's Tracking section
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
   const nav = useRef<HTMLElement>(null);
@@ -295,6 +300,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
             </ActivitySection>
           </div>
         )}
+
+        {draftOpened && <div hidden={tab !== "draft"}><DraftAdmin slug={data.slug} onDirty={setDraftDirty} /></div>}
 
         {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
 
