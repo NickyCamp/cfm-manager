@@ -108,6 +108,8 @@ export type ActivityState = {
   backfilled?: number;
   /** Fixes commissioners make on the site's Admin → Activity page (activityAdmin.ts). */
   admin?: ActivityAdmin;
+  /** The playoff switch was saved and the totals and charts aren't all redrawn since: every run does it until they are. */
+  redrawDue?: true;
   /** The league has playoff games switched off. Never saved: withPlayoffRule sets it from the league's settings on each read. */
   playoffsOff?: true;
 };
@@ -455,7 +457,11 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
   const made: Record<string, boolean> = {};
   const one = async (known: string | undefined, name: string, topic: string): Promise<string> => {
     let id = (known && chans.find((c) => c.id === known)?.id) || chans.find((c) => c.type === 0 && c.parent_id === cat && c.name === name)?.id;
-    if (id && repair) await dc("PATCH", `/channels/${id}`, { permission_overwrites: locked, topic, parent_id: cat });
+    if (id && repair) {
+      // a topic change can be rate limited for minutes: not waited for
+      const r = await dc("PATCH", `/channels/${id}`, { permission_overwrites: locked, topic, parent_id: cat }, undefined, { maxWaitMs: 2_000 });
+      if (!r.ok) console.error(`activity: #${name} wasn't repaired (Discord ${r.status})`);
+    }
     if (!id) {
       const r = await makeChannel(guildId, { name, type: 0, parent_id: cat, topic }, locked);
       if (!r.ok) throw new Error(r.status === 403 ? `The bot couldn't make #${name}: it needs Manage Channels.` : `Discord said ${r.status} making #${name}.`);
@@ -499,18 +505,19 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
   return st;
 }
 
-/** Keeps the season-totals message current (made on first use, or again if it was deleted). */
-async function refreshTotals(st: ActivityState, d: LeagueData) {
+/** Keeps the season-totals message current (made on first use, or again if it was deleted). False: Discord didn't take it. */
+async function refreshTotals(st: ActivityState, d: LeagueData): Promise<boolean> {
   const embed = totalsEmbed(d, st);
   if (st.totalsMessageId) {
     const r = await dc("PATCH", `/channels/${st.channelId}/messages/${st.totalsMessageId}`, { embeds: [embed], allowed_mentions: { parse: [] } });
-    if (r.ok || !isGone(r)) return;
+    if (r.ok) return true;
+    if (!isGone(r)) { console.error(`activity: the totals message wasn't updated (Discord ${r.status})`); return false; }
   }
   const m = await post(st.channelId, { embeds: [embed] });
-  if (m.ok) {
-    st.totalsMessageId = String(m.data.id);
-    await dc("PUT", `/channels/${st.channelId}/pins/${st.totalsMessageId}`).catch(() => null);
-  }
+  if (!m.ok) { console.error(`activity: the totals message wasn't posted (Discord ${m.status})`); return false; }
+  st.totalsMessageId = String(m.data.id);
+  await dc("PUT", `/channels/${st.channelId}/pins/${st.totalsMessageId}`).catch(() => null);
+  return true;
 }
 
 /** How a user shows on the charts: their name from the league's sheet when there is one. */
@@ -719,7 +726,8 @@ function chartsDrawn(st: ActivityState, ended: number | null, posted: Posted, so
   const up = chartsOf(st).some((c) => posted.charts[c] === null);
   const unread = posted.unread && up ? `went up without the free misses: ${bare(posted.unread)}` : "";
   if (ended == null) {
-    return [failed ? `Activity charts ${failed}; the next advance or an admin edit draws them again` : "", unread ? `Activity charts ${unread}` : ""].filter(Boolean);
+    const again = st.redrawDue ? "the next update tries again" : "the next advance or an admin edit draws them again";
+    return [failed ? `Activity charts ${failed}; ${again}` : "", unread ? `Activity charts ${unread}` : ""].filter(Boolean);
   }
   // each chart is tried until it's up with its free misses, without posting a good one again, then left alone
   const done = [...new Set([...(sofar?.done ?? []), ...chartsOf(st).filter((c) => posted.charts[c] === null && !posted.unread)])];
@@ -1036,6 +1044,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   if (d.overlaysUnread) throw new Error(FLAGS_UNREAD);
   const notes: string[] = [];
   const result = () => (notes.length ? `Activity: ${notes.join("; ")}.` : "Activity: nothing new.");
+  // the playoff switch's redraw didn't all go up
+  if (st.redrawDue) redraw = true;
   noteOwners(st, d);
   // for the No Miss streak only (no-op in a new season's first run: the rollover below needs the old season's byes)
   try { noteByes(st, d); }
@@ -1146,7 +1156,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   if (unsent.length) st.unsent = unsent; else delete st.unsent;
 
   // a totals message that can't be updated mustn't lose the save below
-  if (changed || !st.totalsMessageId) await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
+  let totalsUp = true;
+  if (changed || !st.totalsMessageId || st.redrawDue) totalsUp = await refreshTotals(st, d).catch((e) => { console.error("activity totals", (e as Error).message); return false; });
   // the cycle just ended: held free misses now clear earlier ones, so the charts are redrawn even with nothing to wrap up
   const ended = endedFor(st, d);
   if (ended == null) { delete st.cycleEndDrawn; delete st.cycleEndPost; }
@@ -1162,9 +1173,11 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   const ms = endsAt == null ? CHARTS_MS : Math.min(CHARTS_MS, endsAt - Date.now() - ROUTE_SPARE_MS);
   const posted = await tryCharts(lg, st, d, { ms, only: all ? undefined : chartsOf(st).filter((c) => !sofar?.done.includes(c)) });
   for (const note of chartsDrawn(st, ended, posted, sofar, sync)) notes.push(note);
-  if (ended != null) {
+  const shown = Boolean(st.redrawDue) && totalsUp && chartsOf(st).every((c) => posted.charts[c] === null);
+  if (shown) delete st.redrawDue;
+  if (ended != null || shown) {
     try { await save(lg, st); }
-    catch (e) { console.error("activity: the end of the cycle's charts weren't noted", lg.slug, (e as Error).message); }
+    catch (e) { console.error("activity: what became of the charts wasn't noted", lg.slug, (e as Error).message); }
   }
   return result();
 }
@@ -1616,6 +1629,8 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
       admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(admin.log || [])].slice(0, 100);
       // saved before anything is posted: the note and the recount only follow an edit that's really in
       const also = o.playoffs == null ? undefined : (s: Record<string, unknown>) => { if (o.playoffs) delete s.activityPlayoffs; else s.activityPlayoffs = false; };
+      // in the same write: a redraw that fails now is done by a later run
+      if (o.playoffs != null) st.redrawDue = true;
       try { await save(lg, st, also); }
       catch (e) {
         console.error("activity admin edit", slug, (e as Error).message);
@@ -1626,7 +1641,7 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     if ("error" in written) return { ok: false, text: written.error };
     const { res } = written;
     if (st.channelId) await say(st.channelId, { content: note(res) }, "the site admin note");
-    if (o.playoffs != null) await showPlayoffRule(st, d);
+    if (o.playoffs != null) await showPlayoffTopic(st);
     try { return { ok: true, saved: true as const, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
     catch (e) {
       console.error("activity: the recount after an admin edit failed", slug, (e as Error).message);
@@ -1637,14 +1652,14 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
   return result;
 }
 
-/** After playoffs are switched: the totals message (no game changed, so the recount leaves it alone) and the season channel's topic.
- *  Never throws. */
-async function showPlayoffRule(st: ActivityState, d: LeagueData): Promise<void> {
-  await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
+/** After playoffs are switched: the season channel's topic. Never throws. */
+async function showPlayoffTopic(st: ActivityState): Promise<void> {
   if (!st.seasonChannelId) return;
   // Discord allows two topic changes in 10 minutes and asks for minutes after that: not waited for (/activitychannels sets it too)
-  await dc("PATCH", `/channels/${st.seasonChannelId}`, { topic: seasonTopic(!st.playoffsOff) }, undefined, { maxWaitMs: 2_000 })
-    .catch((e) => console.error("activity: the season channel's topic wasn't changed", (e as Error).message));
+  try {
+    const r = await dc("PATCH", `/channels/${st.seasonChannelId}`, { topic: seasonTopic(!st.playoffsOff) }, undefined, { maxWaitMs: 2_000 });
+    if (!r.ok) console.error(`activity: the season channel's topic wasn't changed (Discord ${r.status})`);
+  } catch (e) { console.error("activity: the season channel's topic wasn't changed", (e as Error).message); }
 }
 
 /** Read-only helpers for the admin page. */
