@@ -116,10 +116,14 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   and contain private details: never copy them into committed files.
 
 ## Session end
-1. Update docs/private/progress.md.
+1. Update docs/private/progress.md. It holds only open items and work in
+   flight: once a PR is merged and checked, move its entry to
+   docs/private/notes/progress-archive.md.
 2. Add new decisions to docs/private/decisions.md and new gotchas to
    docs/private/known-issues.md.
-3. Run the reflect skill. It proposes edits; apply none until Nick approves.
+3. Remove each worktree in .claude/worktrees whose PR is merged and whose
+   `git status` is clean (`git worktree remove <path>`).
+4. Run the reflect skill. It proposes edits; apply none until Nick approves.
 
 Write a PR's known-issues.md and decisions.md lines when the PR opens, not
 at session end, so a cut-off session doesn't lose them.
