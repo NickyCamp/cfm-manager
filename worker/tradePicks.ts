@@ -10,7 +10,7 @@ import type { TradePicks, TxEvent } from "../src/lib/league/history";
 import type { LeagueData } from "../src/lib/league/types";
 
 const WHY: Record<Unmatched, string> = {
-  "no-trade": "isn't in the transaction log, so its picks aren't recorded yet. They will be if it shows up in a later sync.",
+  "no-trade": "has no matching trade in the transaction log after the proposal yet, so its picks aren't recorded. If it was already made in Madden, record the picks under Admin, Draft on the site.",
   taken: "matches only a trade that another approved proposal was recorded as, so its picks weren't added. If it was a separate trade, a commissioner can record them under Admin, Draft on the site.",
   unreadable: "has picks that can't be read now, so they weren't recorded. A commissioner can record them under Admin, Draft on the site.",
 };

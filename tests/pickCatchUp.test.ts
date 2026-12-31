@@ -170,7 +170,7 @@ test("a trade that isn't in the log yet is said once, then recorded when it show
   const x = league(byId(prop("p")));
   await x.sync([]);
   assert.equal(x.lines.length, 1);
-  assert.match(x.lines[0], /isn't in the transaction log/);
+  assert.match(x.lines[0], /no matching trade in the transaction log after the proposal yet.*record the picks under Admin, Draft/);
   assert.equal(await x.sync([]), null);
   assert.deepEqual(x.lines, []);
   assert.equal(x.writes, 1);
