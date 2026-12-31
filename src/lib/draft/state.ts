@@ -140,18 +140,22 @@ export const rookieBase = (d: LeagueData) => d.players.reduce((m, p) => (drafted
 /** The players of a draft newer than `base`. */
 export const newClass = (d: LeagueData, base: number) => d.players.filter((p) => drafted(p) && !p.gone && p.yearsPro === 0 && (p.draft.ea ?? 0) > base);
 
-/** Has a new draft class arrived? At least a round's worth of picks, and somebody from round 7, so a sync made in the
- *  middle of the draft doesn't count. `base` 0 or missing: unknown, so no. */
+/** Is this class in? Only with round 7 complete, a pick for every team (Madden has no extra picks), so nothing moves on
+ *  in the middle of a draft. */
+const wholeClass = (cls: Player[], teams: number) => teams > 0 && cls.filter((p) => p.draft.round === 7).length >= teams;
+
+/** An export with no teams or no players says nothing: the draft leaves everything as it is. */
+export const hasRoster = (d: LeagueData) => d.teams.length > 0 && d.players.some((p) => !p.gone && !p.archived);
+
+/** Has a new draft class arrived? `base` 0 or missing: unknown, so no. */
 export function classArrived(d: LeagueData, base: number | undefined): boolean {
-  if (!base) return false;
-  const c = newClass(d, base);
-  return c.length >= d.teams.length && c.some((p) => p.draft.round === 7);
+  return Boolean(base) && wholeClass(newClass(d, base!), d.teams.length);
 }
 
 /** The draft class year of the next draft: season + 1, or the one after when this offseason's draft is already in. */
 export function draftYearFor(d: LeagueData, st: Pick<DraftState, "lastYear">): number {
   const next = d.season.year + 1;
-  const done = d.players.filter((p) => drafted(p) && !p.gone && p.yearsPro === 0 && p.draft.year === next).length >= d.teams.length;
+  const done = wholeClass(d.players.filter((p) => drafted(p) && !p.gone && p.yearsPro === 0 && p.draft.year === next), d.teams.length);
   return Math.max(done ? next + 1 : next, (st.lastYear ?? 0) + 1);
 }
 

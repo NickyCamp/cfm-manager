@@ -3,7 +3,7 @@
 // and draftRun.ts then brings Discord up to date. Admin checks are the callers' (handlers.ts, the admin route).
 import { buildBoard, trackerChanges, type Mark } from "../draft/board";
 import {
-  classArrived, clockText, draftDue, draftYearFor, easternBoxes, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
+  classArrived, clockText, draftDue, draftYearFor, easternBoxes, hasRoster, hasStarted, MAX_REMINDER_MINUTES, MAX_REMINDERS, PICK_KEY, readDraft,
   rookieBase, settingsOf, validTime, whenET, type DraftOptions, type DraftState,
 } from "../draft/state";
 import { parseEasternWhen } from "../kickoff";
@@ -49,6 +49,8 @@ export const realDraftDeps = (): SetupDeps => ({
   appUrl: APP_URL,
 });
 
+/** The league's data, or null when it can't be read or the export has nobody in it. */
+const rosterData = (slug: string, deps: DraftDeps) => deps.data(slug).then((d) => (d && hasRoster(d) ? d : null), () => null);
 const NOT_LINKED = "This league isn't linked to a Discord server yet (an admin runs /link there).";
 const notes = (r: RunResult) => (r.notes.length ? `\n${r.notes.join("\n")}` : "");
 
@@ -161,7 +163,7 @@ async function setUp(slug: string, guildId: string, deps: SetupDeps): Promise<st
     await patchDraft(deps, lg.id, (s) => { s.guildId = guildId; s.categoryId = categoryId; takeChannel(s, ch.key, ids[ch.key]); });
   }
 
-  const data = await deps.data(slug).catch(() => null);
+  const data = await rosterData(slug, deps);
   const done = await patchDraft(deps, lg.id, (s) => {
     s.guildId = guildId;
     s.categoryId = categoryId;
@@ -232,7 +234,7 @@ export async function setDraftDate(slug: string, date: string, time: string, dep
   if (!lg) return no("Couldn't read the league just now; try again.");
   const at = when.toISOString();
   // a draft that has synced but isn't finished (its classes still to post) is finished first, so the new date is the next one's
-  const data = await deps.data(slug).catch(() => null);
+  const data = await rosterData(slug, deps);
   if (data && classArrived(data, readDraft(lg.settings)?.base)) await runDraft(slug, { from: "admin" }, deps);
   let same = false;
   const done = await patchDraft(deps, lg.id, (s) => {
@@ -315,7 +317,7 @@ export type OrderInput = { year?: unknown; owners?: unknown; skips?: unknown; se
 /** Saves the order an admin has checked: every pick's owner and Skip switch at once. The board uses it from then on. */
 export async function saveDraftOrder(slug: string, input: OrderInput, by: { id: string; name: string }, deps: DraftDeps = realDraftDeps()): Promise<Changed> {
   const no = (message: string): Changed => ({ ok: false, message });
-  const [lg, data] = await Promise.all([deps.league(slug), deps.data(slug).catch(() => null)]);
+  const [lg, data] = await Promise.all([deps.league(slug), rosterData(slug, deps)]);
   if (!lg || !data) return no("Couldn't read the league just now; try again.");
   const st = readDraft(lg.settings) ?? {};
   const year = st.year ?? draftYearFor(data, st);

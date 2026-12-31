@@ -13,7 +13,7 @@ import { parseEasternWhen } from "../src/lib/kickoff";
 import { pickId } from "../src/lib/league/picks";
 import { draftOrder, roundOrder } from "../src/lib/league/playoffs";
 import { settingsOnNewTeamIds } from "../worker/renumber";
-import { arrive, DRAFT_AT, draftWorld, GUILD, MEMBER_ROLE, MIN, START_NOW, type Mode, type World } from "./fixtures/draftWorld";
+import { arrive, drafted, DRAFT_AT, draftWorld, GUILD, MEMBER_ROLE, MIN, START_NOW, type Mode, type World } from "./fixtures/draftWorld";
 
 // quiet: the code logs each failure it rides over
 console.error = () => {};
@@ -592,13 +592,66 @@ test("the synced class: one message per user team with its role, CPU teams skipp
   assert.equal(snapshot(w), before);
 });
 
-test("a sync in the middle of the draft (no round 7 yet) doesn't count", async () => {
-  const w = await ready();
-  arrive(w.data, 6);
-  await run(w, "sync");
-  assert.equal(w.messages("draftrecap").length, 0);
-  assert.equal(w.state().at, DRAFT_AT);
-  assert.equal(classArrived(w.data, 2028), false);
+/** The class as a sync during the draft could show it: `rounds` full rounds, then `extra` picks of the next. */
+function partClass(w: World, rounds: number, extra = 0) {
+  arrive(w.data, rounds);
+  for (let t = 1; t <= extra; t++) w.data.players.push(drafted(5000 + (rounds + 1) * 100 + t, t, rounds + 1, t, 2029));
+}
+
+for (const [rounds, extra, name] of [[1, 0, "round 1 done"], [6, 0, "no round 7 yet"], [6, 1, "one round 7 pick"], [6, 31, "round 7 one pick short"]] as const) {
+  test(`a sync in the middle of the draft (${name}) doesn't count: the year, post, board and saved order stay`, async () => {
+    const w = await ready();
+    await save(w, { "1-9": 1 });
+    at(w, -30);
+    partClass(w, rounds, extra);
+    await run(w, "sync");
+    await run(w);
+    assert.equal(w.messages("draftrecap").length, 0);
+    assert.equal(w.state().at, DRAFT_AT);
+    assert.equal(w.state().year, 2029);
+    assert.equal(w.state().lastYear, undefined);
+    assert.equal(classArrived(w.data, 2028), false);
+    assert.equal(draftYearFor(w.data, {}), 2029);
+    assert.equal(w.said("draft", "**2029 draft**:").length, 1);
+    assert.equal(w.said("draft", "2030").length, 0);
+    assert.match(w.messages("draftskips")[0].content, /2029 draft board/);
+    assert.equal(ownerOn(w, 1, 9), 1);
+    // /draftchannels and a saved order during it keep the year too
+    await setUp(w);
+    assert.equal((await save(w, { "1-10": 2 })).ok, true);
+    assert.equal(w.state().year, 2029);
+    assert.equal(ownerOn(w, 1, 10), 2);
+  });
+}
+
+for (const [name, empty] of [["no players", (w: World) => { w.data.players = []; }], ["no teams", (w: World) => { w.data.teams = []; }]] as const) {
+  test(`an export with ${name} during the draft changes nothing and is no error`, async () => {
+    const w = await ready();
+    await press(w, "u1", "out");
+    await save(w, { "1-9": 1 });
+    const before = { state: JSON.stringify(w.state()), seen: snapshot(w), drawn: w.drawn.length };
+    at(w, -30);
+    empty(w);
+    for (const from of ["sync", "cron", "admin"] as const) {
+      const r = await run(w, from);
+      assert.deepEqual([r.failed, r.notes], [false, []], from);
+    }
+    assert.equal(JSON.stringify(w.state()), before.state);
+    assert.equal(snapshot(w), before.seen);
+    assert.equal(w.drawn.length, before.drawn);
+    assert.equal(w.messages("draftrecap").length, 0);
+  });
+}
+
+test("an empty export gives no draft year, rookie baseline or order", async () => {
+  const w = draftWorld();
+  w.data.players = [];
+  w.data.season.year = 0;
+  await setUp(w);
+  await setDate(w);
+  assert.equal(w.state().year, undefined);
+  assert.equal(w.state().base, undefined);
+  assert.equal((await saveDraftOrder("test", { year: 1, seenAt: "", owners: {}, skips: {} }, { id: "a", name: "A" }, w.deps)).ok, false);
 });
 
 test("a draft run before its date: the recap posts, the event comes off the calendar, no reminders follow", async () => {

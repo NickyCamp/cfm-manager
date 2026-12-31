@@ -8,7 +8,7 @@
 // it is looked for in the channel before it is ever sent again. A failing step stops only itself.
 import { boardText, buildBoard, type Board } from "../draft/board";
 import {
-  classArrived, draftYearFor, hashOf, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
+  classArrived, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
   type DraftState, type Slot,
 } from "../draft/state";
 import type { PickLedger } from "../league/picks";
@@ -515,7 +515,9 @@ async function pass(ctx: Ctx): Promise<void> {
   const st = await ctx.state();
   if (!st) return ctx.fail("Couldn't read the league's settings.");
   const d = ctx.data;
-  if (d) {
+  // no teams or no players in the export: nothing has changed, so nothing is worked out from it
+  const empty = Boolean(d && !hasRoster(d));
+  if (d && !empty) {
     const base = st.base ?? rookieBase(d);
     const arrived = classArrived(d, base);
     const year = arrived ? st.year : draftYearFor(d, st);
@@ -523,14 +525,14 @@ async function pass(ctx: Ctx): Promise<void> {
       await ctx.patch((s) => { if (s.base === undefined && base) s.base = base; if (year) s.year = year; });
     }
     if (arrived) return step(ctx, "the draft classes", () => sendRecap(ctx));
-  } else ctx.fail("Couldn't read the league's data.");
-  await step(ctx, "the answers", () => pruneAnswers(ctx));
+  } else if (!d) ctx.fail("Couldn't read the league's data.");
+  if (!empty) await step(ctx, "the answers", () => pruneAnswers(ctx));
   await step(ctx, "the draft post", () => syncPost(ctx));
   // the tag line before the reminders: when it is only now going out, a reminder for the same moment isn't needed
   await step(ctx, "the draft time", () => announce(ctx));
   await step(ctx, "the reminders", () => sendReminders(ctx));
   await step(ctx, "the calendar event", () => syncEvent(ctx));
-  await step(ctx, "the draft board", () => syncBoard(ctx));
+  if (!empty) await step(ctx, "the draft board", () => syncBoard(ctx));
 }
 async function step(ctx: Ctx, what: string, work: () => Promise<void>) {
   if (ctx.over()) return ctx.fail(`Ran out of time before ${what}.`);
