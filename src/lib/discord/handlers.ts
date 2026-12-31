@@ -60,7 +60,7 @@ import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hex
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, closeTimeOf, closeTimesStrict, KICKOFF_UNREAD, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
-import { booksOf, DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, rulesForWeek, type PrizeCurve } from "@/lib/marketMode";
+import { booksOf, DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, rulesForBook, rulesForWeek, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, LINK_UNREAD, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
@@ -2206,7 +2206,7 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
         value: [
           w.unknown === "balance" ? "⚠️ Couldn't read your balance just now. Try again in a minute." : `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
           w.unknown === "profit" ? "⚠️ Couldn't work out your prize profit just now. Try again in a minute." : w.unknown ? "" : `📈 Prize profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}**${floater ? "" : ` → 🏆 **${n(w.prize)} Tickets**`}`,
-          !w.unknown && mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**`}` : "",
+          !w.unknown && mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, rulesForBook(st.prize!.rules, w.book)))} Tickets**`}` : "",
           floater || w.unknown ? "" : w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
         ].filter(Boolean).join("\n"),
         inline: false,

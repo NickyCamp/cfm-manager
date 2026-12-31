@@ -84,12 +84,14 @@ export const PRIZE_TABLE = prizeTable();
 /** Playoff rounds (Nick, 2026-12-31): fewer games each round, so the profit needed for the top prize shrinks
  *  with the games (Wild Card as normal, +9,000 for 15,000; Divisional +6,000; Conference +3,000; Super Bowl
  *  +1,500) and the per-prop and per-game caps (moneylines included) grow by the same ratio (Divisional ×1.5,
- *  Conference ×3, Super Bowl ×6). Game-week index: 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
+ *  Conference ×3, Super Bowl ×6), never past the weekly balance. Game-week index: 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
 export const PLAYOFF_SCALE: Record<number, number> = { 18: 1, 19: 1.5, 20: 3, 22: 6 };
 export function rulesForWeek(r: PrizeRules, week: number | null | undefined): PrizeRules {
   const s = week == null ? 1 : PLAYOFF_SCALE[week] ?? 1;
   if (s === 1) return r;
-  return { ...r, top: r.top ? Math.round(r.top / s) : 0, perProp: Math.round(r.perProp * s), perGame: Math.round(r.perGame * s) };
+  // never past the weekly balance (Nick, 2026-12-31: Super Bowl per game 10,000, not 15,000)
+  const grow = (cap: number) => (cap ? Math.max(cap, Math.min(Math.round(cap * s), r.start)) : 0);
+  return { ...r, top: r.top ? Math.round(r.top / s) : 0, perProp: grow(r.perProp), perGame: grow(r.perGame) };
 }
 
 /** The balance a weekly book started with. Recorded the first time anyone bets in that week
