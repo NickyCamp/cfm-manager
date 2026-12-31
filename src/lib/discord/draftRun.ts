@@ -1,14 +1,17 @@
 // The Draft channels' one job (Nick, 2026-12-31): bring Discord up to date with leagues.settings.draft. It posts or edits
 // the #draft post, tags members with the draft time, keeps the server event, sends the reminders, keeps the #draftskips
-// board, and once the draft class has synced posts each user team's class in #draftrecap and clears the draft for the
-// next one. Run after every sync, by the 5-minute cron, after a button press or an admin's change, and by /draftchannels.
+// board, and posts each user team's class in #draftrecap and clears the draft for the next one. Run after every sync, by
+// the 5-minute cron, after a button press or an admin's change, and by /draftchannels and /draftsync.
 // Every step does only what isn't done yet, so running it again is safe.
+//
+// The classes go out only for /draftsync (Nick, 2026-12-31). Any other run that sees the whole class holds it and leaves
+// that draft as it is; the cron only finishes a recap /draftsync started.
 //
 // Nothing is sent twice: a message is claimed in the settings before it goes out, and when Discord's answer isn't known
 // it is looked for in the channel before it is ever sent again. A failing step stops only itself.
 import { boardText, buildBoard, type Board } from "../draft/board";
 import {
-  classArrived, clearPage, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
+  classArrived, clearPage, draftOver, draftYearFor, hashOf, hasRoster, hasStarted, readDraft, reminderDue, reminderLabel, rookieBase, settingsOf, timesLine, whenET,
   type DraftState, type Slot,
 } from "../draft/state";
 import type { TxEvent } from "../league/history";
@@ -45,7 +48,7 @@ export type DraftDeps = {
   appUrl: string;
 };
 
-export type RunFrom = "sync" | "cron" | "admin" | "button";
+export type RunFrom = "sync" | "cron" | "admin" | "button" | "draftsync";
 export type RunOptions = { from: RunFrom; endsAt?: number };
 /** `done`: the steps of the last pass that had no failure. */
 export type RunResult = { notes: string[]; failed: boolean; busy?: boolean; done?: string[] };
@@ -442,17 +445,32 @@ async function sendRecap(ctx: Ctx): Promise<void> {
   let st = await ctx.state();
   if (!st?.base) return;
   const ea = rookieBase(d);
-  const newest = st.recap?.apart ?? newestClass(d);
-  const { recap } = settingsOf(st);
-  if (!st.recapId || !recap) return finishDraft(ctx, ea, !recap);
-  const act = readActivity(ctx.lg);
   // an unfinished recap is finished as it was started, whatever a later sync says: no team is posted twice
   if (!st.recap) {
+    if (!st.held) return;
+    const act = readActivity(ctx.lg);
     const todo = d.teams.filter((t) => userRunTeam(act, d, t)).map((t) => t.id);
-    const made = await ctx.patch((s) => { s.recap = { ea, at: s.at, todo, posts: {} }; });
+    const made = await ctx.patch((s) => {
+      // as it is now: /draft set may just have made it the earlier draft's (it takes no lock)
+      const now = s.held;
+      if (s.recap || !now) return false;
+      s.recap = { ea: now.ea, todo, posts: {}, ...(now.apart ? { apart: now.year } : { at: s.at }) };
+      delete s.held;
+      // set before anything is sent: a run that is cut off is still finished by the cron
+      s.retry = new Date(ctx.deps.now() + RETRY_MS).toISOString();
+    });
     if (!made.applied) return ctx.fail("Couldn't save the league's settings, so no draft class was posted.");
     st = made.st;
   }
+  const newest = st.recap!.apart ?? newestClass(d);
+  const { recap } = settingsOf(st);
+  // an older class that was still waiting went first: /draftsync posts the new one in the same run
+  const finish = async (off: boolean) => {
+    await finishDraft(ctx, ea, off);
+    const after = ctx.from === "draftsync" ? await ctx.state() : null;
+    if (after?.held && !after.recap) await sendRecap(ctx);
+  };
+  if (!st.recapId || !recap) return finish(!recap);
   const cls = st.recap!.ea;
   const roles = await ctx.roles();
   if (!roles) return ctx.fail("Couldn't read the server's roles, so the draft classes weren't posted yet.");
@@ -486,7 +504,7 @@ async function sendRecap(ctx: Ctx): Promise<void> {
   }
   if (untagged.length) ctx.notes.push(`No Discord role for ${untagged.join(", ")}, so their class was posted without a tag.`);
   if (left) return ctx.fail("Some draft classes are still to be posted.");
-  await finishDraft(ctx, ea, false);
+  await finish(false);
 }
 
 /** The class is in (and posted): the date, answers and saved order clear for the next draft. The posts stay in Discord. */
@@ -529,23 +547,41 @@ async function finishDraft(ctx: Ctx, ea: number, off: boolean): Promise<void> {
 
 /** One pass, in order. Each step fails on its own. */
 async function pass(ctx: Ctx): Promise<void> {
-  const st = await ctx.state();
+  let st = await ctx.state();
   if (!st) return ctx.fail("Couldn't read the league's settings.");
   ctx.done.clear();
   const d = ctx.data;
   // no teams or no players in the export: nothing has changed, so nothing is worked out from it
   const empty = Boolean(d && !hasRoster(d));
+  let arrived = false;
   if (d && !empty) {
     const base = st.base ?? rookieBase(d);
-    const arrived = classArrived(d, base);
-    const year = arrived ? st.year : draftYearFor(d, st);
+    arrived = classArrived(d, base);
+    const year = arrived || draftOver(st) ? st.year : draftYearFor(d, st);
     if ((st.base === undefined && base) || year !== st.year) {
       await ctx.patch((s) => { if (s.base === undefined && base) s.base = base; if (year) s.year = year; });
     }
-    if (arrived) return step(ctx, "the draft classes", () => sendRecap(ctx));
-    // an earlier draft's recap that never finished: it is tried alongside, and holds nothing else back
-    if (st.recap?.apart) await step(ctx, "the draft classes", () => sendRecap(ctx));
+    if (arrived) {
+      // remembered once seen: a later export (a rookie gone, the next season) mustn't lose it
+      const held = await ctx.patch((s) => {
+        // never over a recap that is running: it would be posted a second time
+        if (s.recap && !s.recap.apart) return false;
+        // /draft set takes no lock: it may have made this class the earlier draft's since the run read it
+        if (!classArrived(d, s.base ?? base)) return false;
+        // a class that was never posted can have left the year behind
+        s.year = Math.max(s.year ?? 0, newestClass(d));
+        s.held = { year: s.year, ea: rookieBase(d) };
+      });
+      if (!held.saved) ctx.fail("Couldn't save that the draft class is in.");
+      st = held.st;
+    }
+    // /draftsync starts a recap; the cron only goes on with one it started
+    if (ctx.from === "draftsync" || (ctx.from === "cron" && st.recap)) await step(ctx, "the draft classes", () => sendRecap(ctx));
+    // the recap may have closed this draft off
+    st = (await ctx.state()) ?? st;
   } else if (!d) ctx.fail("Couldn't read the league's data.");
+  // over, or just posted: the post, the board and the reminders stay as they are
+  if (arrived || draftOver(st)) return;
   if (!empty) await step(ctx, "the answers", () => pruneAnswers(ctx));
   await step(ctx, "the draft post", () => syncPost(ctx));
   // the tag line before the reminders: when it is only now going out, a reminder for the same moment isn't needed
@@ -602,7 +638,8 @@ export async function runDraftLocked(slug: string, o: RunOptions, deps: DraftDep
         // the cron's own failures don't push the deadline on for ever
         if (o.from === "cron" && s.retry) return false;
         s.retry = new Date(deps.now() + RETRY_MS).toISOString();
-      } else if (s.retry && (s.rev ?? 0) === rev) delete s.retry;
+      // a recap still to finish keeps it: a run that may not post mustn't stop the cron
+      } else if (s.retry && !s.recap && (s.rev ?? 0) === rev) delete s.retry;
       else return false;
     });
     return { notes, failed: c.failed, done: [...c.done] };

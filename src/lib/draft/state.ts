@@ -23,7 +23,7 @@ export type DraftOptions = {
   tag?: string;
   /** Make the Discord calendar event (unset: yes). */
   event?: boolean;
-  /** Post the draft class recaps when the draft syncs (unset: yes). */
+  /** Post the draft class recaps when /draftsync finds the class (unset: yes). */
   recap?: boolean;
   /** No answer counts as attending (unset: yes). */
   attend?: boolean;
@@ -118,7 +118,10 @@ export type DraftState = {
   rem?: Record<string, Slot & { at: string }>;
   answers?: Record<string, DraftAnswer>;
   verified?: Verified;
-  /** The class being posted: `todo` the user teams, `posts` what has gone out, per team id. */
+  /** A class a sync has seen whole, waiting for /draftsync (Nick, 2026-12-31): only that posts it. `apart`: the next
+   *  draft has its date already, so posting this one leaves the page alone. */
+  held?: { year: number; ea: number; apart?: boolean };
+  /** The class being posted, started by /draftsync: `todo` the user teams, `posts` what has gone out, per team id. */
   /** `apart`: the class year of a recap still unfinished after the next draft was given its date. */
   recap?: { ea: number; at?: string; todo: number[]; posts: Record<string, Slot>; apart?: number };
   /** The tag line for `told` went out without tagging anyone. */
@@ -131,6 +134,9 @@ export const readDraft = (settings: Record<string, unknown> | null | undefined):
   (settings?.draft as DraftState | undefined) ?? null;
 
 export const hasStarted = (st: Pick<DraftState, "at">, now: number) => Boolean(st.at) && now >= Date.parse(st.at!);
+
+/** The draft is done and its class isn't posted yet: nothing of that draft is redrawn, tagged or answered any more. */
+export const draftOver = (st: DraftState) => Boolean((st.held && !st.held.apart) || (st.recap && !st.recap.apart));
 
 export const pickKey = (round: number, orig: number) => `${round}-${orig}`;
 
