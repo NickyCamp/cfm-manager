@@ -174,8 +174,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
                     </select>
                     <span className={`draft-mark ${p.mark === "skip" ? "skip" : ""}`}>{edited ? "Unsaved" : MARK[p.mark]}</span>
                     <span className="draft-detail muted small">
-                      {owner !== p.orig ? `via ${abbr.get(p.orig)} · ` : ""}{edited ? "save to update" : p.user}
-                      {owner !== p.auto && <> · tracker: {abbr.get(p.auto)}</>}
+                      {[owner !== p.orig && `via ${abbr.get(p.orig)}`, edited ? "save to update" : p.mark !== "cpu" && p.user, owner !== p.auto && `tracker: ${abbr.get(p.auto)}`].filter(Boolean).join(" · ")}
                     </span>
                   </li>
                 );

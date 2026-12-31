@@ -51,9 +51,9 @@ function Row({ row, logo }: { row: BoardRow; logo?: string }) {
       <Badge t={row.owner} logo={logo} />
       <div style={{ display: "flex", flexDirection: "column", width: 82 }}>
         <span style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>{row.owner.abbr}</span>
-        {traded && <span style={{ fontSize: 18, fontWeight: 600, color: GOLD }}>via {row.orig.abbr}</span>}
+        {traded && <span style={{ fontSize: 22, fontWeight: 700, color: GOLD, lineHeight: 1 }}>via {row.orig.abbr}</span>}
       </div>
-      <span style={{ display: "flex", flex: 1, fontSize: 27, fontWeight: 600, color: row.mark === "cpu" || row.mark === "sim" ? SOFT : INK, overflow: "hidden", whiteSpace: "nowrap" }}>{fitName(row.user)}</span>
+      <span style={{ display: "flex", flex: 1, fontSize: 27, fontWeight: 600, color: row.mark === "cpu" || row.mark === "sim" ? SOFT : INK, overflow: "hidden", whiteSpace: "nowrap" }}>{row.mark === "cpu" ? "" : fitName(row.user)}</span>
       <Chip mark={row.mark} />
     </div>
   );
