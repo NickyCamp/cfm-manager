@@ -227,12 +227,12 @@ test("an unstamped Super Bowl event, while picking is open: both messages say th
   assert.doesNotMatch(unused.content + missing.content, /<t:/);
 });
 
-test("an unstamped Super Bowl event past its stored close date: only the unused items, and the reply says picking has closed", async () => {
+test("an unstamped Super Bowl event past its stored close date is still open: the advance closes it, not that date", async () => {
   const w = world({ event: { use_by: null, use_by_super_bowl: true } });
   const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
-  assert.equal(w.posts().length, 1, reply);
+  assert.equal(w.posts().length, 2, reply);
   assert.match(w.bodies()[0].content, /unused redeemed items[\s\S]*Use them by the advance after the Super Bowl\./);
-  assert.match(reply, /picking has closed, so nobody can redeem any more/);
+  assert.match(w.bodies()[1].content, /Redeem by the advance after the Super Bowl/);
 });
 
 test("the alert asks members to redeem exactly while eventPhase, the pick's own gate, says open", async () => {
@@ -242,7 +242,8 @@ test("the alert asks members to redeem exactly while eventPhase, the pick's own 
       const w = world({ event: over });
       await w.run({ now: () => new Date(at) });
       const asked = w.bodies().some((b) => b.content.includes("Redeem by"));
-      assert.equal(asked, eventPhase(evt(), new Date(at)) === "open", `${JSON.stringify(over)} at ${new Date(at).toISOString()}`);
+      const gate = evt("use_by_super_bowl" in over ? { useBy: null, useBySuperBowl: true } : {});
+      assert.equal(asked, eventPhase(gate, new Date(at)) === "open", `${JSON.stringify(over)} at ${new Date(at).toISOString()}`);
     }
   }
 });
@@ -884,6 +885,6 @@ test("a week deadline is said as the advance, not a date, for those who haven't 
   const w = world({ event: { use_by: null, closes_at: "9999-01-01T00:00:00.000Z", use_by_season: 2027, use_by_super_bowl: false, use_by_seen: { week: 5 } } });
   await w.run({ now: () => NOW });
   const missing = w.bodies().at(-1)!.content;
-  assert.ok(missing.includes("Redeem before the advance out of Week 5 (2027 season)"), missing);
+  assert.ok(missing.includes("Redeem by the advance out of Week 5 (2027 season)"), missing);
   assert.doesNotMatch(missing, /9999|<t:/);
 });
