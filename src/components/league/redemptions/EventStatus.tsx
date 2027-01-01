@@ -77,7 +77,7 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
   );
 }
 
-const useByText = (u: UseBy) => (u.kind === "date" ? when(u.at) : u.kind === "superBowl" ? "the advance after the Super Bowl" : u.kind === "week" ? `the advance out of Week ${u.week}`
+const dueText = (u: UseBy) => (u.kind === "date" ? when(u.at) : u.kind === "superBowl" ? "the advance after the Super Bowl" : u.kind === "week" ? `the advance out of Week ${u.week}`
   : u.kind === "reopened" ? "no date (unlocked or refunded)" : "no use-by date");
 
 /** The managers who haven't redeemed, and the items still unused. */
@@ -100,7 +100,7 @@ function Missing({ status }: { status: AdminStatus }) {
         <div className="tbl-wrap"><table className="tbl">
           <thead><tr><th scope="col">Member</th><th scope="col">Item</th><th scope="col" className="num">Left</th><th scope="col">Use by</th></tr></thead>
           <tbody>
-            {unused.map((u, n) => <tr key={n}><td>{u.member}</td><td>{u.item}</td><td className="num">{u.left}</td><td>{useByText(u.useBy)}</td></tr>)}
+            {unused.map((u, n) => <tr key={n}><td>{u.member}</td><td>{u.item}</td><td className="num">{u.left}</td><td>{dueText(u.useBy)}</td></tr>)}
           </tbody>
         </table></div>
       )}

@@ -178,7 +178,7 @@ test("picking closed: only the unused items; nothing asks anyone to redeem", asy
   const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
   assert.equal(w.posts().length, 1);
   assert.match(w.bodies()[0].content, /unused redeemed items/);
-  assert.match(reply, /picking has closed, so nobody can redeem any more \(2 never did\)/);
+  assert.match(reply, /picking has closed, so nobody can redeem any more \(2 managers without a pick\)/);
 });
 
 test("not open yet: nobody is told they haven't redeemed", async () => {
@@ -241,6 +241,7 @@ for (const table of ["redemption_events", "redemptions", "redemption_uses", "red
     w.db.hooks.fail = (op) => (op.table === table && op.kind === "select" ? { message: "read failed" } : null);
     const reply = await w.run();
     assert.match(reply, /^Nothing was posted: /, reply);
+    assert.equal(reply.match(/try again/gi)?.length, 1, reply);
     assert.equal(w.posts().length, 0);
   });
 }
@@ -279,7 +280,7 @@ for (const [status, words] of [[404, /is gone: run \/redemptionchannels/], [403,
     const reply = await w.run();
     assert.match(reply, words);
     assert.match(reply, /Nothing is confirmed as posted/);
-    assert.match(reply, /Not posted: "Unused items", "Not redeemed"/);
+    assert.match(reply, /Not confirmed as posted: "Unused items", "Not redeemed"/);
     assert.equal(w.posts().length, 1);
   });
 }
@@ -291,7 +292,7 @@ for (const [how, answer] of [["fails", () => json({}, 500)], ["times out", () =>
     const reply = await w.run();
     assert.match(reply, /may or may not be in <#C-log>/);
     assert.match(reply, /Posted in <#C-log>:\n• Unused items: tagged 1 member\n/);
-    assert.match(reply, /Not posted: "Not redeemed"\./);
+    assert.match(reply, /Not confirmed as posted: "Not redeemed"\./);
     assert.match(reply, /tagged again/);
   });
 }
@@ -311,7 +312,7 @@ test("no post is started after the time limit", async () => {
   const reply = await w.run({ now: () => new Date(clock) });
   assert.equal(w.posts().length, 1);
   assert.match(reply, /took too long/);
-  assert.match(reply, /Not posted: "Not redeemed"/);
+  assert.match(reply, /Not confirmed as posted: "Not redeemed"/);
 });
 
 /** 150 more managers with linked Discord, to pass 2,000 characters. */
@@ -321,7 +322,7 @@ function crowd() {
   const w = world({ data });
   w.db.tables.league_members = data.teams.map((_, k) => ({ league_id: w.id, user_id: `c${k}` }));
   w.db.tables.ea_connections = data.teams.map((_, k) => ({ id: k, user_id: `c${k}`, persona_name: `crowd${k}` }));
-  data.teams.forEach((_, k) => w.db.users.push({ id: `c${k}`, app_metadata: { discord_id: String(300000000000000000n + BigInt(k)) } }));
+  data.teams.forEach((_, k) => w.db.users.push({ id: `c${k}`, app_metadata: { discord_id: `3000000000000${String(k).padStart(5, "0")}` } }));
   return w;
 }
 
@@ -344,7 +345,7 @@ test("one part of several failing says how many went out and who was tagged", as
   const reply = await w.run();
   const reached = w.bodies()[1].allowed_mentions.users.length;
   assert.match(reply, new RegExp(`Not redeemed: only 1 of \\d+ parts went out \\(${reached} of 150 members tagged\\)`));
-  assert.match(reply, /Not posted: the rest of "Not redeemed"/);
+  assert.match(reply, /Not confirmed as posted: the rest of "Not redeemed"/);
 });
 
 test("markdown and pings in names stay as written", async () => {

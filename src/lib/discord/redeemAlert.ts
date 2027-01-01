@@ -128,7 +128,7 @@ async function post(deps: AlertDeps, channel: string, alerts: readonly Alert[], 
         `⚠️ Not everything was posted: ${why}.`,
         done.length ? `Posted in <#${channel}>:\n${done.map((d) => `• ${d}`).join("\n")}` : i ? "" : "Nothing is confirmed as posted.",
         i ? `• ${alert.name}: only ${i} of ${alert.parts.length} parts went out (${reached.size} of ${count(alert.tags.length, "member")} tagged).` : "",
-        `Not posted: ${alerts.slice(n).map((a) => (a === alert && i ? `the rest of "${a.name}"` : `"${a.name}"`)).join(", ")}.`,
+        `Not confirmed as posted: ${alerts.slice(n).map((a) => (a === alert && i ? `the rest of "${a.name}"` : `"${a.name}"`)).join(", ")}.`,
         done.length || i ? "Running /redeemalert again posts all of it again, so those already tagged are tagged again." : "Run /redeemalert again once that's sorted.",
       ].filter(Boolean);
     }
@@ -162,7 +162,8 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   } catch (e) {
     const why = (e as Error).message;
     deps.log(`redemptions: /redeemalert: ${why}`);
-    return `Nothing was posted: ${why.replace(/\.$/, "")}. Try again in a minute.`;
+    // the database's own errors already end "Try again in a minute."
+    return `Nothing was posted: ${why.replace(/\.$/, "")}.${/try again/i.test(why) ? "" : " Try again in a minute."}`;
   }
 
   const alerts: Alert[] = [], skipped: string[] = [];
@@ -173,7 +174,7 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   const now = deps.now();
   if (status.wheel) skipped.push("No not-redeemed message: a wheel's rewards are given by an admin, so nobody has to redeem.");
   else if (eventPhase(event, now) === "upcoming") skipped.push(`No not-redeemed message: picking hasn't opened yet (it opens ${at(event.opensAt)}).`);
-  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${status.notRedeemed.length} never did).`);
+  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick).`);
   else if (!managers) skipped.push("No not-redeemed message: no team has a user in the league data.");
   else if (!status.notRedeemed.length) skipped.push("No not-redeemed message: every manager has redeemed.");
   else {
