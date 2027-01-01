@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { agentLine, freeAgents, frenzyClosed, frenzyOver, signingText } from "../src/lib/discord/frenzy";
 import type { DraftState } from "../src/lib/draft/state";
-import { removeFrenzy, runFrenzy, startFrenzy } from "../src/lib/discord/frenzyRun";
+import { removeFrenzy, runFrenzy, SETUP_NOTE, startFrenzy } from "../src/lib/discord/frenzyRun";
 import { runDraft } from "../src/lib/discord/draftRun";
 import { draftChannelsCmd } from "../src/lib/discord/draft";
 import { DRAFT_SYNC_GAP_MS } from "../src/lib/discord/draftSync";
-import { frenzySyncCmd, type FrenzySyncDeps } from "../src/lib/discord/frenzySync";
+import { frenzyChannelsCmd, frenzySyncCmd, type FrenzySyncDeps } from "../src/lib/discord/frenzySync";
+import { COMMANDS } from "../src/lib/discord/commands";
+import { helpReply } from "../src/lib/discord/help";
 import type { SyncRequest, SyncRun } from "../src/lib/sync";
 import { arrive, drafted, GUILD, MIN, START_NOW } from "./fixtures/draftWorld";
 import { freeAgent, frenzyWorld, type Frenzy } from "./fixtures/frenzyWorld";
@@ -32,9 +34,9 @@ async function started() {
 
 // ---------- setting up ----------
 
-test("/frenzysync makes a Frenzy category with two bot-only channels and posts the top 50 in order", async () => {
+test("/frenzysync makes a Free Agency Frenzy category with two bot-only channels and posts the top 50 in order", async () => {
   const f = await started();
-  const cat = f.w.channels.find((c) => c.type === 4 && c.name === "Frenzy")!;
+  const cat = f.w.channels.find((c) => c.type === 4 && c.name === "Free Agency Frenzy")!;
   for (const name of ["free-agents", "fa-signings"] as const) {
     const c = f.channel(name)!;
     assert.equal(c.parent_id, cat.id);
@@ -1006,7 +1008,7 @@ test("Remove deletes the channels and the category it made, and stops posting", 
 
 test("Remove keeps a category that was there before, or that has someone's own channel", async () => {
   const f = frenzyWorld();
-  f.w.channels.push({ id: "1", name: "frenzy", type: 4, messages: [] });
+  f.w.channels.push({ id: "1", name: "free agency frenzy", type: 4, messages: [] });
   await f.start();
   await removeFrenzy("test", f.deps);
   assert.deepEqual(f.w.channels.map((c) => c.id), ["1"]);
@@ -1039,7 +1041,8 @@ function cmd(f: Frenzy, o: { admin?: boolean; runs?: SyncRun[]; asked?: SyncRequ
     },
   };
   const send = (remove = false) => frenzySyncCmd(ADMIN, f.w.lg, "https://example.test", remove, deps);
-  return { send, requests };
+  const channels = (remove = false) => frenzyChannelsCmd(ADMIN, f.w.lg, remove, deps);
+  return { send, channels, requests };
 }
 const refused = async (m: Promise<{ content?: string; followUp?: unknown }>) => {
   const r = await m;
@@ -1233,4 +1236,391 @@ test("the worker calls it last, after the run is finished, and on a check with n
   const call = worker.slice(worker.indexOf("async function refreshFrenzy"), worker.indexOf("async function refreshGameChannels"));
   assert.match(call, /try \{\n    const st = lg\.settings\?\.frenzy;\n    if \(!st \|\| st\.closed \|\| \(onlyLeft && !st\.more\)/);
   assert.match(call, /\} catch \(e\) \{\n    log\(/);
+});
+
+// ---------- /frenzychannels: the channels ahead of time ----------
+
+const NAMES = ["free-agents", "fa-signings"] as const;
+const chanIds = (f: Frenzy) => NAMES.map((n) => f.channel(n)?.id);
+/** The messages in both channels. */
+const texts = (f: Frenzy) => NAMES.map((n) => f.w.messages(n).map((m) => m.content));
+const NOTES = [[SETUP_NOTE], [SETUP_NOTE]];
+/** Calls that make or delete a channel. */
+const channelChanges = (calls: string[]) => calls.filter((c) => /^POST \/guilds\/\d+\/channels$|^DELETE \/channels\/\d+$/.test(c));
+async function setUp() {
+  const f = frenzyWorld();
+  assert.match(await f.setUp(), /is set up: <#\d+> and <#\d+>/);
+  return f;
+}
+/** The empty channels, filled by /frenzysync in the same place. */
+async function fills(f: Frenzy) {
+  const ids = chanIds(f), calls = f.w.calls.length;
+  const r = await f.start(() => f.sign(201, 1));
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(chanIds(f), ids);
+  assert.deepEqual(channelChanges(f.w.calls.slice(calls)), []);
+  assert.ok(!f.signedText().includes(SETUP_NOTE));
+  assert.equal(f.mentions(201), 1);
+  ok(f);
+  assert.equal(f.state().waiting, undefined);
+  assert.equal(f.state().note, undefined);
+  assert.equal(f.state().more, undefined);
+  return r;
+}
+
+test("/frenzychannels, at any time of year: the category, two bot-only channels with a note, and nothing pulled", async () => {
+  const f = frenzyWorld();
+  f.data.season.stage = 1;
+  arrive(f.data);
+  const c = cmd(f);
+  const m = await c.channels();
+  assert.equal(m.flags, 64);
+  assert.equal(c.requests.length, 0);
+  const cat = f.w.channels.find((x) => x.type === 4 && x.name === "Free Agency Frenzy")!;
+  for (const name of NAMES) {
+    const ch = f.channel(name)!;
+    assert.equal(ch.parent_id, cat.id);
+    assert.ok(BigInt(ch.permission_overwrites!.find((o) => o.id === GUILD)!.deny) & SEND_BIT, name);
+  }
+  assert.deepEqual(texts(f), NOTES);
+  assert.match(SETUP_NOTE, /fills when an admin runs `\/frenzysync` as free agency starts/);
+  assert.deepEqual(
+    { waiting: f.state().waiting, from: f.state().from, slots: f.state().slots, signed: f.state().signed, more: f.state().more },
+    { waiting: true, from: "", slots: {}, signed: {}, more: undefined },
+  );
+});
+
+test("/frenzychannels, then /frenzysync: the same channels are filled and the notes are gone", async () => {
+  const f = await setUp();
+  const r = await fills(f);
+  assert.match(r.message, /Frenzy is on[\s\S]*\n50 free agents posted/);
+  assert.equal(f.w.channels.length, 3);
+  // and from then on it is an ordinary Frenzy: a second /frenzysync starts over in new channels
+  const ids = chanIds(f);
+  assert.equal((await f.start()).ok, true);
+  assert.ok(chanIds(f).every((id) => !ids.includes(id)));
+  assert.equal(f.w.channels.length, 3);
+});
+
+test("/frenzychannels, then the command /frenzysync itself: its pull, then the same channels filled", async () => {
+  const f = await setUp();
+  const ids = chanIds(f);
+  const m = await cmd(f, { after: () => f.sign(201, 1), during: async () => { assert.equal((await f.run()).notes.length, 0); } }).send();
+  assert.match((await m.followUp!())!.content!, /Frenzy is on/);
+  assert.deepEqual(chanIds(f), ids);
+  assert.equal(f.mentions(201), 1);
+  ok(f);
+});
+
+test("/frenzychannels while /frenzysync is still pulling: its channels are the ones filled", async () => {
+  const f = frenzyWorld();
+  const m = await cmd(f, { during: async () => { await f.setUp(); } }).send();
+  assert.match((await m.followUp!())!.content!, /Frenzy is on/);
+  assert.equal(f.w.channels.filter((c) => c.type === 0).length, 2);
+  assert.ok(!f.signedText().includes(SETUP_NOTE));
+  ok(f);
+});
+
+test("/frenzychannels, then worker syncs: nothing is sent, saved or locked, in or out of the offseason", async () => {
+  const f = await setUp();
+  const calls = f.w.calls.length, state = JSON.stringify(f.state());
+  let locked = 0;
+  const lock = f.deps.lock;
+  f.deps.lock = (...a) => { locked++; return lock(...a); };
+  f.sync(() => f.sign(201, 1));
+  assert.deepEqual(await f.run(), { notes: [], failed: false });
+  f.sync((d) => arrive(d));
+  await f.run();
+  f.sync((d) => { d.season.stage = 0; });
+  await f.run();
+  assert.equal(f.w.calls.length, calls);
+  assert.equal(JSON.stringify(f.state()), state);
+  assert.equal(locked, 0);
+});
+
+test("a worker call that was waiting while the channels were removed and set up again does nothing", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  const lock = f.deps.lock;
+  let calls = 0, state = "";
+  f.deps.lock = async (_id, _busy, fn) => {
+    f.deps.lock = lock;
+    await removeFrenzy("test", f.deps);
+    await f.setUp();
+    calls = f.w.calls.length;
+    state = JSON.stringify(f.state());
+    return fn();
+  };
+  await f.run();
+  assert.equal(f.w.calls.length, calls);
+  assert.deepEqual(texts(f), NOTES);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
+test("/frenzychannels twice: the second changes nothing and names them", async () => {
+  const f = await setUp();
+  const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state()), calls = f.w.calls.length;
+  const [a, s] = chanIds(f);
+  const r = await f.setUp();
+  assert.ok(r.includes(`already exist: <#${a}> and <#${s}>. Nothing was changed. \`/frenzysync\` fills them`), r);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+  assert.ok(f.w.calls.slice(calls).every((c) => c.startsWith("GET ")));
+});
+
+test("/frenzychannels while free agency is on: nothing changes and it warns not to run /frenzysync", async () => {
+  const f = await started();
+  const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+  const r = await f.setUp();
+  assert.match(r, /already exist.*Free agency is on: they update after each sync until the draft class is in\. Don't run `\/frenzysync` now: it would wipe them and start over\./);
+  assert.doesNotMatch(r, /wipes them and fills them again/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
+test("/frenzychannels with last year's filled channels: left as they are, and /frenzysync still wipes them", async () => {
+  const f = await started();
+  draftClass(f);
+  await f.run();
+  const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+  assert.match(await f.setUp(), /already exist.*`\/frenzysync` wipes them and fills them again when free agency starts/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
+test("/frenzychannels with one channel deleted by hand: nothing changed, and how to set up both", async () => {
+  const f = await setUp();
+  f.w.channels.splice(f.w.channels.indexOf(f.channel("fa-signings")!), 1);
+  const left = f.channel("free-agents")!.id, before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+  const r = await f.setUp();
+  assert.ok(r.startsWith(`Only <#${left}> of the two`), r);
+  assert.match(r, /action:Remove/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
+test("/frenzychannels with both deleted by hand makes them again, in the category it made before", async () => {
+  const f = await setUp();
+  const cat = f.w.channels.find((c) => c.type === 4)!.id;
+  f.w.channels = f.w.channels.filter((c) => c.type === 4);
+  assert.match(await f.setUp(), /is set up/);
+  assert.deepEqual(texts(f), NOTES);
+  assert.equal(f.w.channels.filter((c) => c.type === 4).length, 1);
+  assert.equal(f.state().categoryId, cat);
+  await removeFrenzy("test", f.deps);
+  assert.equal(f.w.channels.length, 0);
+});
+
+for (const gone of [["free-agents"], ["fa-signings"], ["free-agents", "fa-signings"]] as const) {
+  test(`/frenzychannels, ${gone.join(" and ")} deleted by hand, then /frenzysync: new channels, as usual`, async () => {
+    const f = await setUp();
+    const ids = chanIds(f);
+    for (const name of gone) f.w.channels.splice(f.w.channels.indexOf(f.channel(name)!), 1);
+    const r = await f.start();
+    assert.equal(r.ok, true, r.message);
+    assert.equal(f.w.channels.length, 3);
+    assert.ok(chanIds(f).every((id) => !ids.includes(id)));
+    assert.ok(!f.signedText().includes(SETUP_NOTE));
+    ok(f);
+  });
+}
+
+test("the empty channels were moved out of their category and it was deleted: still the ones filled", async () => {
+  const f = await setUp();
+  f.w.channels = f.w.channels.filter((c) => c.type === 0);
+  for (const c of f.w.channels) delete c.parent_id;
+  await fills(f);
+  assert.equal(f.w.channels.length, 2);
+});
+
+test("Remove works from either command, on empty channels", async () => {
+  for (const which of ["channels", "send"] as const) {
+    const f = await setUp();
+    assert.match((await cmd(f)[which](true)).content!, /removed/);
+    assert.equal(f.w.channels.length, 0);
+    assert.equal(f.state(), undefined);
+  }
+});
+
+test("/frenzychannels action:Remove removes filled channels too, and keeps a category that was there before", async () => {
+  const f = await started();
+  assert.match((await cmd(f).channels(true)).content!, /removed/);
+  assert.equal(f.w.channels.length, 0);
+
+  const g = frenzyWorld();
+  g.w.channels.push({ id: "1", name: "Free agency frenzy", type: 4, messages: [] });
+  await g.setUp();
+  assert.equal(g.channel("free-agents")!.parent_id, "1");
+  await fills(g);
+  await cmd(g).channels(true);
+  assert.deepEqual(g.w.channels.map((c) => c.id), ["1"]);
+});
+
+test("the filled channels keep knowing the category is the bot's, so Remove deletes it", async () => {
+  const f = await setUp();
+  await fills(f);
+  await removeFrenzy("test", f.deps);
+  assert.equal(f.w.channels.length, 0);
+});
+
+test("/frenzychannels is an admin's, and Remove too", async () => {
+  const f = frenzyWorld();
+  const c = cmd(f, { admin: false });
+  assert.match((await c.channels()).content!, /admin/);
+  assert.equal(f.w.channels.length, 0);
+  await f.setUp();
+  assert.match((await c.channels(true)).content!, /admin/);
+  assert.equal(f.w.channels.length, 3);
+});
+
+// ---------- /frenzysync failing after /frenzychannels ----------
+
+const failing: [string, Parameters<typeof cmd>[1] & {}, RegExp, ((f: Frenzy) => void)?][] = [
+  ["the pull fails", { result: "failed" }, /sync failed/],
+  ["the pull is still running", { unfinished: true }, /Still running/],
+  ["the pull brings the draft class", {}, /draft class is already in/, (f) => arrive(f.data)],
+  ["the new data can't be read", {}, /couldn't be read/],
+];
+for (const [what, o, says, after] of failing) {
+  test(`/frenzychannels, then /frenzysync where ${what}: the empty channels stay as they were`, async () => {
+    const f = await setUp();
+    const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+    const m = await cmd(f, { ...o, after: after && (() => after(f)), during: async () => { if (what.startsWith("the new data")) f.dataFails = true; } }).send();
+    assert.match((await m.followUp!())!.content!, says);
+    assert.equal(JSON.stringify(f.w.channels), before);
+    // an unfinished pull lets go like a failed one: nothing is left for the worker either way
+    assert.equal(JSON.stringify(f.state()), state);
+  });
+}
+
+test("the draft class is in before /frenzysync is run: refused, and the empty channels stay", async () => {
+  const f = await setUp();
+  arrive(f.data);
+  const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+  assert.match(await refused(cmd(f).send()), /draft class is already in/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
+test("the filled channels can't be saved: the empty ones and their notes are left, and the next try fills them", async () => {
+  const f = await setUp();
+  const before = JSON.stringify(f.w.channels);
+  f.failSave = (next) => !next.waiting && !next.starting;
+  const r = await f.start();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /weren't changed/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(f.state().waiting, true);
+  f.failSave = null;
+  await fills(f);
+});
+
+// ---------- the note ----------
+
+for (const mode of ["403", "500", "timeout", "lost"] as const) {
+  test(`a note post that fails (${mode}): said, never sent again, and gone once /frenzysync fills the channels`, async () => {
+    const f = frenzyWorld();
+    f.w.fail((m, p, b) => m === "POST" && p.endsWith("/messages") && b.content === SETUP_NOTE, mode, 1);
+    const r = await f.setUp();
+    const [a] = chanIds(f);
+    assert.ok(r.includes(`may not have been posted in <#${a}>.`), r);
+    assert.equal(f.board().length, mode === "lost" ? 1 : 0);
+    assert.equal(f.signings().length, 1);
+    await f.setUp();
+    await f.run();
+    assert.equal(f.board().length, mode === "lost" ? 1 : 0);
+    await fills(f);
+  });
+}
+
+for (const [method, mode] of [["GET", "500"], ["GET", "timeout"], ["DELETE", "403"], ["DELETE", "500"], ["DELETE", "timeout"]] as const) {
+  test(`taking a note down fails (${method} ${mode}): the channels still fill, and the next run takes it down`, async () => {
+    const f = await setUp();
+    f.failMessage("free-agents", method, mode);
+    const r = await f.start();
+    assert.equal(r.ok, true, r.message);
+    // the note is not a board slot or a signing
+    assert.equal(f.board().length, 51);
+    assert.equal(f.board()[0].content, SETUP_NOTE);
+    assert.match(r.message, method === "GET" ? /Couldn't check what was already posted in #free-agents/ : /Couldn't delete the setup note in #free-agents/);
+    assert.equal(Object.keys(f.state().slots).length, 50);
+    assert.deepEqual([f.state().note, f.state().more], [true, true]);
+    await f.run();
+    ok(f);
+    assert.deepEqual([f.state().note, f.state().more], [undefined, undefined]);
+  });
+}
+
+test("a note already deleted by hand, or as it is being taken down, is nothing to retry", async () => {
+  const f = await setUp();
+  f.signings().splice(0, 1);
+  f.failMessage("free-agents", "DELETE", "404");
+  const r = await f.start();
+  assert.doesNotMatch(r.message, /setup note/);
+  assert.equal(f.state().note, undefined);
+});
+
+test("an admin's own message with the note's words is left alone", async () => {
+  const f = await setUp();
+  f.signings().push({ id: "9999", content: SETUP_NOTE, timestamp: new Date(f.w.now).toISOString(), author: { id: "a1" } });
+  await f.start();
+  assert.deepEqual(f.signings().map((m) => m.id), ["9999"]);
+});
+
+// ---------- /frenzychannels failing ----------
+
+for (const mode of ["403", "500", "timeout"] as const) {
+  test(`/frenzychannels can't make a channel (${mode}): nothing half made is left`, async () => {
+    const f = frenzyWorld();
+    f.w.fail((m, p, b) => m === "POST" && p.endsWith("/channels") && b.name === "fa-signings", mode, 2);
+    assert.match(await f.setUp(), /I couldn't make #fa-signings.*Run `\/frenzychannels` again/);
+    assert.equal(f.w.channels.length, 0);
+    assert.equal(f.state(), undefined);
+  });
+}
+
+test("/frenzychannels can't save: the channels are deleted again", async () => {
+  const f = frenzyWorld();
+  f.failSave = () => true;
+  assert.match(await f.setUp(), /weren't made/);
+  assert.equal(f.w.channels.length, 0);
+});
+
+test("/frenzychannels without the channel list, a link, or the lock changes nothing", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, p) => m === "GET" && p.endsWith("/channels"), "500", 1);
+  assert.match(await f.setUp(), /couldn't list the server's channels/);
+  f.w.busy = true;
+  assert.match(await f.setUp(), /being updated right now/);
+  f.w.busy = false;
+  f.w.lg.settings.discord = {};
+  assert.match(await f.setUp(), /linked to a Discord server/);
+  assert.equal(f.w.channels.length, 0);
+  assert.equal(f.state(), undefined);
+});
+
+test("channels set up for another server are ignored: this one gets its own", async () => {
+  const f = await setUp();
+  f.w.lg.settings.discord = { guildId: "910000" };
+  const calls = f.w.calls.length;
+  assert.match(await f.setUp(), /is set up/);
+  assert.equal(f.state().guildId, "910000");
+  assert.ok(!f.w.calls.slice(calls).some((c) => c.startsWith("DELETE")));
+
+  const g = await setUp();
+  g.w.lg.settings.discord = { guildId: "910000" };
+  assert.equal((await g.start()).ok, true);
+  assert.equal(g.w.channels.filter((c) => c.type === 0).length, 4);
+});
+
+test("/frenzychannels is registered, private, and in /help", () => {
+  const c = (COMMANDS as { name: string; description: string; options?: { choices?: { value: string }[] }[] }[]).find((x) => x.name === "frenzychannels")!;
+  assert.ok(c.description.startsWith("Admins:") && c.description.length <= 100);
+  assert.deepEqual(c.options![0].choices!.map((x) => x.value), ["remove"]);
+  assert.match(readFileSync("src/app/api/discord/interactions/route.ts", "utf8"), /const quiet = \[[^\]]*"frenzychannels"/);
+  assert.match(readFileSync("src/lib/discord/handlers.ts", "utf8"), /frenzyChannelsCmd\(i, lg, remove\)/);
+  const help = (o: { command?: string; topic?: string }) => JSON.stringify(helpReply(o));
+  assert.match(help({ command: "frenzychannels" }), /Free Agency Frenzy/);
+  assert.match(help({ topic: "setup" }), /`\/frenzychannels`/);
+  assert.match(help({}), /\/frenzychannels/);
 });

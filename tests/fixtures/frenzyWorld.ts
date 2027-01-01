@@ -1,5 +1,5 @@
 // The draft tests' made-up league in its offseason, with free agents and a transaction log kept by the real diff.
-import { runFrenzy, startFrenzy, type FrenzyDeps } from "../../src/lib/discord/frenzyRun";
+import { runFrenzy, setUpFrenzy, startFrenzy, type FrenzyDeps } from "../../src/lib/discord/frenzyRun";
 import { freeAgents, type FrenzyState } from "../../src/lib/discord/frenzy";
 import { diffLeague, type TxEvent } from "../../src/lib/league/history";
 import type { LeagueData, Player } from "../../src/lib/league/types";
@@ -60,6 +60,8 @@ export function frenzyWorld() {
       f.sync(change);
       return startFrenzy("test", { since, endsAt: w.now + 500_000 }, f.deps);
     },
+    /** /frenzychannels. */
+    setUp: () => setUpFrenzy("test", f.deps),
     /** The worker's call after a sync. */
     run: (ms = 240_000) => runFrenzy("test", { endsAt: w.now + ms }, f.deps),
     channel: (name: "free-agents" | "fa-signings") => w.channel(name),
