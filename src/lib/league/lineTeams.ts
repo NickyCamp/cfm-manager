@@ -40,7 +40,8 @@ export function dropCopiedLines(lines: StatLine[], games: { id: number; stage: n
 }
 
 const SHIFT = 2 ** 18;
-const shifted = (a: number, b: number) => a !== b && Math.abs(a - b) % SHIFT === 0 && Math.abs(a - b) <= 8 * SHIFT;
+/** The same team under EA's team-id renumbering: ids a multiple of 2^18 apart. */
+export const shifted = (a: number, b: number) => a !== b && Math.abs(a - b) % SHIFT === 0 && Math.abs(a - b) <= 8 * SHIFT;
 
 export function fixLineTeams(d: LeagueData, h: LeagueHistory | null): { fixed: number; unresolved: number } {
   const games = new Map(d.games.map((g) => [g.id, g]));
