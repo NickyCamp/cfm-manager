@@ -128,7 +128,7 @@ function world(o: { event?: Row; data?: ReturnType<typeof smallLeague> } = {}) {
   const logs: string[] = [];
   const deps: AlertDeps = { ...realAlertDeps(), base: "https://example.test", now: () => NOW, log: (m) => logs.push(m) };
   const posts = () => w.discord.sent("POST", /\/messages$/);
-  const bodies = () => posts().map((c) => c.body as { content: string; allowed_mentions: { parse: string[]; users: string[] } });
+  const bodies = () => posts().map((c) => c.body as { content: string; allowed_mentions: { parse: string[]; roles: string[]; users: string[] } });
   const run = (over: Partial<AlertDeps> = {}) => redeemAlertCmd(w.id, EVENT, { ...deps, ...over });
   return { ...w, deps, logs, posts, bodies, run };
 }
@@ -141,12 +141,12 @@ test("two messages: unused items with the use-by, and everyone who hasn't redeem
   assert.match(unused.content, /Made-up Event/);
   assert.ok(unused.content.includes(`<@${D1}>: 1 × Steroid, 1 × OTA-XL`), unused.content);
   assert.ok(unused.content.includes(`Use them by <t:${secs(USE_BY)}:f>`), unused.content);
-  assert.deepEqual(unused.allowed_mentions, { parse: [], users: [D1] });
+  assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [], users: [D1] });
   assert.ok(missing.content.includes(`Redeem by <t:${secs(CLOSES)}:f>`), missing.content);
   assert.ok(missing.content.includes(`<@${D2}>`) && !missing.content.includes(D1), missing.content);
   assert.match(missing.content, /link Discord on the site to be tagged\):\n• Pittsburgh Steelers$/);
   assert.doesNotMatch(missing.content, /Dolphins|Miami/); // a CPU team
-  assert.deepEqual(missing.allowed_mentions, { parse: [], users: [D2] });
+  assert.deepEqual(missing.allowed_mentions, { parse: [], roles: [], users: [D2] });
   assert.match(reply, /Posted in <#C-log>:\n• Unused items: tagged 1 member\n• Not redeemed: tagged 1 member, named 1 by team \(no linked Discord\)/);
   assert.equal(w.db.tables.redemption_events[0].info_message_ids, undefined);
 });
@@ -353,7 +353,7 @@ test("one part of several failing says how many went out and who was tagged", as
   answerPost(w, 3, () => json({}, 500));
   const reply = await w.run();
   const reached = w.bodies()[1].allowed_mentions.users.length;
-  assert.match(reply, new RegExp(`Not redeemed: only 1 of \\d+ parts went out \\(${reached} of 150 members tagged\\)`));
+  assert.match(reply, new RegExp(`Not redeemed: only 1 of \\d+ parts went out \\(${reached} of 150 tags sent\\)`));
   assert.match(reply, /Not confirmed as posted: the rest of "Not redeemed"/);
 });
 
@@ -379,7 +379,7 @@ test("/redeemalert is for league admins only, and so is its event box, which lis
   assert.deepEqual(await autocomplete(interaction(w, [], typed)), []);
   const choices = await autocomplete(interaction(w, ["role-admin"], typed));
   assert.deepEqual(choices.map((c) => c.value), [EVENT]);
-  // an admin's run reaches the command (the date in this world is long past, so nothing is open)
+  // an admin's run reaches the command (on the real clock, so only the title is checked)
   assert.match((await runCommand(interaction(w, ["role-admin"], options), "https://example.test")).content!, /Made-up Event/);
 });
 
@@ -428,6 +428,201 @@ test("league data without teams, or with no user on any, posts nothing, whether 
   const before = w.posts().length;
   assert.match(await w.run(), /Nothing was posted: couldn't read the league data/);
   assert.equal(w.posts().length, before);
+});
+
+// ---------- teams tied to no site account ----------
+
+/** PIT's user3 has no site account under that name; D3 redeemed all the same. */
+function unmatchedWorld() {
+  const w = world();
+  w.db.tables.ea_connections = w.db.tables.ea_connections.filter((c) => c.user_id !== "u3");
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(302), discord_user_id: D3 });
+  return w;
+}
+
+test("a team that matches no site account is listed as can't be checked, never as not redeemed", async () => {
+  const w = unmatchedWorld();
+  const reply = await w.run();
+  const missing = w.bodies()[1];
+  assert.match(missing.content, /you haven't redeemed yet/);
+  assert.ok(missing.content.includes(`<@${D2}>`));
+  assert.match(missing.content, /couldn't be matched to a site account, so their redemption can't be checked: connect your EA account on the site\.\n• Pittsburgh Steelers$/);
+  assert.doesNotMatch(missing.content, /link Discord/);
+  assert.deepEqual(missing.allowed_mentions.users, [D2]);
+  assert.match(reply, /Not redeemed: tagged 1 member, listed 1 that couldn't be checked/);
+});
+
+test("only unchecked teams left: the message says so, tags nobody and doesn't claim they haven't redeemed", async () => {
+  const w = unmatchedWorld();
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(303), discord_user_id: D2 });
+  const reply = await w.run();
+  const last = w.bodies().at(-1)!;
+  assert.match(last.content, /redemption check/);
+  assert.doesNotMatch(last.content, /you haven't redeemed/);
+  assert.deepEqual(last.allowed_mentions, { parse: [], roles: [], users: [] });
+  assert.match(reply, /Not redeemed: tagged nobody, listed 1 that couldn't be checked/);
+  assert.match(await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") }), /\(0 managers without a pick, 1 that couldn't be checked\)/);
+});
+
+// ---------- team roles ----------
+
+/** The server's roles: one per team named here, beside the Admin role. */
+const ROLE: Record<string, { id: string; name: string }> = {
+  CAR: { id: "800000000000000001", name: "Panthers" }, LA: { id: "800000000000000002", name: "Los Angeles Rams" },
+  PIT: { id: "800000000000000003", name: "PIT" }, MIA: { id: "800000000000000004", name: "Dolphins" },
+};
+const giveRoles = (w: ReturnType<typeof world>, ...abbrs: string[]) => { w.discord.roles.push(...abbrs.map((a) => ROLE[a])); };
+const roleTag = (abbr: string) => `<@&${ROLE[abbr].id}>`;
+const lookups = (w: ReturnType<typeof world>) => w.discord.sent("GET", /\/members\//).map((c) => c.path.split("/").at(-1));
+/** D3 holds these teams' roles (every other member: none). */
+const holdsRoles = (w: ReturnType<typeof world>, ...abbrs: string[]) => {
+  w.discord.on = (method, path) => (method === "GET" && path.endsWith(`/members/${D3}`) ? json({ roles: abbrs.map((a) => ROLE[a].id) }) : undefined);
+};
+
+test("a team with a role is tagged by it, not by its manager, linked or not; one without falls back to the member, else the name", async () => {
+  const w = world();
+  giveRoles(w, "LA", "MIA");
+  const reply = await w.run();
+  const missing = w.bodies()[1];
+  assert.ok(missing.content.includes(roleTag("LA")), missing.content);
+  assert.ok(!missing.content.includes(D2) && !missing.content.includes(roleTag("MIA")) && !missing.content.includes(roleTag("CAR")), missing.content);
+  assert.match(missing.content, /link Discord on the site to be tagged\):\n• Pittsburgh Steelers$/);
+  assert.deepEqual(missing.allowed_mentions, { parse: [], roles: [ROLE.LA.id], users: [] });
+  assert.match(reply, /Not redeemed: tagged 1 team role, named 1 by team \(no linked Discord\)/);
+  // unused items still tag their holder
+  assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [], users: [D1] });
+  assert.equal(lookups(w).length, 0);
+
+  const both = world();
+  giveRoles(both, "PIT");
+  const said = await both.run();
+  assert.deepEqual(both.bodies()[1].allowed_mentions, { parse: [], roles: [ROLE.PIT.id], users: [D2] });
+  assert.doesNotMatch(both.bodies()[1].content, /Steelers|link Discord/);
+  assert.match(said, /Not redeemed: tagged 1 team role and 1 member$/m);
+});
+
+for (const [how, answer] of [["refused", () => json({ message: "Missing Access" }, 403)], ["timing out", () => "throw" as const]] as const) {
+  test(`the roles call ${how}: members are tagged instead, and the reply says so`, async () => {
+    const w = world();
+    giveRoles(w, "LA");
+    w.discord.on = (method, path) => (method === "GET" && path.endsWith("/roles") ? answer() : undefined);
+    const reply = await w.run();
+    assert.deepEqual(w.bodies()[1].allowed_mentions, { parse: [], roles: [], users: [D2] });
+    assert.match(reply, /The server's team roles couldn't be read, so members were tagged instead\./);
+    assert.match(reply, /Not redeemed: tagged 1 member/);
+  });
+}
+
+test("the roles call never answering is given up on, and members are tagged", async () => {
+  const w = world();
+  await w.run({ roles: () => new Promise<never>(() => {}), roleMs: 20 });
+  assert.deepEqual(w.bodies()[1].allowed_mentions, { parse: [], roles: [], users: [D2] });
+});
+
+test("an unmatched team is settled by a pick holder who has its role: not listed, and nobody is looked up twice", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "LA", "PIT");
+  holdsRoles(w, "PIT");
+  const reply = await w.run();
+  const missing = w.bodies()[1];
+  assert.deepEqual(missing.allowed_mentions, { parse: [], roles: [ROLE.LA.id], users: [] });
+  assert.doesNotMatch(missing.content, /Steelers|couldn't be checked|ignore this/);
+  assert.ok(!missing.content.includes(roleTag("PIT")), missing.content);
+  assert.deepEqual(lookups(w), [D3]);
+  assert.doesNotMatch(reply, /checked/);
+});
+
+test("the only open team settled by a role: every manager has redeemed", async () => {
+  const w = unmatchedWorld();
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(303), discord_user_id: D2 });
+  giveRoles(w, "PIT");
+  holdsRoles(w, "PIT");
+  const reply = await w.run();
+  assert.equal(w.posts().length, 1); // the unused items
+  assert.match(reply, /every manager has redeemed/);
+});
+
+test("an unmatched team nothing settles is tagged by its role, with the ignore note", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  const reply = await w.run();
+  const missing = w.bodies()[1];
+  assert.ok(missing.content.includes(`${roleTag("PIT")} (if you've already redeemed, ignore this)`), missing.content);
+  assert.match(missing.content, /These couldn't be checked: connect your EA account on the site/);
+  assert.doesNotMatch(missing.content, /Steelers/);
+  assert.deepEqual(missing.allowed_mentions, { parse: [], roles: [ROLE.PIT.id], users: [D2] });
+  assert.deepEqual(lookups(w), [D3]);
+  assert.match(reply, /1 team of those told to ignore it if already redeemed/);
+  assert.doesNotMatch(reply, /Couldn't check the roles/);
+});
+
+test("no team is unmatched, or none of them has a role: no member is looked up", async () => {
+  const w = world();
+  giveRoles(w, "LA");
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(302), discord_user_id: D3 });
+  await w.run();
+  const u = unmatchedWorld();
+  giveRoles(u, "LA");
+  await u.run();
+  assert.deepEqual([...lookups(w), ...lookups(u)], []);
+  assert.match(u.bodies()[1].content, /couldn't be matched to a site account[^\n]*\n• Pittsburgh Steelers$/);
+});
+
+for (const [how, answer] of [["404", () => json({ message: "Unknown Member" }, 404)], ["a timeout", () => "throw" as const]] as const) {
+  test(`a pick holder who can't be read (${how}) leaves the team unsettled, and the reply counts them`, async () => {
+    const w = unmatchedWorld();
+    giveRoles(w, "PIT");
+    w.discord.on = (method, path) => (method === "GET" && path.includes("/members/") ? answer() : undefined);
+    const reply = await w.run();
+    assert.ok(w.bodies()[1].content.includes(`${roleTag("PIT")} (if you've already redeemed, ignore this)`));
+    assert.match(reply, /Couldn't check the roles of 1 pick holder, so a team that couldn't be checked may have redeemed\./);
+  });
+}
+
+/** 60 pick holders who are nobody's manager, and PIT open. */
+function crowdOfOthers() {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  w.db.tables.redemptions.push(...Array.from({ length: 59 }, (_, k) => ({ ...w.db.tables.redemptions[0], id: uuid(400 + k), discord_user_id: `3000000000000${String(k).padStart(5, "0")}` })));
+  return w;
+}
+
+test("at most 40 members are looked up, and the rest are counted as unread", async () => {
+  const w = crowdOfOthers();
+  const reply = await w.run();
+  assert.equal(lookups(w).length, 40);
+  assert.match(reply, /the roles of 20 pick holders/);
+});
+
+test("no member is looked up once the time for it is gone, and the message still posts", async () => {
+  const w = crowdOfOthers();
+  let t = NOW.getTime();
+  // every lookup takes 15 seconds
+  w.discord.on = (method, path) => { if (method === "GET" && path.includes("/members/")) t += 15_000; return undefined; };
+  const reply = await w.run({ now: () => new Date(t) });
+  assert.equal(lookups(w).length, 3);
+  assert.match(reply, /the roles of 57 pick holders/);
+  assert.ok(w.bodies().at(-1)!.content.includes(roleTag("PIT")));
+});
+
+test("a long team-role list is split with the ignore note on every line, and each part's allowed_mentions are its own roles", async () => {
+  const w = world();
+  const people = await w.deps.people(w.id, w.slug);
+  const teams = Array.from({ length: 150 }, (_, k) => ({ ...people.teams[0], id: 1000 + k, name: `Squad${k}`, city: "Made", abbr: `S${k}`, user: `g${k}` }));
+  w.discord.roles.push(...teams.map((t, k) => ({ id: `7000000000000${String(k).padStart(5, "0")}`, name: t.name })));
+  const managers = teams.map((t) => ({ user: t.user, teams: [{ abbr: t.abbr, name: t.name }], discordId: null, matched: false }));
+  await w.run({ people: async () => ({ managers, teams, season: people.season }) });
+  const parts = w.bodies().slice(1);
+  assert.ok(parts.length > 1);
+  const seen: string[] = [];
+  for (const p of parts) {
+    assert.ok(p.content.length <= 2000);
+    const tagged = [...p.content.matchAll(/<@&(\d+)>/g)].map((m) => m[1]);
+    assert.deepEqual(p.allowed_mentions.roles, tagged);
+    for (const line of p.content.split("\n").filter((l) => l.includes("<@&"))) assert.match(line, /\(if you've already redeemed, ignore this\)$/);
+    seen.push(...tagged);
+  }
+  assert.equal(new Set(seen).size, 150);
 });
 
 // ---------- the commissioners' marks ----------

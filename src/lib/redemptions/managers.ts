@@ -2,7 +2,7 @@
 // can't be read, so a failure never reads as "nobody" or "not linked".
 import type { ActivityState } from "@/lib/discord/activity";
 import type { Member } from "@/lib/activityPayouts/rules";
-import type { LeagueData } from "@/lib/league/types";
+import type { LeagueData, Team } from "@/lib/league/types";
 import { currentManagers, type Manager } from "./status";
 import { seasonOk, type SeasonNow } from "./wheel";
 
@@ -26,7 +26,8 @@ const realDeps: ManagerDeps = {
 /** For work that tags people: the league data as storage has it now, never an old copy kept through an outage. */
 export const liveManagerDeps: ManagerDeps = { ...realDeps, data: async (slug) => (await import("@/lib/league/load")).confirmedLeagueData(slug) };
 
-export type People = { managers: Manager[]; season: SeasonNow | null };
+/** `teams`: the league data's, for matching the server's team roles. */
+export type People = { managers: Manager[]; teams: Team[]; season: SeasonNow | null };
 
 export async function loadManagers(leagueId: string, slug: string, deps: ManagerDeps = realDeps): Promise<People> {
   const why = (what: string) => (e: Error) => { throw new Error(`couldn't read ${what}: ${e.message}`); };
@@ -45,7 +46,7 @@ export async function loadManagers(leagueId: string, slug: string, deps: Manager
   const managers = currentManagers(teams, members, st ?? {}, data.season.year);
   // no user on any team is a bad read, not a league where everyone has redeemed
   if (!managers.length) throw new Error("the league data shows no user on any team");
-  return { managers, season: seasonOk(data.season) ? data.season : null };
+  return { managers, teams: data.teams, season: seasonOk(data.season) ? data.season : null };
 }
 
 /** `work`, or an error once `ms` has passed. */
