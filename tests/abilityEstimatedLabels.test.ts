@@ -36,7 +36,7 @@ function run(pos: string, over: Record<string, number>, key: string, title: stri
 
 test("an estimated tier is labelled on every recommender surface", () => {
   // B.O.G.O. Silver on the estimates, two Stamina short of the estimated Gold
-  const r = run("LEDG", { finesseMovesRating: 89, staminaRating: 88 }, "bogo", "B.O.G.O.");
+  const r = run("LEDG", { finesseMovesRating: 89, powerMovesRating: 89, staminaRating: 88 }, "bogo", "B.O.G.O.");
   assert.deepEqual([r.rec.title, r.rec.tier, r.rec.estimated], ["B.O.G.O.", "Silver", true]);
   assert.match(r.rec.nextHint!, /^Gold \(estimated\) needs Stamina/);
   assert.equal(r.rec.nextUpgrade!.estimated, true);
@@ -50,7 +50,7 @@ test("an estimated tier is labelled on every recommender surface", () => {
 });
 
 test("an estimated Gold isn't counted as a confirmed top tier", () => {
-  const r = run("LEDG", { finesseMovesRating: 92, staminaRating: 92 }, "bogo", "B.O.G.O.", false);
+  const r = run("LEDG", { finesseMovesRating: 92, powerMovesRating: 92, staminaRating: 92 }, "bogo", "B.O.G.O.", false);
   assert.deepEqual([r.card.rows[0].rec!.title, r.card.rows[0].rec!.tier, r.card.rows[0].rec!.estimated], ["B.O.G.O.", "Gold", true]);
   assert.equal(r.card.upgrade?.allTop ?? false, false);
 });

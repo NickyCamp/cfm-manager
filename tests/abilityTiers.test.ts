@@ -33,8 +33,8 @@ const tiers = (p: Player) => {
   return [p.abilities.map((a) => a.tier), p.slots!.filter((s) => s.title).map((s) => s.tier)];
 };
 const both = (...t: string[]) => [t, t];
-/** great(), but his Spectacular Catch only reaches Deep Elite's estimated Silver (91; Gold wants 94). */
-const silverDeep = () => great().map((v, i) => (i === RATING_KEYS.indexOf("specCatchRating") ? 92 : v));
+/** great(), but his Spectacular Catch only reaches Deep Elite's estimated Silver (91; Gold wants 92). */
+const silverDeep = () => great().map((v, i) => (i === RATING_KEYS.indexOf("specCatchRating") ? 91 : v));
 
 test("a tier above what the data has at his position is EA's to say", () => {
   assert.deepEqual(tiers(holding("WR", [["Grab-N-Go", "Gold"], ["Mid Elite", "Gold"], ["Deep Elite", "Silver"]], { ratings: silverDeep() })), both("Gold", "Gold", "Silver"));
@@ -214,9 +214,9 @@ test("edits can still take a held gap ability away, or down to what he still mee
   assert.equal(listed(input("WR", 97, great(), 1, []), h, own).has("grabngo"), false, "no slots at his dev trait");
   assert.equal(listed(input("QB"), h, own).has("grabngo"), false, "a position that can't have it");
   assert.equal(listed(input("WR", 80), [held("Grab-N-Go", "Gold", 95)], own).get("grabngo")!.tier, "Gold", "an earlier slot takes it");
-  const down = listed(input("WR", 97, but({ cITRating: 92 })), h, own).get("grabngo")!;
+  const down = listed(input("WR", 97, but({ agilityRating: 91 })), h, own).get("grabngo")!;
   assert.deepEqual([down.tier, down.estimated], ["Silver", true], "under an estimated Gold he met");
-  const bottom = listed(input("WR", 97, but({ cITRating: 80 })), h, own).get("grabngo")!;
+  const bottom = listed(input("WR", 97, but({ agilityRating: 80 })), h, own).get("grabngo")!;
   assert.deepEqual([bottom.tier, bottom.estimated], ["Bronze", true], "under an estimated Silver he met");
 });
 

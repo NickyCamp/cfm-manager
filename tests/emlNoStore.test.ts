@@ -181,7 +181,7 @@ test("playabilityrec: EML drops the Store rows and keeps the Madden XP ones", as
 });
 
 test("playabilityrec: an EML player whose only path was the store gets no empty Upgrade path panel", async () => {
-  const staminaOnly = { finesseMovesRating: 89, staminaRating: 88 };
+  const staminaOnly = { finesseMovesRating: 89, powerMovesRating: 89, staminaRating: 88 };
   const ncl = await card("ncl", staminaOnly), eml = await card("eml27", staminaOnly);
   assert.ok(ncl.model.upgrade!.store.length > 0 && !ncl.model.upgrade!.madden.length && !ncl.model.upgrade!.nextSlot, "store is his only path");
   assert.match(ncl.picture, />UPGRADE PATH<.*>STORE</);
