@@ -346,3 +346,48 @@ test("the Unlock button's route reads the synced week, so a passed wheel can be 
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(w.db.tables.redemption_unlocks.length, 1);
 });
+
+// ---------- who hasn't redeemed, on the event page ----------
+
+/** smallLeague's user1 is the linked member who picked from the live event (d2); the other three never linked. */
+function managedWorld() {
+  const w = world();
+  w.db.tables.league_members = [{ league_id: w.id, user_id: "u1" }];
+  w.db.tables.ea_connections = [{ id: 1, user_id: "u1", persona_name: "User1" }];
+  w.db.users.push({ id: "u1", app_metadata: { discord_id: "d2" } });
+  return w;
+}
+const pageOf = (row: AdminEvent) => withRouter(React.createElement(EventStatus, { slug: "x", items: [], row }));
+
+test("event page: a live event lists who has not redeemed and what is unused; a draft lists neither", async (t: TestContext) => {
+  const w = managedWorld();
+  await signIn(t, w, "owner");
+  const page = await loadAdminEvent(w.slug, LIVE);
+  assert.ok(page.state === "ready" && page.row.status && !("error" in page.row.status));
+  assert.deepEqual(page.row.status.notRedeemed.map((m) => [m.teams, m.user, m.linked]),
+    [["Los Angeles Rams", "user2", false], ["Miami Dolphins", "user4", false], ["Pittsburgh Steelers", "user3", false]]);
+  assert.deepEqual(page.row.status.unused, [{ member: "d2", item: "OTA-XL", left: 2, useBy: { kind: "none" } }]);
+  const html = pageOf(page.row);
+  assert.match(html, />1 has redeemed</);
+  assert.match(html, />3 have not</);
+  assert.ok(html.indexOf("has redeemed") < html.indexOf("have not") && html.indexOf("have not") < html.indexOf("Unused items"));
+  assert.match(html, /<td>Miami Dolphins<\/td><td>user4<\/td><td>Not linked<\/td>/);
+  assert.match(html, /<td>d2<\/td><td>OTA-XL<\/td><td class="num">2<\/td><td>no use-by date<\/td>/);
+  const draft = await loadAdminEvent(w.slug, DRAFT);
+  assert.ok(draft.state === "ready" && draft.row.status === undefined);
+  assert.doesNotMatch(pageOf(draft.row), /have not|Unused items/);
+});
+
+test("event page: members that can't be read leave the page up and say so, never 'everyone redeemed'", async (t: TestContext) => {
+  const w = managedWorld();
+  await signIn(t, w, "owner");
+  t.mock.method(console, "error", () => {});
+  w.db.hooks.fail = (op) => (op.table === "ea_connections" && op.kind === "select" ? { message: "read failed" } : null);
+  const page = await loadAdminEvent(w.slug, LIVE);
+  assert.ok(page.state === "ready" && page.row.status && "error" in page.row.status);
+  assert.equal(page.row.picks.length, 2);
+  const html = pageOf(page.row);
+  assert.match(html, /Couldn&#x27;t check who hasn&#x27;t redeemed/);
+  assert.match(html, />1 has redeemed</);
+  assert.doesNotMatch(html, /have not|has redeemed\.<\/p>|Unused items</);
+});

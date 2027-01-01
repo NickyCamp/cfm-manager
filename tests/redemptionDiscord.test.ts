@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
+import { discordWorld, smallLeague } from "./fixtures/discordWorld";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
@@ -1226,4 +1227,65 @@ test("/redemptionupdate redraw and a cancel draw OTA posts again with exact numb
   cancelRow(first);
   await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
   assert.ok(post(second).content.includes("AWR +3 (78 → 81)"));
+});
+
+// ---------- who hasn't redeemed, on the tracker ----------
+
+const manager = (abbr: string, user: string, discordId: string | null) => ({ user, teams: [{ abbr, name: `${abbr} Testers` }], discordId });
+const MANAGERS = [manager("AAA", "first_user", ME), manager("BBB", "Second", "100000000000000002"), manager("CCC", "Third", null)];
+
+test("the tracker lists who hasn't redeemed under the picks, by team and gamertag without tags, and a pick takes them off", async () => {
+  const w = world();
+  w.deps.managers = async () => MANAGERS;
+  await w.publish();
+  assert.match(w.only("C-track").content, /Nobody has picked yet\.\n\n\*\*Not redeemed yet \(3\):\*\* AAA first\\_user · BBB Second · CCC Third$/);
+  await w.pick();
+  const tracker = w.only("C-track");
+  assert.match(tracker.content, /• <@100000000000000001> · \*\*Option A\*\*[^\n]*\n\n\*\*Not redeemed yet \(2\):\*\* BBB Second · CCC Third$/);
+  assert.doesNotMatch(tracker.content, /100000000000000002/);
+  assert.deepEqual(tracker.allowed_mentions, { parse: [] });
+});
+
+test("the tracker says so when everyone has redeemed, and when picking has closed", async () => {
+  const w = world();
+  w.deps.managers = async () => [MANAGERS[0]];
+  await w.publish();
+  await w.pick();
+  assert.match(w.only("C-track").content, /\*\*Not redeemed yet \(0\):\*\* every manager has redeemed\./);
+  w.deps.managers = async () => MANAGERS;
+  w.deps.now = () => new Date("2027-01-09T00:00:00.000Z");
+  await redemptionUpdateCmd(LEAGUE, { by: ADMIN }, w.update);
+  assert.match(w.only("C-track").content, /\*\*Not redeemed \(2\), picking has closed:\*\* BBB Second · CCC Third/);
+});
+
+for (const [how, managers] of [["fail", async () => { throw new Error("no league data"); }], ["never answer", () => new Promise<never>(() => {})]] as const) {
+  test(`when the managers ${how}, the rest of the tracker still posts and /redemptionupdate still redraws`, async () => {
+    const w = world();
+    w.deps.managers = managers;
+    w.deps.managersMs = 20;
+    await w.publish();
+    await w.pick();
+    const tracker = w.only("C-track").content;
+    assert.match(tracker, /who has redeemed \(1\)/);
+    assert.match(tracker, /Steroid: 0 used, 2 left/);
+    assert.match(tracker, /\*\*Not redeemed yet:\*\* couldn't be checked just now\./);
+    assert.match(w.logs.join("\n"), /couldn't list who hasn't redeemed/);
+    assert.match(await redemptionUpdateCmd(LEAGUE, { by: ADMIN }, w.update), /up to date/);
+  });
+}
+
+test("the real posting reads the managers from the league data and the members' linked accounts", async () => {
+  const data = smallLeague();
+  data.teams[3].user = "";
+  const s = discordWorld({ data });
+  s.settings().redemption = { ...CFG, guildId: s.guild };
+  s.db.tables.redemption_events = [eventRow({ league_id: s.id, published_at: NOW.toISOString() })];
+  s.db.tables.redemptions = [];
+  s.db.tables.redemption_uses = [];
+  s.db.tables.league_members = [{ league_id: s.id, user_id: "u1" }];
+  s.db.tables.ea_connections = [{ id: 1, user_id: "u1", persona_name: "User1" }];
+  s.db.users.push({ id: "u1", app_metadata: { discord_id: ME } });
+  await postEvent(s.id, EVENT, { ...realPostDeps(), serial: (_l, work) => work(), draw: async () => undefined });
+  const tracker = s.discord.sent("POST", /C-track\/messages/)[0].body.content as string;
+  assert.match(tracker, /\*\*Not redeemed yet \(3\):\*\* CAR user1 · LA user2 · PIT user3$/);
 });
