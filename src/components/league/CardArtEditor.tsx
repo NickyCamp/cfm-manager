@@ -1,15 +1,25 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { useRouter } from "next/navigation";
 import { HoldButton } from "./HoldButton";
 import { toast } from "./Toaster";
+import { artSize } from "@/lib/league/cardLayout";
 
-const W = 750, H = 1050; // 5:7, the card's shape
+/** The crop frame, in the card's shape: the canvas once a photo is picked (what's on it is what gets saved). */
+export function ArtFrame({ horizontal, hasImage, canvasRef, onPick }: { horizontal?: boolean; hasImage: boolean; canvasRef?: Ref<HTMLCanvasElement>; onPick?: () => void }) {
+  const { width, height } = artSize(horizontal);
+  return (
+    <div className={`art-editor-frame${horizontal ? " wide" : ""}`}>
+      {hasImage ? <canvas ref={canvasRef} width={width} height={height} /> : <button type="button" className="art-editor-empty" onClick={onPick}>Choose a photo</button>}
+    </div>
+  );
+}
 
-/** Members-only: pick a photo, line it up in the card's 5:7 frame, upload the crop. */
-export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; playerId: number; hasArt: boolean }) {
+/** Members-only: pick a photo, line it up in the card's frame (5:7, or 7:5 for a horizontal card), upload the crop. */
+export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: string; playerId: number; hasArt: boolean; horizontal?: boolean }) {
   const router = useRouter();
+  const { width: W, height: H } = artSize(horizontal); // the saved card shape
   const [open, setOpen] = useState(false);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [fit, setFit] = useState({ x: 50, y: 30, zoom: 100 });
@@ -22,7 +32,7 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
     const c = canvas.current;
     if (!c || !img) return;
     draw(c, img, fit);
-  }, [img, fit, open]);
+  }, [img, fit, open, horizontal]);
 
   const pick = (f: File | undefined) => {
     if (!f) return;
@@ -69,11 +79,10 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
   return (
     <div className="art-editor">
       <p className="muted small">Only members of this league can see card art.</p>
+      {horizontal && <p className="muted small">This card is horizontal, so the photo is cropped wide.</p>}
       <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
       <div className="art-editor-row">
-        <div className="art-editor-frame">
-          {img ? <canvas ref={canvas} width={W} height={H} /> : <button type="button" className="art-editor-empty" onClick={() => fileRef.current?.click()}>Choose a photo</button>}
-        </div>
+        <ArtFrame horizontal={horizontal} hasImage={!!img} canvasRef={canvas} onPick={() => fileRef.current?.click()} />
         {img && (
           <div className="art-editor-controls">
             <label>Left / right<input type="range" min={0} max={100} value={fit.x} onChange={(e) => setFit({ ...fit, x: +e.target.value })} /></label>

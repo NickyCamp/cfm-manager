@@ -28,7 +28,7 @@ export function ensureCardArtBucket() {
 }
 
 export const cardArtPath = (slug: string, playerId: number) => `${slug}/${playerId}.jpg`;
-/** A card's uploaded custom border (card builder): transparent PNG, same 5:7 shape as the card. */
+/** A card's uploaded custom border (card builder): transparent PNG, in the card's shape (5:7, or 7:5 horizontal). */
 export const cardFramePath = (slug: string, playerId: number) => `${slug}/${playerId}.frame.png`;
 
 /**

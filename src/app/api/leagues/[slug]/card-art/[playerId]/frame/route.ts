@@ -1,4 +1,5 @@
-// POST   /api/leagues/<slug>/card-art/<playerId>/frame  (multipart "file": a 750×1050 PNG border with a transparent middle)
+// POST   /api/leagues/<slug>/card-art/<playerId>/frame  (multipart "file": a PNG border with a transparent middle,
+//        750×1050, or 1050×750 for a horizontal card)
 // DELETE /api/leagues/<slug>/card-art/<playerId>/frame
 // Card builder: a custom border uploaded for one card (Nick's request, 2026-11-13). Default borders are
 // untouched; this only replaces the frame on this card. Same rule as the art: team owner or commissioner.
@@ -27,6 +28,9 @@ async function guard(ctx: Ctx) {
   return { slug, id };
 }
 
+/** Whether a PNG is wider than it is tall, from its header (false when it isn't a readable PNG). */
+const pngIsWide = (b: Buffer) => b.length >= 24 && b.toString("latin1", 12, 16) === "IHDR" && b.readUInt32BE(16) > b.readUInt32BE(20);
+
 /** The card's settings before a change to them; null (logged) when they can't be read, so nothing is changed. */
 async function settingsNow(slug: string, id: number): Promise<{ layout?: CardLayout } | null> {
   try { return { layout: await cardLayoutStrict(slug, id) }; }
@@ -44,13 +48,14 @@ export async function POST(req: Request, ctx: Ctx) {
   if (file.size > MAX_BYTES) return NextResponse.json({ error: "That image is too large (3 MB max)." }, { status: 413 });
   const now = await settingsNow(g.slug, g.id);
   if (!now) return unread();
+  const bytes = await file.arrayBuffer();
   const { error } = await supabaseAdmin().storage.from(CARD_ART_BUCKET)
-    .upload(cardFramePath(g.slug, g.id), await file.arrayBuffer(), { contentType: "image/png", upsert: true, cacheControl: "60" });
+    .upload(cardFramePath(g.slug, g.id), bytes, { contentType: "image/png", upsert: true, cacheControl: "60" });
   if (error) return NextResponse.json({ error: "Couldn't save the border. Try again." }, { status: 502 });
   const inset = Number(form?.get("inset"));
   const cur = now.layout ?? DEFAULT_LAYOUT;
   try {
-    await saveCardLayout(g.slug, g.id, { ...cur, customFrame: true, frame: true, frameInset: Number.isFinite(inset) ? inset : cur.frameInset });
+    await saveCardLayout(g.slug, g.id, { ...cur, customFrame: true, frame: true, frameInset: Number.isFinite(inset) ? inset : cur.frameInset, frameWide: pngIsWide(Buffer.from(bytes)) });
   } catch (e) {
     console.error("save card layout", g.slug, g.id, e);
     return NextResponse.json({ error: "The border was uploaded but the card couldn't be updated. Try again." }, { status: 502 });

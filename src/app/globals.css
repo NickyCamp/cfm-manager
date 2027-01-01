@@ -1020,6 +1020,7 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .art-editor p { margin: 0; }
 .art-editor-row { display: flex; flex-direction: column; gap: 10px; }
 .art-editor-frame { width: 100%; aspect-ratio: 5 / 7; border-radius: 8px; overflow: hidden; background: #0a0f18; }
+.art-editor-frame.wide { aspect-ratio: 7 / 5; }
 .art-editor-frame canvas { width: 100%; height: 100%; display: block; }
 .art-editor-empty { width: 100%; height: 100%; background: transparent; border: 2px dashed var(--line); color: #fff; font: 700 1.1rem var(--display); cursor: pointer; border-radius: 8px; }
 .art-editor-controls { display: flex; flex-direction: column; gap: 8px; }
@@ -1344,9 +1345,16 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .cb-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 8px; margin: 6px 0; }
 .cb-frame { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; border-radius: 8px; border: 1px solid var(--line); background: #0a0f18; color: inherit; cursor: pointer; font: 600 0.7rem/1.1 var(--display); letter-spacing: .02em; }
 .cb-frame img { width: 100%; aspect-ratio: 5 / 7; object-fit: fill; display: block; }
+.cb-thumb { display: block; width: 100%; }
+.cb-frames.wide .cb-thumb { position: relative; aspect-ratio: 7 / 5; }
+.cb-frames.wide .cb-thumb img { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; }
+.cb-frames.wide .cb-thumb.turn img { inset: auto; width: 71.4286%; height: 140%; left: 14.2857%; top: -20%; transform: rotate(90deg); }
+.cb-frames:not(.wide) .cb-thumb.turn { position: relative; aspect-ratio: 5 / 7; }
+.cb-frames:not(.wide) .cb-thumb.turn img { position: absolute; width: 140%; height: 71.4286%; left: -20%; top: 14.2857%; aspect-ratio: auto; transform: rotate(90deg); }
 .cb-frame span { text-align: center; color: var(--ink-soft); }
 .cb-frame.on { border-color: transparent; box-shadow: 0 0 0 2px var(--field); }
 .cb-frame.on span { color: #fff; }
+.cb-frames.wide .cb-frame.upload b { aspect-ratio: 7 / 5; }
 .cb-frame.upload b { width: 100%; aspect-ratio: 5 / 7; display: grid; place-items: center; font-size: 1.6rem; border: 1px dashed var(--line); border-radius: 6px; color: var(--ink-soft); }
 
 /* Players tab (league-wide sortable table) */
