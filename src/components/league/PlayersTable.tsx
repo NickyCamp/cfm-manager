@@ -17,7 +17,7 @@ export type PlayerRow = {
   ovr: number; dev: number; yp: number; yl: number; cap: number; ps: boolean; inj: boolean; ir: boolean; dr: number; r: number[];
 };
 
-const POS_GROUPS: [string, string[]][] = [
+export const POS_GROUPS: [string, string[]][] = [
   ["QB", ["QB"]],
   ["RB", ["HB", "FB"]],
   ["WR", ["WR"]],
@@ -28,7 +28,7 @@ const POS_GROUPS: [string, string[]][] = [
   ["DB", ["CB", "FS", "SS"]],
   ["K/P", ["K", "P", "LS"]],
 ];
-const POS_ORDER = POS_GROUPS.flatMap(([, ps]) => ps);
+export const POS_ORDER = POS_GROUPS.flatMap(([, ps]) => ps);
 
 const SHORT: Record<RatingKey, string> = {
   speedRating: "SPD", accelRating: "ACC", agilityRating: "AGI", changeOfDirectionRating: "COD", strengthRating: "STR",
