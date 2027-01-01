@@ -14,10 +14,10 @@ export type Night = {
   cls: Player[];
 };
 
-/** `next`: the next draft (holdingsLoad.ts). `state` null: it couldn't be read, so nothing is said about this draft. A
+/** `next`: the next draft (holdingsLoad.ts). `read` null: the draft settings couldn't be read, so nothing is said about it. A
  *  finished draft stays on the page until the next one has a date or channels, or the season moves on. */
-export function draftNight(d: LeagueData, state: DraftState | null, next: number, now: number): Night {
-  if (!state) return { year: next, phase: "upcoming", cls: [] };
+export function draftNight(d: LeagueData, read: DraftState | null, next: number, now: number): Night {
+  const state = read ?? {};
   // only this offseason's draft: its order comes from the standings the data still has
   const current = d.season.year + 1;
   const held = state.held && !state.held.apart ? state.held : null;
@@ -28,7 +28,7 @@ export function draftNight(d: LeagueData, state: DraftState | null, next: number
   }
   // closed off by /draftsync: `base` is now that class's own rookie year
   if (state.lastYear === current && !state.at && !state.open && state.base) {
-    return { year: current, phase: "finished", cls: newClass(d, state.base - 1).filter((p) => p.draft.ea === state.base) };
+    return { year: current, phase: "finished", cls: newClass(d, state.base - 1) };
   }
   return { year: next, phase: hasStarted(state, now) ? "started" : "upcoming", cls: [] };
 }
