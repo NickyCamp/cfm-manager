@@ -1,10 +1,11 @@
-// /redeemalert event: (Nick, 2026-12-31), league admins only: two messages in #redemption-log. One tags every member who can still use
-// something from the event, with what is left and the use-by; the other tags, with the close time, every team that hasn't redeemed: its
-// team role, else its manager (linked with /connect), else it is only named. A team tied to no site account may have redeemed all the
-// same, so the roles of the pick holders who are no manager's are looked up; one still unsettled is tagged "ignore this if you've already
-// redeemed", or listed as one that can't be checked. It only posts: nothing is granted, changed or recorded, so running it again posts
-// again. Everything is read before the first post, and when any of it can't be read nothing is posted (the roles aren't needed: without
-// them members are tagged). The reply is private.
+// /redeemalert event: (Nick, 2026-12-31), league admins only: two messages in #redemption-log. One lists, with what is left and the
+// use-by, everyone who can still use something from the event, tagging their team role (Nick: less likely to fail than tagging users):
+// the team they manage, else the one whose role they have, else (no team, or a team with no role) the member. The other tags, with the
+// close time, every team that hasn't redeemed: its team role, else its manager (linked with /connect), else it is only named. A team
+// tied to no site account may have redeemed all the same, so the roles of the pick holders who are no manager's are looked up; one still
+// unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. It only posts: nothing is
+// granted, changed or recorded, so running it again posts again. Everything is read before the first post, and when any of it can't be
+// read nothing is posted (the roles aren't needed: without them members are tagged). The reply is private.
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import { teamRolesChecked } from "./gameChannels";
 import { APP_URL, literal, readChannels, splitMessages, type ChannelsFor } from "./redemptionTracker";
@@ -76,15 +77,75 @@ function deadline(useBy: UseBy): string {
   }
 }
 
-function unusedMessage(event: RedemptionEvent, holders: readonly Holder[], link: string): string[] {
-  const all = holders.flatMap((h) => h.items);
+/** The server's team roles and members' roles for one run, each read at most once. Never throws. */
+function guildReader(deps: AlertDeps, guildId: string, teams: Team[], until: number) {
+  const ms = deps.roleMs ?? 8_000;
+  let server: Promise<{ ok: boolean; roles: Map<number, string> }> | undefined, failed = false;
+  const members = new Map<string, string[] | null>();
+  return {
+    roles: () => (server ??= within(ms, "reading the server's roles", deps.roles(guildId, teams)).catch((e: Error) => {
+      deps.log(`redemptions: /redeemalert: ${e.message}`);
+      return { ok: false, roles: new Map<number, string>() };
+    }).then((r) => { failed = !r.ok; return r; })),
+    rolesFailed: () => failed,
+    /** A member's role ids. null: not read (Discord didn't say, or no more members are looked up this run). */
+    async member(id: string): Promise<string[] | null> {
+      const had = members.get(id);
+      if (had !== undefined) return had;
+      if (members.size >= LOOKUPS_MAX || deps.now().getTime() >= until) return null;
+      let roles: string[] | null = null;
+      try {
+        const r = await within(ms, "reading a member", deps.dc("GET", `/guilds/${guildId}/members/${id}`));
+        if (r.ok && Array.isArray(r.data.roles)) roles = r.data.roles.map(String);
+      } catch (e) {
+        deps.log(`redemptions: /redeemalert: couldn't read a member's roles: ${(e as Error).message}`);
+      }
+      members.set(id, roles);
+      return roles;
+    },
+  };
+}
+type Guild = ReturnType<typeof guildReader>;
+
+const teamRole = (teams: Team[], roles: Map<number, string>) => (abbr: string) => { const t = teams.find((x) => x.abbr === abbr); return t ? roles.get(t.id) : undefined; };
+
+/** Holders tagged together. No `roles`: one holder, tagged as a member. */
+type Tagged = { roles: string[]; holders: Holder[] };
+
+/** Who is tagged for each unused holding: the roles of the team they manage, else the one team role they have. */
+async function tagHolders(guild: Guild, teams: Team[], managers: readonly Manager[], holders: readonly Holder[]): Promise<Tagged[]> {
+  const server = await guild.roles();
+  const roleOf = teamRole(teams, server.roles), teamRoleIds = new Set(server.roles.values());
+  const out = new Map<string, Tagged>();
+  for (const h of holders) {
+    const mine = managers.filter((m) => m.discordId === h.discordUserId);
+    let roles = mine.flatMap((m) => m.teams.flatMap((t) => roleOf(t.abbr) ?? []));
+    if (!mine.length && teamRoleIds.size) {
+      const held = (await guild.member(h.discordUserId))?.filter((id) => teamRoleIds.has(id)) ?? [];
+      // with several team roles, which team is theirs can't be told
+      if (held.length === 1) roles = held;
+    }
+    const key = roles.join(" ") || h.discordUserId;
+    const group = out.get(key) ?? { roles, holders: [] };
+    group.holders.push(h);
+    out.set(key, group);
+  }
+  return [...out.values()];
+}
+
+function unusedMessage(event: RedemptionEvent, tagged: readonly Tagged[], link: string): string[] {
+  const all = tagged.flatMap((g) => g.holders).flatMap((h) => h.items);
   const general = all.find((i) => i.useBy.kind !== "reopened")?.useBy ?? all[0].useBy;
   const words = (h: Holder) => h.items.map((i) => `${i.left} × ${literal(i.label)}${i.useBy.kind === "reopened" && general.kind !== "reopened" ? " (unlocked or refunded after the use-by: no new date)" : ""}`).join(", ");
   return [
     `⏰ **${literal(event.title)}** · unused redeemed items`,
     deadline(general),
     `Use them with \`/redeem use\` or on the site: <${link}>`,
-    ...holders.map((h) => `• ${mention(h.discordUserId)}: ${words(h)}`),
+    // a team's holders stay one piece, so a split message doesn't part them from their tag
+    ...tagged.map((g) => {
+      const who = g.roles.length ? g.roles.map(roleMention).join(" ") : mention(g.holders[0].discordUserId);
+      return g.holders.length === 1 ? `• ${who}: ${words(g.holders[0])}` : [`• ${who}:`, ...g.holders.map((h) => `   ◦ ${words(h)}`)].join("\n");
+    }),
   ];
 }
 
@@ -96,35 +157,25 @@ type Missing = {
   names: string[];
   /** Can't be checked: tagged by team role, or only named. */
   maybe: string[]; unchecked: string[];
-  /** The team roles couldn't be read; pick holders whose own roles couldn't be. */
-  noRoles: boolean; unread: number;
+  /** Pick holders whose own roles couldn't be read. */
+  unread: number;
 };
 
 /** Settles what it can of the teams tied to no site account (a pick holder with the team's role is its redemption), then says how each
  *  team left over is named. Never throws: what Discord doesn't say is left unsettled. */
-async function whoIsMissing(deps: AlertDeps, guildId: string, teams: Team[], status: RedemptionStatus, until: number): Promise<Missing> {
-  const ms = deps.roleMs ?? 8_000;
-  const server = await within(ms, "reading the server's roles", deps.roles(guildId, teams)).catch((e: Error) => {
-    deps.log(`redemptions: /redeemalert: ${e.message}`);
-    return { ok: false, roles: new Map<number, string>() };
-  });
-  const roleOf = (abbr: string) => { const t = teams.find((x) => x.abbr === abbr); return t ? server.roles.get(t.id) : undefined; };
+async function whoIsMissing(deps: AlertDeps, guild: Guild, teams: Team[], status: RedemptionStatus, until: number): Promise<Missing> {
+  const roleOf = teamRole(teams, (await guild.roles()).roles);
   const held = new Set<string>();
   const settled = (m: Manager) => m.teams.some((t) => held.has(roleOf(t.abbr) ?? ""));
   const open = () => status.unmatched.filter((m) => !settled(m) && m.teams.some((t) => roleOf(t.abbr)));
   let unread = 0;
   for (let i = 0; i < status.others.length && open().length; i++) {
     if (i >= LOOKUPS_MAX || deps.now().getTime() >= until) { unread += status.others.length - i; break; }
-    try {
-      const r = await within(ms, "reading a member", deps.dc("GET", `/guilds/${guildId}/members/${status.others[i]}`));
-      if (r.ok && Array.isArray(r.data.roles)) for (const id of r.data.roles) held.add(String(id));
-      else unread++;
-    } catch (e) {
-      deps.log(`redemptions: /redeemalert: couldn't read a member's roles: ${(e as Error).message}`);
-      unread++;
-    }
+    const roles = await guild.member(status.others[i]);
+    if (roles) for (const id of roles) held.add(id);
+    else unread++;
   }
-  const out: Missing = { roles: [], users: [], names: [], maybe: [], unchecked: [], noRoles: !server.ok, unread };
+  const out: Missing = { roles: [], users: [], names: [], maybe: [], unchecked: [], unread };
   const add = (list: string[], value: string) => { if (!list.includes(value)) list.push(value); };
   for (const m of status.notRedeemed) {
     for (const t of m.teams) {
@@ -219,7 +270,7 @@ async function post(deps: AlertDeps, channel: string, alerts: readonly Alert[], 
 export async function redeemAlertCmd(leagueId: string, eventId: string, deps: AlertDeps = realAlertDeps()): Promise<string> {
   if (!isId(eventId)) return "Pick an event from the list as you type.";
   const started = deps.now().getTime();
-  let channel: string, event: RedemptionEvent, status: RedemptionStatus, link: string, guildId: string, teams: Team[];
+  let channel: string, event: RedemptionEvent, status: RedemptionStatus, link: string, guildId: string, teams: Team[], managers: Manager[];
   try {
     const read = await within(deps.readMs ?? 30_000, "reading the league", (async () => {
       const ch = await deps.channels(leagueId);
@@ -229,10 +280,10 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
       if (!isPublished(found)) return `**${literal(found.title)}** is a draft, so nothing was posted. Publish it first (/redemptionupdate).`;
       const [picks, uses, people] = await Promise.all([deps.picks(leagueId, eventId), deps.uses(leagueId, eventId), deps.people(leagueId, ch.slug)]);
       if (found.kind === "wheel" && weekHeld(found, people.season) === "unknown") throw new Error("couldn't read which week the league is in");
-      return { ch, found, teams: people.teams, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
+      return { ch, found, teams: people.teams, managers: people.managers, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
     })());
     if (typeof read === "string") return read;
-    ({ status, teams } = read);
+    ({ status, teams, managers } = read);
     event = read.found;
     channel = read.ch.cfg.logChannelId;
     guildId = read.ch.cfg.guildId;
@@ -245,16 +296,15 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   }
 
   const alerts: Alert[] = [], skipped: string[] = [], notes: string[] = [];
-  if (status.unused.length) {
-    alerts.push({ name: "Unused items", parts: splitMessages(unusedMessage(event, status.unused, link)), roles: [], users: status.unused.map((h) => h.discordUserId), more: "" });
-  } else skipped.push("No unused-items message: nobody holds an item from this event that can still be used.");
-
+  const guild = guildReader(deps, guildId, teams, started + LOOKUP_MS);
+  // The not-redeemed message is worked out first, so its lookups come first within the run's limit (they decide who is asked to redeem);
+  // the unused items' message still goes in front of it.
   const now = deps.now(), cant = status.unmatched.length;
   if (status.wheel) skipped.push("No not-redeemed message: a wheel's rewards are given by an admin, so nobody has to redeem.");
   else if (eventPhase(event, now) === "upcoming") skipped.push(`No not-redeemed message: picking hasn't opened yet (it opens ${at(event.opensAt)}).`);
   else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
   else {
-    const missing = status.notRedeemed.length || cant ? await whoIsMissing(deps, guildId, teams, status, started + LOOKUP_MS) : null;
+    const missing = status.notRedeemed.length || cant ? await whoIsMissing(deps, guild, teams, status, started + LOOKUP_MS) : null;
     if (!missing || !(missing.roles.length + missing.users.length + missing.names.length + missing.maybe.length + missing.unchecked.length)) {
       skipped.push("No not-redeemed message: every manager has redeemed.");
     } else {
@@ -266,10 +316,18 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
           missing.unchecked.length ? `, listed ${missing.unchecked.length} that couldn't be checked` : "",
         ].join(""),
       });
-      if (missing.noRoles) notes.push("The server's team roles couldn't be read, so members were tagged instead.");
       if (missing.unread) notes.push(`Couldn't check the roles of ${count(missing.unread, "pick holder")}, so a team that couldn't be checked may have redeemed.`);
     }
   }
+
+  if (status.unused.length) {
+    const tagged = await tagHolders(guild, teams, managers, status.unused);
+    alerts.unshift({
+      name: "Unused items", parts: splitMessages(unusedMessage(event, tagged, link)),
+      roles: [...new Set(tagged.flatMap((g) => g.roles))], users: tagged.filter((g) => !g.roles.length).map((g) => g.holders[0].discordUserId), more: "",
+    });
+  } else skipped.unshift("No unused-items message: nobody holds an item from this event that can still be used.");
+  if (alerts.length && guild.rolesFailed()) notes.unshift("The server's team roles couldn't be read, so members were tagged instead.");
 
   const posted = alerts.length ? await post(deps, channel, alerts, started + POST_MS) : ["Nothing was posted."];
   return [`**${literal(event.title)}**`, ...posted, ...skipped, ...notes].join("\n").slice(0, 1990);
