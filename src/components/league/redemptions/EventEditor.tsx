@@ -42,6 +42,8 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
   const dated = Boolean(event?.publishedAt) && !hasAdvance(event!);
   // a live event whose deadline has come can't be given another
   const [over] = useState(() => Boolean(event?.publishedAt) && event!.useBy != null && (hasAdvance(event!) || isExpired(event!.useBy, new Date())));
+  // nor can one on old dates whose picking has closed: an advance would open it again
+  const [shut] = useState(() => dated && !over && Date.parse(event!.closesAt) <= Date.now());
   const [deadline, setDeadline] = useState(event?.useBySuperBowl ? "superBowl" : event?.useByWeek != null ? "week" : dated ? "keep" : "");
   const [week, setWeek] = useState(event?.useByWeek != null ? String(event.useByWeek) : "");
   const [options, setOptions] = useState<OptionRow[]>(() => event
@@ -88,7 +90,7 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
       </div>
       <div className="admin-row">
         <label>Picking opens <input type="datetime-local" required value={opens} onChange={(e) => setOpens(e.target.value)} /></label>
-        {!over && (
+        {!over && !shut && (
           <label>Picking closes and items expire
             <select required value={deadline} onChange={(e) => setDeadline(e.target.value)}>
               {dated ? <option value="keep">On its old calendar dates</option> : <option value="">Choose an advance</option>}
@@ -104,7 +106,9 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
       <p className="hint small">
         {over
           ? `Picking closed and unused items expired ${advanceWords(event!) ? `at ${advanceWords(event!)}, ` : ""}${when(event!.useBy!)}. That can't change.`
-          : "Picking and the use of items end together, when the league advances. The opening time is in your time zone."}
+          : shut
+            ? `Picking closed ${when(event!.closesAt)} under this event's old calendar dates, so it can't be given an advance: that would reopen picking. Make a new redemption instead.`
+            : "Picking and the use of items end together, when the league advances. The opening time is in your time zone."}
       </p>
 
       {locked && <p className="notice">Someone has already redeemed, so the options can&apos;t change. The title and deadline still can.</p>}

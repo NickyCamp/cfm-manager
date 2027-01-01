@@ -178,6 +178,14 @@ test("editor: a locked event's options can't be changed", () => {
   assert.doesNotMatch(shut, /Add item|Add option|Remove option/);
 });
 
+test("editor: a live dated event whose picking has closed offers no deadline, and says why", () => {
+  const form = (closesAt: string) => withRouter(React.createElement(EventEditor, { slug: "x", items: [], event: { ...eventRow(true), closesAt }, onClose() {} }));
+  assert.match(form("2999-01-01T00:00:00.000Z"), /At the advance after the Super Bowl/);
+  const shut = form("2000-01-01T00:00:00.000Z");
+  assert.doesNotMatch(shut, /At the advance after the Super Bowl|On its old calendar dates/);
+  assert.match(shut, /would reopen picking/);
+});
+
 test("?edit comes off the address a tick after the page is up, once, and not at all without a query", async () => {
   const win = (search: string) => {
     const calls: unknown[][] = [];

@@ -225,6 +225,10 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
   let placed: number | null = null;
   if (next && live) {
+    // an event on old calendar dates whose picking has closed would be open again under an advance
+    if (!hasAdvance(current) && !isExpired(current.useBy, now) && Date.parse(current.closesAt) <= now.getTime()) {
+      return fail("locked", `${current.title}'s picking has closed, so it can't be given a deadline: that would reopen picking. Nothing was saved. Make a new redemption instead; the title can still be changed.`);
+    }
     // once the deadline has come, changing it would reopen picks and expired items
     const over = !hasAdvance(current) && isExpired(current.useBy, now);
     const held = over ? "passed" : !hasAdvance(current) ? null : current.useBy != null ? "passed" : weekHeld(current, await season(), now);

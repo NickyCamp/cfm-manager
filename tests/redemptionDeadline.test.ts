@@ -295,6 +295,34 @@ for (const kind of KINDS) {
   });
 }
 
+/** Live since before deadlines were advances: calendar dates and nothing else. */
+const dated = (closes: string, useBy: string | null = null) => world("superBowl", { closes_at: closes, use_by: useBy, use_by_super_bowl: false, use_by_season: null });
+
+for (const kind of KINDS) {
+  const deadline = kind === "week" ? { kind, week: 12 } : { kind };
+  const save = (w: ReturnType<typeof world>, over: Row) =>
+    updateEvent(w.db, SPECIAL, { title: "Draft Day", opensAt: "2026-12-01T00:00:00.000Z", ...over }, ADMIN, undefined, { now: w.now(), season: w.season });
+
+  test(`${kind}: a dated event whose picking has closed can't be moved to an advance; its title can still change`, async () => {
+    for (const useBy of [null, "2027-03-01T00:00:00.000Z"]) {
+      const w = dated("2026-12-05T00:00:00.000Z", useBy);
+      const before = structuredClone(w.row());
+      const refused = await save(w, { deadline });
+      assert.ok(!refused.ok && refused.code === "locked" && /would reopen picking/.test(refused.error), JSON.stringify(refused));
+      assert.deepEqual(w.row(), before);
+      assert.equal((await save(w, { title: "Renamed" })).ok, true);
+      assert.deepEqual([w.row().title, w.row().closes_at], ["Renamed", "2026-12-05T00:00:00.000Z"]);
+    }
+  });
+
+  test(`${kind}: a dated event still open for picks can be moved to an advance`, async () => {
+    const w = dated("2027-01-08T00:00:00.000Z");
+    const done = await save(w, { deadline });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.deepEqual([w.row().closes_at, w.row().use_by_super_bowl], [NO_CLOSE, kind === "superBowl"]);
+  });
+}
+
 test("changing a live event to a week the league has already advanced out of is refused", async () => {
   const w = world("superBowl");
   w.sync(1, 8);
