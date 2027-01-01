@@ -141,7 +141,7 @@ async function syncSigned(ctx: Ctx, events: TxEvent[]): Promise<void> {
       const pending = ctx.st.signed.pending?.at === at ? ctx.st.signed.pending : undefined;
       if (pending) {
         const found = await lookFor(ctx, channel, pending.since, "#fa-signings",
-          (m) => Boolean(m.content?.startsWith("✍️")) && pending.ids.every((id) => m.content!.includes(`/players/${id})`)));
+          (m) => pending.ids.every((id) => m.content?.includes(`/players/${id})`)));
         if (found === undefined) return;
         if (found) {
           if (!(await ctx.save((s) => { s.signed.at = at; s.signed.ids = [...posted, ...pending.ids]; delete s.signed.pending; }))) return;
@@ -186,11 +186,10 @@ async function card(ctx: Ctx, p: Player): Promise<FileUpload | undefined> {
 }
 
 /** Someone deleted a slot's message: posting it again would put it at the bottom, so everything below it is taken down
- *  (bottom first) and posted again in order. False: couldn't, try next run. */
+ *  (bottom first) and posted again in order. False: couldn't, try next run. (A deleted channel ends up here too: the
+ *  post that follows then says it is gone.) */
 async function takeDownFrom(ctx: Ctx, rank: number): Promise<boolean> {
   const channel = ctx.st.agentsId;
-  const there = await ctx.call("GET", `/channels/${channel}`);
-  if (!there.ok) { ctx.fail(there.status === 404 ? `#free-agents ${GONE}.` : `Couldn't check #free-agents: ${why(there)}.`); return false; }
   for (let r = BOARD_SIZE; r >= rank; r--) {
     const slot = ctx.st.slots[r];
     if (!slot) continue;
@@ -219,8 +218,7 @@ async function syncBoard(ctx: Ctx): Promise<void> {
 
     // sent before, or about to be: the answer never came back, so look for it
     if (slot?.pending && !slot.id) {
-      const known = new Set(Object.values(ctx.st.slots).map((x) => x.id));
-      const found = await lookFor(ctx, channel, slot.pending, "#free-agents", (m) => Boolean(m.content?.startsWith(rankMark(rank))) && !known.has(m.id));
+      const found = await lookFor(ctx, channel, slot.pending, "#free-agents", (m) => Boolean(m.content?.startsWith(rankMark(rank))));
       if (found === undefined) return;
       if (found) {
         if (!(await ctx.save((s) => { s.slots[rank] = { id: found.id, h: slot.h }; }))) return;
@@ -417,7 +415,8 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
     ownCategory = true;
     made.push(categoryId);
   }
-  const lock = await deps.overwrites(guildId);
+  const lock = await deps.overwrites(guildId).catch(() => null);
+  if (!lock) return give("read the bot's permissions", { ok: false, status: 0, data: null });
   const ids = { agentsId: "", signedId: "" };
   for (const ch of CHANNELS) {
     const body = { name: ch.name, type: 0, parent_id: categoryId, topic: ch.topic };

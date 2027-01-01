@@ -32,6 +32,8 @@ export function frenzyWorld() {
     noCard: new Set<number>(),
     /** How long each card takes to draw. */
     drawMs: 0,
+    /** How long each Discord call takes. */
+    dcMs: 0,
     state: () => w.lg.settings.frenzy as FrenzyState,
     player: (id: number) => d.players.find((p) => p.id === id)!,
     /** A sync: `change` happens in Madden, the data is pulled and the log gets what the real diff finds. */
@@ -87,6 +89,7 @@ export function frenzyWorld() {
   };
   f.deps = {
     dc: async (method, path, body, files) => {
+      w.now += f.dcMs;
       const r = await w.deps.dc(method, path, body, files);
       // the draft's fake Discord has no message delete
       if (method === "DELETE" && r.ok) for (const c of w.channels) c.messages = c.messages.filter((m) => !path.endsWith(`/messages/${m.id}`));

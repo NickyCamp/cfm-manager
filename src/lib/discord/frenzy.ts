@@ -3,7 +3,7 @@
 //
 // #free-agents is 50 fixed messages in rank order (a signing moves everyone below it up, and only the slots that changed
 // are edited). #fa-signings gets every signing in the transaction log from the /frenzysync pull on.
-import { classArrived, draftYearFor, hasRoster, rookieBase, type DraftState, type Slot } from "../draft/state";
+import { classArrived, draftYearFor, rookieBase, type DraftState, type Slot } from "../draft/state";
 import type { TxEvent } from "../league/history";
 import { money } from "../league/format";
 import { OFFSEASON_STAGE } from "../league/phase";
@@ -72,7 +72,7 @@ export function openSignings(events: TxEvent[], st: Pick<FrenzyState, "from" | "
   const from = Date.parse(st.from), until = Date.parse(d.pulledAt), done = Date.parse(st.signed.done ?? "") || 0;
   return events.filter((e) => {
     const at = Date.parse(e.at ?? "");
-    return e.kind === "signed" && Boolean(e.to) && at >= from && at <= until && at > done;
+    return e.kind === "signed" && at >= from && at <= until && at > done;
   });
 }
 
@@ -113,9 +113,8 @@ function draftSeen(ds: DraftState | null, season: number): boolean {
   return [ds.lastYear, ds.last?.year, ds.held?.year, ds.recap?.apart, running].some((y) => (y ?? 0) > season);
 }
 
-/** Why the Frenzy that started in `season` is over, or null. An export with nobody in it says nothing. */
+/** Why the Frenzy that started in `season` is over, or null. (The callers skip an export with nobody in it.) */
 export function frenzyOver(d: LeagueData, st: Pick<FrenzyState, "season" | "base">, ds: DraftState | null): "draft" | "season" | null {
-  if (!hasRoster(d)) return null;
   if (classArrived(d, st.base) || draftSeen(ds, st.season)) return "draft";
   return d.season.stage !== OFFSEASON_STAGE || d.season.year > st.season ? "season" : null;
 }

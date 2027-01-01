@@ -3,7 +3,8 @@
 // save can fail. Fake Discord and league (fixtures/frenzyWorld.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentLine, freeAgents, frenzyClosed, signingText } from "../src/lib/discord/frenzy";
+import { agentLine, freeAgents, frenzyClosed, frenzyOver, signingText } from "../src/lib/discord/frenzy";
+import type { DraftState } from "../src/lib/draft/state";
 import { removeFrenzy, runFrenzy, startFrenzy } from "../src/lib/discord/frenzyRun";
 import { runDraft } from "../src/lib/discord/draftRun";
 import { draftChannelsCmd } from "../src/lib/discord/draft";
@@ -315,6 +316,41 @@ test("an export with nobody in it changes nothing and stops nothing", async () =
   assert.equal(f.mentions(201), 1);
 });
 
+test("the season has moved on to the next offseason without any sync seeing the class or preseason: stopped", async () => {
+  const f = await started();
+  f.sync((d) => { d.season.year = 2029; f.sign(201, 1); });
+  await f.run();
+  assert.ok(f.state().closed);
+  assert.equal(f.signings().length, 0);
+});
+
+test("any step out of the offseason stops it", async () => {
+  const f = await started();
+  f.sync((d) => { d.season.stage = 0; f.sign(201, 1); });
+  await f.run();
+  assert.ok(f.state().closed);
+  assert.equal(f.signings().length, 0);
+});
+
+test("every mark the draft feature leaves for this offseason's class counts, and none from the last one", () => {
+  const marks = (year: number): DraftState[] => [
+    { lastYear: year }, { last: { year, teams: 1, at: "2029-01-01" } }, { held: { year, ea: 2029 } },
+    { recap: { ea: 2029, todo: [], posts: {}, apart: year } }, { year, recap: { ea: 2029, todo: [], posts: {} } },
+  ];
+  const f = frenzyWorld();
+  for (const ds of marks(2029)) assert.equal(frenzyOver(f.data, { season: 2028, base: 2028 }, ds), "draft", JSON.stringify(ds));
+  for (const ds of marks(2028)) assert.equal(frenzyOver(f.data, { season: 2028, base: 2028 }, ds), null, JSON.stringify(ds));
+});
+
+test("a class that carries the season's own year is still seen by the draft feature's mark", async () => {
+  // how build.ts labels it once last year's rookies are no longer at 0 years pro
+  const f = frenzyWorld();
+  f.w.lg.settings.draft = { year: 2029, base: 2028 };
+  arrive(f.data);
+  for (const p of f.data.players) if (p.draft.ea === 2029) p.draft.year = 2028;
+  assert.match((await f.start()).message, /draft class is already in/);
+});
+
 // ---------- /draftsync ----------
 
 test("/draftsync before the class leaves the Frenzy running; after it the channels stop, even with the rookies gone again", async () => {
@@ -616,6 +652,66 @@ test("a board message deleted by hand when taking down the ones below fails: fin
   ok(f);
 });
 
+test("taking down the board below a deleted message stops at the time limit and finishes later", async () => {
+  const f = await started();
+  f.board().splice(9, 1);
+  f.sync(() => f.sign(205, 1));
+  f.dcMs = 1_000;
+  await f.run(20_000);
+  assert.equal(f.state().more, true);
+  assert.ok(f.w.calls.filter((c) => /^DELETE .*messages/.test(c)).length < 20);
+  f.dcMs = 0;
+  await f.run();
+  ok(f);
+});
+
+test("an admin's own message is never taken for a lost post", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#8 · "), "timeout", 1);
+  await f.start();
+  f.board().push({ id: "9999", content: "#8 · mine", timestamp: new Date(f.w.now).toISOString(), author: { id: "a1" } });
+  await f.run();
+  assert.equal(f.board().filter((m) => m.author.id !== "a1").length, 50);
+});
+
+test("a refused post is sent again without having to look for it", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#8 · "), "403", 1);
+  await f.start();
+  f.failMessage("free-agents", "GET", "500", () => true, 99);
+  await f.run();
+  ok(f);
+  f.sync(() => f.sign(201, 1));
+  f.failMessage("fa-signings", "POST", "403");
+  await f.run();
+  f.failMessage("fa-signings", "GET", "500", () => true, 99);
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+test("a lost post for a spot nobody is left for is forgotten", async () => {
+  const f = frenzyWorld();
+  f.data.players = f.data.players.filter((p) => p.team !== 0 || p.id <= 203);
+  f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#3 · "), "timeout", 1);
+  await f.start();
+  f.sync(() => f.sign(203, 1));
+  await f.run();
+  assert.equal(f.board().length, 2);
+  assert.equal(f.state().slots["3"], undefined);
+});
+
+test("signed again after a cut: a lost post isn't mistaken for the earlier signing's message", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  f.sync(() => f.cut(201));
+  f.sync(() => f.sign(201, 2));
+  f.failMessage("fa-signings", "POST", "timeout");
+  await f.run();
+  await f.run();
+  assert.equal(f.mentions(201), 2);
+});
+
 // ---------- posting the signings fails ----------
 
 for (const mode of ["403", "404", "500", "timeout", "lost"] as const) {
@@ -742,6 +838,7 @@ test("the server was linked elsewhere: nothing is sent to the old channels, and 
   f.sync(() => f.sign(201, 1));
   await f.run();
   assert.equal(f.w.calls.length, before);
+  assert.match(await removeFrenzy("test", f.deps), /aren't set up/);
   await f.start();
   assert.ok(!f.w.calls.slice(before).some((c) => c.startsWith("DELETE")));
   assert.equal(f.state().guildId, "910000");
