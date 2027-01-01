@@ -68,7 +68,7 @@ function fakeDb() {
     async setDeadline(id, d, o = {}) {
       const e = events.get(id);
       if (!e || (o.unstamped && e.useBy != null)) return false;
-      events.set(id, { ...e, closesAt: NO_CLOSE, useBy: null, useBySuperBowl: d.kind === "superBowl", useByWeek: d.kind === "week" ? d.week : undefined, useBySeason: o.season ?? null, useBySeen: null });
+      events.set(id, { ...e, closesAt: NO_CLOSE, useBy: null, useBySuperBowl: d.kind === "superBowl", useByWeek: d.kind === "week" ? d.week : undefined, useBySeason: o.season ?? undefined, useBySeen: null });
       return true;
     },
     async unpublishEvent(id) {

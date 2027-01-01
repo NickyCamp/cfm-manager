@@ -197,7 +197,13 @@ function world(o: { events?: Row[]; cfg?: RedemptionChannels | null } = {}) {
   };
   const db = redemptionDb(LEAGUE, client);
   const update: UpdateDeps = { db: async () => db, live: (l) => refreshLiveEvents(l, deps), now: () => NOW };
-  const publish = () => publishAndPost(db, NOW, { eventId: EVENT, by: ADMIN }, (eventId) => postEvent(LEAGUE, eventId, deps));
+  // posting needs an advance deadline; the tests here are about an event already live on calendar dates, so it has one only while it is posted
+  const publish = async () => {
+    const row = tables.redemption_events[0];
+    row.use_by_super_bowl = true;
+    try { return await publishAndPost(db, NOW, { eventId: EVENT, by: ADMIN }, (eventId) => { delete row.use_by_super_bowl; return postEvent(LEAGUE, eventId, deps); }); }
+    finally { delete row.use_by_super_bowl; }
+  };
   const pick = async (member = ME, option = OPTION_A) => {
     assert.ok((await redeem(db, NOW, { discordId: member, eventId: EVENT, optionId: option })).ok);
     await afterPick({ leagueId: LEAGUE, eventId: EVENT, discordId: member }, deps);
@@ -431,6 +437,7 @@ test("publishing posts the picture with the link, and the tracker, once and with
 
 test("/redemptionupdate with a draft publishes and posts it; run again it only edits; a deleted post is posted again", async () => {
   const w = world();
+  w.tables.redemption_events[0].use_by_super_bowl = true;
   const reply = await redemptionUpdateCmd(LEAGUE, { eventId: EVENT, by: ADMIN }, w.update);
   assert.match(reply, /Published \*\*Holiday Redemption\*\*/);
   assert.match(reply, /up to date for \*\*Holiday Redemption\*\*/);
@@ -446,7 +453,9 @@ test("/redemptionupdate with a draft publishes and posts it; run again it only e
 
 test("without channels everything is skipped silently, and /redemptionupdate says how to get them", async () => {
   const w = world({ cfg: null });
+  w.tables.redemption_events[0].use_by_super_bowl = true;
   assert.match(await redemptionUpdateCmd(LEAGUE, { eventId: EVENT, by: ADMIN }, w.update), /Published[\s\S]*\/redemptionchannels/);
+  delete w.tables.redemption_events[0].use_by_super_bowl;
   const pickId = await w.pick();
   await w.use(1, pickId);
   assert.equal(w.discord.calls.length, 0);

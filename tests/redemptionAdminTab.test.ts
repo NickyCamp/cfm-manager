@@ -162,9 +162,9 @@ const buttons = (published: boolean, picks: AdminEvent["picks"]) =>
 
 test("event page buttons: Delete only with no picks, Back to draft only while unlocked", () => {
   assert.deepEqual(buttons(false, []), ["Edit", "Delete", "Post"]);
-  assert.deepEqual(buttons(false, [cancelled]), ["Edit title or dates", "Post"]);
+  assert.deepEqual(buttons(false, [cancelled]), ["Edit title or deadline", "Post"]);
   assert.deepEqual(buttons(true, []), ["Edit", "Back to draft"]);
-  assert.deepEqual(buttons(true, [cancelled]), ["Edit title or dates"]);
+  assert.deepEqual(buttons(true, [cancelled]), ["Edit title or deadline"]);
 });
 
 test("editor: a locked event's options can't be changed", () => {
