@@ -4,8 +4,7 @@ import { notFound } from "next/navigation";
 import { HeldGrants } from "@/components/league/redemptions/HeldGrants";
 import { RedeemOptions } from "@/components/league/redemptions/RedeemOptions";
 import { PHASE_TEXT, when } from "@/components/league/redemptions/text";
-import { isExpired, type MemberEvent } from "@/lib/redemptions/holdings";
-import { SUPER_BOWL_USE_BY } from "@/lib/redemptions/superBowl";
+import { advanceWords, closeTime, isExpired, type MemberEvent } from "@/lib/redemptions/holdings";
 import { wheelUseByText } from "@/lib/redemptions/wheel";
 import { loadRedeemPage, type UseData } from "@/lib/redemptions/site";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
@@ -76,18 +75,19 @@ export default async function RedeemPage({ params }: Props) {
 function Event({ slug, viewer, e, catalog, use }: { slug: string; viewer: string; e: MemberEvent; catalog: Catalog; use: UseData | null }) {
   const { event, phase, mine } = e;
   const wheel = event.kind === "wheel";
+  const close = closeTime(event), advance = advanceWords(event);
   return (
     <section className="panel" aria-labelledby={`rd-${event.id}`}>
       <h3 id={`rd-${event.id}`} className="rd-h">{event.title} <span className="chip-note">{wheel ? "Wheel" : PHASE_TEXT[phase]}</span></h3>
       <p className="muted small">
-        {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
-        {!event.useBy ? (wheel ? `${wheelUseByText(event.useByWeek!)}. ` : event.useBySuperBowl ? `${SUPER_BOWL_USE_BY}. ` : "Items don't expire. ") : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
+        {phase === "open" && close ? `Pick by ${when(close)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
+        {!event.useBy ? (wheel ? `${wheelUseByText(event.useByWeek!)}. ` : advance ? `Picking closes and unused items expire at ${advance}. ` : "Items don't expire. ") : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
         {event.storeCaps ? "OTAs from this wheel follow the store's rating caps." : ""}
       </p>
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>{wheel ? `Your wheel reward: ${mine.option}${mine.flip === "doubled" ? " (doubled)" : mine.flip === "busted" ? " (wiped by the coin flip)" : ""}` : `You picked ${mine.option}`}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} wheelWeek={wheel ? event.useByWeek : undefined} storeCaps={event.storeCaps} useBySeason={event.useBySeason} />
+          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} deadlineWeek={wheel ? undefined : event.useByWeek} wheelWeek={wheel ? event.useByWeek : undefined} storeCaps={event.storeCaps} useBySeason={event.useBySeason} />
         </>
       )}
     </section>

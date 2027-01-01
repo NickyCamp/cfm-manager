@@ -20,7 +20,7 @@ import { seasonOf } from "@/lib/store/report";
 import { sendGrantUse } from "@/lib/store/post";
 import { when } from "./text";
 
-type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean; /** A wheel reward, and its use-by week: no limits, and no rating caps unless `storeCaps`. */ wheelWeek?: number; /** The wheel follows the store's OTA caps. */ storeCaps?: boolean; /** The season (league year) the wheel was posted for: whose cap it takes. */ useBySeason?: number };
+type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean; /** A special event's week deadline. */ deadlineWeek?: number; /** A wheel reward, and its use-by week: no limits, and no rating caps unless `storeCaps`. */ wheelWeek?: number; /** The wheel follows the store's OTA caps. */ storeCaps?: boolean; /** The season (league year) the wheel was posted for: whose cap it takes. */ useBySeason?: number };
 
 /** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData): string | null {
@@ -33,7 +33,7 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   return errors.every(Boolean) ? errors[0] : null;
 }
 
-export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl = false, wheelWeek, storeCaps = false, useBySeason }: Props) {
+export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl = false, deadlineWeek, wheelWeek, storeCaps = false, useBySeason }: Props) {
   const use = useMemo(() => (data && wheelWeek != null ? { ...data, catalog: storeCaps && data.storeCatalog ? storeCapped(data.catalog, data.storeCatalog, wheelCapSeason(useBySeason, data.starts, data.eaYear)) : uncapped(data.catalog) } : data), [data, wheelWeek, storeCaps, useBySeason]);
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
@@ -52,7 +52,7 @@ export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl =
             return (
               <tr key={h.optionItemId}>
                 <td>
-                  {h.label}<div className="muted small">{h.busted ? "Wiped by the coin flip" : h.unlocked ? "Unlocked by an admin" : h.returned ? "Refunded after the use-by: no deadline" : !h.useBy ? (wheelWeek != null ? wheelUseByText(wheelWeek) : superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
+                  {h.label}<div className="muted small">{h.busted ? "Wiped by the coin flip" : h.unlocked ? "Unlocked by an admin" : h.returned ? "Refunded after the use-by: no deadline" : !h.useBy ? ((wheelWeek ?? deadlineWeek) != null ? wheelUseByText((wheelWeek ?? deadlineWeek)!) : superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
                   {other && <div className="muted small">Each one can be used as an {itemLabel(use!.catalog, other)} instead.</div>}
                 </td>
                 <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>

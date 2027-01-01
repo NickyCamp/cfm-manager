@@ -3,7 +3,7 @@
 // the team they manage, else the one whose role they have, else (no team, or a team with no role) the member. The other tags, with the
 // close time, every team that hasn't redeemed: its team role, else its manager (linked with /connect), else it is only named. A team
 // tied to no site account may have redeemed all the same, so the roles of the pick holders who are no manager's are looked up; one still
-// unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. A Super Bowl event closes and
+// unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. An advance deadline closes and
 // expires at that advance: until it is stamped no date is shown. Open or closed goes by eventPhase, as /redeem pick does.
 // It only posts: nothing is granted, changed or recorded, so running it again posts again. Everything is read before the first post, and
 // when any of it can't be read nothing is posted (the roles aren't needed: without them members are tagged). The reply is private.
@@ -12,7 +12,7 @@ import { teamRolesChecked } from "./gameChannels";
 import { APP_URL, literal, readChannels, splitMessages, type ChannelsFor } from "./redemptionTracker";
 import { dc, withMaxWait } from "./rest";
 import { isId } from "@/lib/redemptions/actions";
-import { eventPhase, isExpired, isPublished } from "@/lib/redemptions/holdings";
+import { advanceWords, closeTime, eventPhase, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { liveManagerDeps, loadManagers, within, type People } from "@/lib/redemptions/managers";
 import { redemptionStatus, type Holder, type Manager, type RedemptionStatus, type UseBy } from "@/lib/redemptions/status";
 import { weekHeld } from "@/lib/redemptions/wheel";
@@ -203,11 +203,11 @@ const tens = (tags: string[]) => Array.from({ length: Math.ceil(tags.length / 10
 function notRedeemedMessage(event: RedemptionEvent, missing: Missing, link: string): string[] {
   const names = (list: string[]) => list.map((n) => `• ${literal(n)}`);
   const sure = missing.roles.length + missing.users.length + missing.names.length;
-  // a Super Bowl event closes with its use-by (Nick: picks and uses expire at the same deadline)
-  const by = !event.useBySuperBowl ? at(event.closesAt) : event.useBy ? at(event.useBy) : "the advance after the Super Bowl";
+  // an advance deadline closes picking with its use-by (Nick: picks and uses expire at the same deadline)
+  const close = closeTime(event);
   return [
     `📣 **${literal(event.title)}** · ${sure ? "you haven't redeemed yet" : "redemption check"}`,
-    `Redeem by ${by}: \`/redeem pick\` or the site: <${link}>`,
+    `Redeem by ${close ? at(close) : advanceWords(event)}: \`/redeem pick\` or the site: <${link}>`,
     ...tens([...missing.roles.map(roleMention), ...missing.users.map(mention)]),
     ...(missing.names.length ? ["Not redeemed and not tagged (link Discord on the site to be tagged):", ...names(missing.names)] : []),
     ...(missing.maybe.length ? ["These couldn't be checked: connect your EA account on the site so they can be.",

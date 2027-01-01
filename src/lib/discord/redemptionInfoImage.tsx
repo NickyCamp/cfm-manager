@@ -7,6 +7,7 @@ import { ImageResponse } from "next/og";
 import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
 import { grantUseKeys } from "@/lib/redemptions/grantCheck";
+import { advanceWords, closeTime } from "@/lib/redemptions/holdings";
 import { DEFAULT_REDEMPTION_CATALOG, MANUAL_GRANT_TEXT } from "@/lib/redemptions/inventory";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
@@ -107,11 +108,12 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
   const headH = 24 + league.height + title.height + 22;
 
   const value = INNER - LABEL_W;
-  const useBy: readonly [string, string] = !event.useBy && event.useBySuperBowl ? ["Use by", "The advance after the Super Bowl. Anything unused expires then."]
+  const close = closeTime(event), advance = advanceWords(event);
+  const useBy: readonly [string, string] = !event.useBy && advance ? ["Use by", `${advance.replace(/^the/, "The")}. Anything unused expires then.`]
     : !event.useBy ? ["Use by", "No use-by date: your items don't expire."]
     : o.expired ? ["Expired", `Use-by passed ${et(event.useBy)}: unused items have expired.`]
     : ["Use by", `${et(event.useBy)}. Anything unused expires then.`];
-  const dates = [["Picking", `${et(event.opensAt)} to ${et(event.closesAt)}`] as const, useBy].map(([label, words]) => {
+  const dates = [["Picking", `${et(event.opensAt)} to ${close ? et(close) : advance}`] as const, useBy].map(([label, words]) => {
     const p = para(m, words, value, { size: 30, line: 36, weight: 800 });
     return {
       height: p.height + 10,

@@ -19,6 +19,8 @@ import { makeUbPort } from "@/lib/store/ub";
 import { loadStackableUses, redemptionDb, redemptionPostDb } from "@/lib/redemptions/db";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { unlockItem } from "@/lib/redemptions/unlock";
+import { hasAdvance } from "@/lib/redemptions/holdings";
+import { asOfUseBy } from "@/lib/redemptions/wheel";
 import { applyRefund, cancelRefund, refundStatusCode, requestRefund, settleRefund, type Applied, type RefundDeps, type RefundFail } from "./actions";
 import { NOT_READY, loadAppliedUses, loadRefunds, loadUsesByIds, refundDb, tableOf } from "./db";
 import type { Refund, RefundKind, UndoLine } from "./rules";
@@ -254,6 +256,11 @@ async function eventUseBy(leagueId: string, messageId: string): Promise<string |
   if (error || !data) throw new Error(error?.message || "That use doesn't exist. Reload the page.");
   const event = await redemptionDb(leagueId).event(String(data.event_id));
   if (!event) throw new Error("That event doesn't exist any more. Reload the page.");
+  // an advance deadline that has come but isn't stamped yet has closed refunds too
+  if (hasAdvance(event) && event.useBy == null) {
+    const { seasonNowOf } = await import("@/lib/redemptions/seasonNow");
+    return asOfUseBy(event, await seasonNowOf(leagueId), new Date());
+  }
   return event.useBy;
 }
 

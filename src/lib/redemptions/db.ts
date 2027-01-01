@@ -7,10 +7,10 @@ import { NOT_A_USE } from "@/lib/store/db";
 import { loadStackableStoreUses, queueDb, rowOf } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
-import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
+import { NO_CLOSE, RedemptionsUnavailable, type RedemptionDb } from "./actions";
 import { redeemedUses, type GrantLimitRow } from "./limitUses";
 import type { GrantQueueDb } from "./queue";
-import type { EventPosts, GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
+import type { Deadline, EventPosts, GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
 import type { SeenPull, SuperBowlEvent } from "./superBowl";
 import type { GrantUseDb } from "./use";
 
@@ -50,12 +50,30 @@ const EVENT_COLS = "id, title, opens_at, closes_at, use_by, published_at, redemp
 const WHEEL_EVENT_COLS = EVENT_COLS.replace("published_at, ", "published_at, kind, use_by_week, use_by_season, apply_rating_caps, ").replace("position, label, ", "position, label, roll_min, roll_max, ");
 const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
 
+/** `use_by_seen`, which holds one of two things by the event's deadline. Super Bowl: {year, pulledAt}, the last pull before it opened.
+ *  A special event's week: {week} (`use_by_week` is a wheel's only, by the check of migration 0037). */
+function seenOf(x: unknown): { seen: SeenPull | null; week: number | null } {
+  const s = (x && typeof x === "object" ? x : {}) as { year?: unknown; pulledAt?: unknown; week?: unknown };
+  return {
+    seen: Number.isInteger(Number(s.year)) && typeof s.pulledAt === "string" ? { year: Number(s.year), pulledAt: s.pulledAt } : null,
+    week: Number.isInteger(s.week) ? (s.week as number) : null,
+  };
+}
+
+/** A special event's deadline columns, or a wheel's. */
+function deadlineOf(r: Row): Partial<RedemptionEvent> {
+  const season = r.use_by_season == null ? {} : { useBySeason: Number(r.use_by_season) };
+  if (r.kind === "wheel") return { kind: "wheel", useByWeek: Number(r.use_by_week), ...season, ...(r.apply_rating_caps === true ? { storeCaps: true } : {}) };
+  const { seen, week } = seenOf(r.use_by_seen);
+  if (r.use_by_super_bowl === true) return { useBySuperBowl: true, ...season, ...(seen ? { useBySeen: seen } : {}) };
+  return week == null ? {} : { useByWeek: week, ...season };
+}
+
 function eventOf(r: Row): RedemptionEvent {
   return {
     id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
     publishedAt: isoOrNull(r.published_at),
-    ...(r.use_by_super_bowl === true ? { useBySuperBowl: true } : {}),
-    ...(r.kind === "wheel" ? { kind: "wheel" as const, useByWeek: Number(r.use_by_week), ...(r.use_by_season == null ? {} : { useBySeason: Number(r.use_by_season) }), ...(r.apply_rating_caps === true ? { storeCaps: true } : {}) } : {}),
+    ...deadlineOf(r),
     options: [...((r.redemption_options as Row[] | null) || [])].sort(byPosition).map((o) => ({
       id: String(o.id), label: String(o.label),
       ...(o.roll_min == null || o.roll_max == null ? {} : { roll: { min: Number(o.roll_min), max: Number(o.roll_max) } }),
@@ -98,10 +116,10 @@ async function pickRead<T>(client: Client, extra: string, read: (cols: string) =
   return read(`${REDEMPTION_COLS}${extra}`);
 }
 
-// The Super Bowl setting is read with the event itself when migration 0036's columns are there; without them (42703 / PGRST204) the event
-// is read with the old columns and the setting is off. Any other failed read throws, so the setting is never read as "off" by mistake (an
-// editor saved then would switch it off and drop a stamped date), and there is no second query that could fail the whole list.
-const SUPER_BOWL_COLS = ", use_by_super_bowl";
+// An event's deadline is read with the event itself when migration 0036's columns are there; without them (42703 / PGRST204) the event
+// is read with the old columns and has its calendar dates only. Any other failed read throws, so a deadline is never read as "none" by
+// mistake (the placeholder close time would then count), and there is no second query that could fail the whole list.
+const SUPER_BOWL_COLS = ", use_by_super_bowl, use_by_seen";
 // per client, so one without the columns (a test's, or before the migration) is asked once and the others aren't affected; remembered for
 // 30 s (as store/db.ts does), so the columns are used soon after the migration is run
 const superBowlColsMissing = new WeakMap<Client, number>();
@@ -117,7 +135,7 @@ async function eventRead<T>(client: Client, what: string, read: (cols: string) =
     wheelColsMissing.set(client, Date.now() + COLS_MISSING_MS);
   }
   if (!knownMissing(superBowlColsMissing, client)) {
-    const r = await read(EVENT_COLS + SUPER_BOWL_COLS);
+    const r = await read(EVENT_COLS + SUPER_BOWL_COLS + ", use_by_season");
     if (!r.error) return r.data;
     if (!noColumn(r.error) || isMissing(r.error)) return unavailable(what, r.error);
     superBowlColsMissing.set(client, Date.now() + COLS_MISSING_MS);
@@ -230,8 +248,9 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       if (r.status === "locked" || r.status === "not_found") return { status: r.status };
       return unavailable("saving the event", { message: "an unexpected answer" });
     },
-    async publishEvent(eventId, by, at) {
-      const { data, error } = await db().from("redemption_events").update({ published_at: at, published_by: by })
+    async publishEvent(eventId, by, at, season) {
+      // a week deadline's season is recorded in the same write, so a posted one always has it
+      const { data, error } = await db().from("redemption_events").update({ published_at: at, published_by: by, ...(season == null ? {} : { use_by_season: season }) })
         .eq("league_id", leagueId).eq("id", eventId).is("published_at", null).select("id");
       if (error) return unavailable("publishing the event", error);
       return (data?.length ?? 0) === 1;
@@ -272,17 +291,25 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       if (error.code === "23505") return "already";
       return unavailable("unlocking the item", error);
     },
-    async superBowlReady() {
+    async deadlineReady() {
       // not a head read: that one comes back with no error message
       const { error } = await db().from("redemption_events").select("use_by_super_bowl, use_by_season, use_by_seen").limit(1);
-      if (error) console.error(`redemptions: the Super Bowl setting can't be saved: ${noColumn(error) ? "migration 0036 hasn't been run" : error.message}`);
+      if (error) console.error(`redemptions: a deadline can't be saved: ${noColumn(error) ? "migration 0036 hasn't been run" : error.message}`);
       return !error;
     },
-    async setSuperBowl(eventId, on) {
-      // the season that closes it is worked out afresh by the cron (superBowl.ts)
-      // turning it on clears the date in the same write: the cron stamps it at the advance after the Super Bowl
-      const { error } = await db().from("redemption_events").update({ use_by_super_bowl: on, use_by_season: null, use_by_seen: null, ...(on ? { use_by: null } : {}) }).eq("league_id", leagueId).eq("id", eventId);
-      if (error) return unavailable("saving the Super Bowl setting", error);
+    async setDeadline(eventId, deadline: Deadline, o = {}) {
+      // one write: the calendar dates go as the deadline arrives, so a failed second write never leaves the event with neither. A Super
+      // Bowl deadline's season is worked out afresh by the cron (superBowl.ts); a week's is the caller's (null for a draft).
+      const week = deadline.kind === "week";
+      let q = db().from("redemption_events").update({
+        use_by_super_bowl: !week, use_by_season: week ? o.season ?? null : null, use_by_seen: week ? { week: deadline.week } : null,
+        use_by: null, closes_at: NO_CLOSE,
+      }).eq("league_id", leagueId).eq("id", eventId);
+      // a stamp that landed since the event was read stays
+      if (o.unstamped) q = q.is("use_by", null);
+      const { data, error } = await q.select("id");
+      if (error) return unavailable("saving the deadline", error);
+      return (data?.length ?? 0) === 1;
     },
     async usesOf(redemptionId) {
       const rows = await allRows("the pick's uses", (from, to) => db().from("redemption_uses").select(USE_COLS)
@@ -394,10 +421,10 @@ export type PassedDates = { closedFor?: string; expiredFor?: string };
 
 let toldSuperBowlMissing = false;
 /** Every league's published events waiting for their Super Bowl use-by. None without migration 0036 (logged once per process). */
-export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promise<(SuperBowlEvent & { leagueId: string; eventId: string; closesAt: string })[]> {
-  const out: (SuperBowlEvent & { leagueId: string; eventId: string; closesAt: string })[] = [];
+export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promise<(SuperBowlEvent & { leagueId: string; eventId: string })[]> {
+  const out: (SuperBowlEvent & { leagueId: string; eventId: string })[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await client().from("redemption_events").select("id, league_id, opens_at, closes_at, published_at, use_by_season, use_by_seen")
+    const { data, error } = await client().from("redemption_events").select("id, league_id, opens_at, published_at, use_by_season, use_by_seen")
       .eq("use_by_super_bowl", true).is("use_by", null).not("published_at", "is", null).order("id").range(from, from + 999);
     if (error) {
       if (noColumn(error)) {
@@ -407,32 +434,63 @@ export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promi
       return unavailable("the Super Bowl events", error);
     }
     for (const r of (data || []) as Row[]) {
-      const seen = r.use_by_seen as { year?: unknown; pulledAt?: unknown } | null;
       out.push({
-        leagueId: String(r.league_id), eventId: String(r.id), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), publishedAt: isoOrNull(r.published_at),
+        leagueId: String(r.league_id), eventId: String(r.id), opensAt: iso(r.opens_at), publishedAt: isoOrNull(r.published_at),
         useBySeason: r.use_by_season == null ? null : Number(r.use_by_season),
-        seen: seen && Number.isInteger(Number(seen.year)) && typeof seen.pulledAt === "string" ? { year: Number(seen.year), pulledAt: seen.pulledAt } : null,
+        seen: seenOf(r.use_by_seen).seen,
       });
     }
     if ((data || []).length < 1000) return out;
   }
 }
 
-/** Saves the season that closes an event, or stamps its use-by; each only once. A stamp while picking is still open closes picking at the same
- *  moment (`closesAt`: the event's), so no one picks items that are already expired and the use-by is never before the close (cleanHeader). */
-export async function saveSuperBowlStep(leagueId: string, eventId: string, step: { season: number } | { seen: SeenPull | null } | { stamp: number }, now: Date, client: Client = supabaseAdmin, closesAt?: string): Promise<void> {
+/** Saves the season that closes an event, or stamps its use-by; each only once. The stamp is the event's one deadline: picking closes at the
+ *  same moment (`closes_at`), whatever it held before. */
+export async function saveSuperBowlStep(leagueId: string, eventId: string, step: { season: number } | { seen: SeenPull | null } | { stamp: number }, now: Date, client: Client = supabaseAdmin): Promise<void> {
   const at = now.toISOString();
-  const closeNow = "stamp" in step && closesAt != null && Date.parse(closesAt) > now.getTime();
   if ("seen" in step) {
     const { error } = await client().from("redemption_events").update({ use_by_seen: step.seen }).eq("league_id", leagueId).eq("id", eventId).eq("use_by_super_bowl", true).is("use_by_season", null);
     if (error) unavailable("saving the last pull before the event opened", error);
     return;
   }
-  const q = client().from("redemption_events").update("stamp" in step ? { use_by: at, ...(closeNow ? { closes_at: at } : {}) } : { use_by_season: step.season })
+  const q = client().from("redemption_events").update("stamp" in step ? { use_by: at, closes_at: at } : { use_by_season: step.season })
     .eq("league_id", leagueId).eq("id", eventId).eq("use_by_super_bowl", true).is("use_by", null);
   // a stamp only for the season it was planned for: an editor who switched the setting off and on since has cleared it
   const { error } = await ("stamp" in step ? q.eq("use_by_season", step.stamp) : q.is("use_by_season", null));
   if (error) unavailable("saving the Super Bowl use-by", error);
+}
+
+/** A posted special event waiting for the advance out of its week. */
+export type WaitingWeek = { leagueId: string; eventId: string; week: number; season: number };
+
+/** Every league's posted special events with a week deadline that isn't stamped. None without migration 0036. */
+export async function loadWaitingWeekEvents(client: Client = supabaseAdmin): Promise<WaitingWeek[]> {
+  const out: WaitingWeek[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await client().from("redemption_events").select("id, league_id, use_by_season, use_by_seen")
+      .eq("use_by_super_bowl", false).is("use_by", null).not("published_at", "is", null).not("use_by_season", "is", null).order("id").range(from, from + 999);
+    if (error) {
+      if (noColumn(error)) return out; // loadSuperBowlEvents says so
+      return unavailable("the events with a week deadline", error);
+    }
+    for (const r of (data || []) as Row[]) {
+      const { week } = seenOf(r.use_by_seen);
+      // a wheel has no week here (wheelDb.ts reads those)
+      if (week != null) out.push({ leagueId: String(r.league_id), eventId: String(r.id), week, season: Number(r.use_by_season) });
+    }
+    if ((data || []).length < 1000) return out;
+  }
+}
+
+/** Stamps a week deadline (use-by and close together), only while its week and season are still the ones that passed. True when this
+ *  call did. */
+export async function stampWeekEvent(w: WaitingWeek, now: Date, client: Client = supabaseAdmin): Promise<boolean> {
+  const at = now.toISOString();
+  const { data, error } = await client().from("redemption_events").update({ use_by: at, closes_at: at })
+    .eq("league_id", w.leagueId).eq("id", w.eventId).eq("use_by_super_bowl", false).is("use_by", null).eq("use_by_season", w.season)
+    .eq("use_by_seen", JSON.stringify({ week: w.week })).select("id");
+  if (error) return unavailable("saving the week's use-by", error);
+  return (data?.length ?? 0) === 1;
 }
 
 /** Published events with a date that has passed and isn't recorded yet: the close of picking, the use-by date or both. One query: the use-by

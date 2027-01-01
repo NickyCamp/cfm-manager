@@ -46,7 +46,7 @@ export async function loadManagers(leagueId: string, slug: string, deps: Manager
   const managers = currentManagers(teams, members, st ?? {}, data.season.year);
   // no user on any team is a bad read, not a league where everyone has redeemed
   if (!managers.length) throw new Error("the league data shows no user on any team");
-  return { managers, teams: data.teams, season: seasonOk(data.season) ? data.season : null };
+  return { managers, teams: data.teams, season: seasonOk(data.season) ? { ...data.season, pulledAt: data.pulledAt } : null };
 }
 
 /** `work`, or an error once `ms` has passed. */

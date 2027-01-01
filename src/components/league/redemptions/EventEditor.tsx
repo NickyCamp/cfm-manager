@@ -1,15 +1,19 @@
 "use client";
-// The commissioner's form for one redemption event: title, dates and the options' items. Once someone has picked, the options are
-// read-only (the server refuses a change too). Mounted only after a tap, so the dates are filled in the viewer's own time zone.
+// The commissioner's form for one redemption event: title, when picking opens, the deadline and the options' items. The deadline is one
+// Madden advance, never a date: picking closes and unused items expire then. Once someone has picked, the options are read-only (the
+// server refuses a change too). Mounted only after a tap, so the open time is filled in the viewer's own time zone.
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { Problems } from "../store/StoreClient";
 import { ITEMS_MAX, LABEL_MAX, nextOptionLabel, optionLetter, OPTIONS_MAX, QTY_MAX, TITLE_MAX } from "@/lib/redemptions/actions";
+import { advanceWords, hasAdvance, isExpired } from "@/lib/redemptions/holdings";
 import { CUSTOM_KEY, CUSTOM_TEXT_MAX, DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
+import { WHEEL_WEEKS } from "@/lib/redemptions/wheel";
 import type { GrantChoice } from "@/lib/redemptions/inventory";
 import type { EventInput, RedemptionEvent } from "@/lib/redemptions/types";
 import { postRedemption } from "./post";
+import { when } from "./text";
 
 /** One thing an option can grant, from the redemption inventory. */
 export type EditorItem = GrantChoice & { description?: string };
@@ -34,9 +38,12 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
   const router = useRouter();
   const [title, setTitle] = useState(event?.title ?? "");
   const [opens, setOpens] = useState(localInput(event?.opensAt ?? null));
-  const [closes, setCloses] = useState(localInput(event?.closesAt ?? null));
-  const [useBy, setUseBy] = useState(localInput(event?.useBy ?? null));
-  const [superBowl, setSuperBowl] = useState(Boolean(event?.useBySuperBowl));
+  // an event from before deadlines, already live, may keep its calendar dates; any other has to be given a deadline
+  const dated = Boolean(event?.publishedAt) && !hasAdvance(event!);
+  // a live event whose deadline has come can't be given another
+  const [over] = useState(() => Boolean(event?.publishedAt) && event!.useBy != null && (hasAdvance(event!) || isExpired(event!.useBy, new Date())));
+  const [deadline, setDeadline] = useState(event?.useBySuperBowl ? "superBowl" : event?.useByWeek != null ? "week" : dated ? "keep" : "");
+  const [week, setWeek] = useState(event?.useByWeek != null ? String(event.useByWeek) : "");
   const [options, setOptions] = useState<OptionRow[]>(() => event
     ? event.options.map((o) => ({ id: ++nextId, label: o.label, items: o.items.map((i) => ({ id: ++nextId, grantKey: i.grantKey, qty: String(i.qty), text: i.special?.kind === "custom" ? i.special.text : "" })) }))
     : [0, 1].map((n) => ({ id: ++nextId, label: optionLetter(n), items: [blankItem()] })));
@@ -52,8 +59,9 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
 
   const save = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
-    // with the Super Bowl setting on, the date is stamped by the site when that advance comes
-    const head = { title, opensAt: toIso(opens), closesAt: toIso(closes), useBy: !superBowl && useBy ? toIso(useBy) : null, useBySuperBowl: superBowl };
+    // left out: the event keeps what it has
+    const chosen = over || deadline === "keep" ? {} : { deadline: deadline === "week" ? { kind: "week" as const, week: Number(week) } : { kind: "superBowl" as const } };
+    const head = { title, opensAt: toIso(opens), ...chosen };
     const rest: Pick<EventInput, "options"> = {
       options: options.map((o) => ({ label: o.label, items: o.items.map((i) => ({ grantKey: i.grantKey, qty: Number(i.qty), ...(i.grantKey === CUSTOM_KEY ? { text: i.text } : {}) })) })),
     };
@@ -80,13 +88,26 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
       </div>
       <div className="admin-row">
         <label>Picking opens <input type="datetime-local" required value={opens} onChange={(e) => setOpens(e.target.value)} /></label>
-        <label>Picking closes <input type="datetime-local" required value={closes} onChange={(e) => setCloses(e.target.value)} /></label>
-        <label>Use items by (optional) <input type="datetime-local" value={useBy} disabled={superBowl} onChange={(e) => setUseBy(e.target.value)} /></label>
-        <label className="rd-wide rd-check"><input type="checkbox" checked={superBowl} onChange={(e) => setSuperBowl(e.target.checked)} /> Use by the advance after the Super Bowl (replaces the date above)</label>
+        {!over && (
+          <label>Picking closes and items expire
+            <select required value={deadline} onChange={(e) => setDeadline(e.target.value)}>
+              {dated ? <option value="keep">On its old calendar dates</option> : <option value="">Choose an advance</option>}
+              <option value="superBowl">At the advance after the Super Bowl</option>
+              <option value="week">At the advance out of a week</option>
+            </select>
+          </label>
+        )}
+        {!over && deadline === "week" && (
+          <label>Week <input className="rd-qty" type="number" min={1} max={WHEEL_WEEKS} required value={week} onChange={(e) => setWeek(e.target.value)} /></label>
+        )}
       </div>
-      <p className="hint small">Times are in your time zone. No use-by date means items never expire.</p>
+      <p className="hint small">
+        {over
+          ? `Picking closed and unused items expired ${advanceWords(event!) ? `at ${advanceWords(event!)}, ` : ""}${when(event!.useBy!)}. That can't change.`
+          : "Picking and the use of items end together, when the league advances. The opening time is in your time zone."}
+      </p>
 
-      {locked && <p className="notice">Someone has already redeemed, so the options can&apos;t change. The title and dates still can.</p>}
+      {locked && <p className="notice">Someone has already redeemed, so the options can&apos;t change. The title and deadline still can.</p>}
       <fieldset className="rd-fields" disabled={locked}>
         {options.map((o, n) => (
           <div key={o.id} className="rd-option-edit">

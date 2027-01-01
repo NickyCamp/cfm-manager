@@ -8,10 +8,10 @@ import { devWords } from "@/lib/store/queueText";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
 import { checkGrantUse, type GrantRequest } from "./grantCheck";
-import { holdings, isPublished } from "./holdings";
+import { advanceWords, hasAdvance, holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
-import { asOfUseBy, wheelCapSeason, type SeasonNow } from "./wheel";
+import { asOfUseBy, wheelCapSeason, weekHeld, type SeasonNow } from "./wheel";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
 export const GRANT_PREFIX = "grant:";
@@ -70,9 +70,12 @@ export type UseGrantInput = GrantRequest & {
   catalog?: Catalog;
   /** It couldn't be read (grantCheck.ts). */
   catalogUnread?: boolean;
-  /** Where the league stands in the synced data, for a wheel reward whose use-by isn't stamped yet (left out: it couldn't be read, and
-   *  the stamped date alone decides). */
+  /** Where the league stands in the synced data, for a use-by that isn't stamped yet. Left out: it couldn't be read: a wheel reward then
+   *  goes by the stamped date alone, and nothing of a special event with an advance deadline is used. */
   season?: SeasonNow | null;
+  /** The same read from storage now, asked only for a special event with an advance deadline, so a cached copy doesn't let a use through
+   *  after the advance. null or left out: `season` decides. */
+  freshSeason?: () => Promise<SeasonNow | null>;
   /** Reads the store's catalog, asked only for a wheel that follows the store's OTA caps (storeCaps.ts). null, a throw or left out: it
    *  couldn't be read, and no OTA of such a wheel is used. */
   storeCatalog?: () => Promise<Catalog | null>;
@@ -106,8 +109,12 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const option = pick && event.options.find((o) => o.id === pick.optionId);
       if (!pick || !option) return fail("not_held", "You don't hold that item. Reload the page.");
       const at = now();
-      // a wheel's week can be over before the cron has stamped the date (wheel.ts asOfUseBy)
-      const useBy = asOfUseBy(event, input.season ?? null, at);
+      // a wheel's week, or a special event's advance, can be over before the cron has stamped the date (wheel.ts asOfUseBy)
+      const season = (hasAdvance(event) && event.useBy == null ? await input.freshSeason?.() : null) ?? input.season ?? null;
+      if (hasAdvance(event) && weekHeld(event, season, at) === "unknown") {
+        return fail("unavailable", `Couldn't read the league data, which says whether ${advanceWords(event)} has happened. Nothing was used. Try again in a minute.`);
+      }
+      const useBy = asOfUseBy(event, season, at);
       const line = holdings(pick, option.items, await db.usesOf(pick.id), useBy, at).find((h) => h.optionItemId === optionItemId);
       if (!line) return fail("not_held", "You don't hold that item. Reload the page.");
       if (line.busted) return fail("not_held", `Your reward from ${event.title} was wiped by the coin flip, so there's nothing to use.`);

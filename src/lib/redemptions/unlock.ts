@@ -1,7 +1,7 @@
 // The admin unlock (Nick, 2026-12-25): a redeemed item left unused past its event's use-by can be made usable again by a league admin, with
 // no new deadline. One row per item of a pick (redemption_unlocks, migration 0036), which says who and when. Pure of I/O.
 import { isId, type ErrCode } from "./actions";
-import { holdings, isExpired } from "./holdings";
+import { advanceWords, hasAdvance, holdings, isExpired } from "./holdings";
 import type { GrantUse, Redemption, RedemptionEvent } from "./types";
 import { asOfUseBy, weekHeld, type SeasonNow } from "./wheel";
 
@@ -17,7 +17,7 @@ export type Unlocked = { ok: true; discordId: string; eventId: string; event: st
 export type UnlockFail = { ok: false; code: ErrCode; error: string };
 const fail = (code: ErrCode, error: string): UnlockFail => ({ ok: false, code, error });
 
-/** The caller has checked the admin. `season`: where the league stands, read only for a wheel that isn't stamped. */
+/** The caller has checked the admin. `season`: where the league stands, read only for a use-by that isn't stamped. */
 export async function unlockItem(db: UnlockDb, now: Date, input: { redemptionId: unknown; optionItemId: unknown; by: string }, season?: () => Promise<SeasonNow | null>): Promise<Unlocked | UnlockFail> {
   const { redemptionId, optionItemId, by } = input;
   if (!isId(redemptionId) || !isId(optionItemId) || !by) return fail("bad", "That request wasn't understood.");
@@ -25,8 +25,8 @@ export async function unlockItem(db: UnlockDb, now: Date, input: { redemptionId:
   const event = pick && (await db.event(pick.eventId));
   const option = event?.options.find((o) => o.id === pick!.optionId);
   if (!pick || !event || !option || pick.status !== "active") return fail("not_found", "That item doesn't exist any more. Reload the page.");
-  // a wheel whose week has passed is expired before the cron has stamped it, as a use counts it (wheel.ts asOfUseBy)
-  const synced = event.useBy == null && event.useBySeason != null && season ? await season() : null;
+  // an event whose advance has come is expired before the cron has stamped it, as a use counts it (wheel.ts asOfUseBy)
+  const synced = event.useBy == null && (hasAdvance(event) || event.useBySeason != null) && season ? await season() : null;
   const useBy = asOfUseBy(event, synced, now);
   const line = holdings(pick, option.items, await db.usesOf(pick.id), useBy, now).find((h) => h.optionItemId === optionItemId);
   if (!line) return fail("not_found", "That item doesn't exist any more. Reload the page.");
@@ -35,8 +35,11 @@ export async function unlockItem(db: UnlockDb, now: Date, input: { redemptionId:
   if (line.left < 1 && expiredLeft < 1) return fail("not_held", "All of that item has been used.");
   if (expiredLeft < 1) {
     if (!isExpired(useBy, now)) {
-      // a wheel not stamped yet, with no synced week to go by: whether it has expired can't be told
-      if (weekHeld(event, synced) === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${event.useByWeek} has passed. Nothing was unlocked. Try again in a minute.`);
+      // not stamped yet, with no synced data to go by: whether it has expired can't be told
+      if (weekHeld(event, synced, now) === "unknown") {
+        const what = event.kind === "wheel" ? `Week ${event.useByWeek} has passed` : `${advanceWords(event)} has happened`;
+        return fail("unavailable", `Couldn't read the league data, which says whether ${what}. Nothing was unlocked. Try again in a minute.`);
+      }
       return fail("changed", "That item hasn't expired, so there is nothing to unlock.");
     }
     return fail("changed", line.unlocked ? "That item is unlocked already." : "None of that item expired unused, so there is nothing to unlock.");

@@ -5,6 +5,7 @@ import { GRANT_QUEUE_IDS, redrawUsePosts, refreshLiveEvents, type LiveResult, ty
 import type { QueueEnv } from "./storeQueue";
 import { isId, publishAndPost, RedemptionsUnavailable, type RedemptionDb } from "@/lib/redemptions/actions";
 import { isPublished } from "@/lib/redemptions/holdings";
+import type { SeasonNow } from "@/lib/redemptions/wheel";
 import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "@/lib/redemptions/queue";
 import { GRANT_PREFIX } from "@/lib/redemptions/use";
 import type { RedemptionEvent } from "@/lib/redemptions/types";
@@ -20,12 +21,15 @@ export type UpdateDeps = {
   live(leagueId: string): Promise<LiveResult>;
   /** Edits the posts of the uses already made (redemptionTracker.ts redrawUsePosts). */
   redraw?(leagueId: string, o: { eventId?: string; deadline: number }): Promise<RedrawResult | null>;
+  /** Where the league stands, for publishing a draft with a week deadline. Left out: it counts as unread. */
+  season?(leagueId: string): Promise<SeasonNow | null>;
   now(): Date;
 };
 const realUpdateDeps: UpdateDeps = {
   db: async (leagueId) => (await import("@/lib/redemptions/db")).redemptionDb(leagueId),
   live: (leagueId) => refreshLiveEvents(leagueId),
   redraw: (leagueId, o) => redrawUsePosts(leagueId, o),
+  season: async (leagueId) => (await import("@/lib/redemptions/seasonNow")).seasonNowOf(leagueId),
   now: () => new Date(),
 };
 
@@ -59,7 +63,7 @@ export async function redemptionUpdateCmd(leagueId: string, input: { eventId?: s
       if (!event) return "That event doesn't exist any more.";
       if (isPublished(event)) lines.push(`**${event.title}** was already live.`);
       else {
-        const done = await publishAndPost(db, deps.now(), { eventId: event.id, by: input.by }, post);
+        const done = await publishAndPost(db, deps.now(), { eventId: event.id, by: input.by }, post, async () => (await deps.season?.(leagueId)) ?? null);
         if (!done.ok) return done.error;
         lines.push(`Published **${done.title}**: members can see it on the site now.`);
       }

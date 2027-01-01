@@ -3,7 +3,7 @@
 // out), tied to a site account and its linked Discord by the activity payout's own rules (activityPayouts/rules.ts). Pure.
 import { currentAccounts, payUsers, type Member } from "@/lib/activityPayouts/rules";
 import type { Team } from "@/lib/league/types";
-import { holdings, isPublished } from "./holdings";
+import { hasAdvance, holdings, isPublished } from "./holdings";
 import { asOfUseBy, type SeasonNow } from "./wheel";
 import type { GrantUse, Redemption, RedemptionEvent } from "./types";
 
@@ -75,14 +75,15 @@ export type RedemptionStatus = {
   unused: Holder[];
 };
 
-/** `season`: where the league stands, for a wheel whose week has passed before the cron has stamped the date. A draft has nothing. */
+/** `season`: where the league stands, for an advance that has come before the cron has stamped the date. A draft has nothing. */
 export function redemptionStatus(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], managers: readonly Manager[], now: Date, season: SeasonNow | null = null): RedemptionStatus {
   const wheel = event.kind === "wheel";
   const out: RedemptionStatus = { wheel, redeemed: [], done: [], notRedeemed: [], unmatched: [], others: [], unused: [] };
   if (!isPublished(event)) return out;
-  const useBy = wheel ? asOfUseBy(event, season, now) : event.useBy;
-  const own: UseBy = wheel ? { kind: "week", week: event.useByWeek!, ...(event.useBySeason == null ? {} : { season: event.useBySeason }) }
-    : event.useBy ? { kind: "date", at: event.useBy } : event.useBySuperBowl ? { kind: "superBowl" } : { kind: "none" };
+  const useBy = asOfUseBy(event, season, now);
+  const week: UseBy | null = event.useByWeek == null ? null : { kind: "week", week: event.useByWeek, ...(event.useBySeason == null ? {} : { season: event.useBySeason }) };
+  const own: UseBy = wheel ? week!
+    : event.useBy ? { kind: "date", at: event.useBy } : event.useBySuperBowl ? { kind: "superBowl" } : hasAdvance(event) ? week! : { kind: "none" };
   for (const p of picks) {
     const option = p.eventId === event.id && p.status === "active" ? event.options.find((o) => o.id === p.optionId) : undefined;
     if (!option) continue;

@@ -1,17 +1,19 @@
 // Making, editing and publishing redemption events, picking an option, and cancelling a pick. Pure of I/O: the database (RedemptionDb) and
 // the clock are passed in, so the tests run it against a fake. The real ones are wired in site.ts and db.ts.
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import { countsAsGrantUse, eventPhase, isExpired, isPublished } from "./holdings";
+import { advanceWords, countsAsGrantUse, eventPhase, hasAdvance, isExpired, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantLabel } from "./inventory";
 import { CUSTOM_KEY, CUSTOM_TEXT_MAX, specialOf } from "./specials";
-import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
-import { weekHeld, type SeasonNow } from "./wheel";
+import type { Deadline, GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
+import { seasonAtPost, WHEEL_WEEKS, weekHeld, type SeasonNow } from "./wheel";
 
 export const TITLE_MAX = 80;
 export const LABEL_MAX = 40;
 export const OPTIONS_MAX = 8;
 export const ITEMS_MAX = 20;
 export const QTY_MAX = 99;
+/** `closes_at` of an event whose deadline is an advance, until that is stamped: the column can't be empty, and nothing goes by it. */
+export const NO_CLOSE = "9999-01-01T00:00:00.000Z";
 
 export type CleanItem = { grantKey: string; label: string; qty: number; special: SpecialDef | null };
 export type CleanOption = { label: string; items: CleanItem[] };
@@ -27,8 +29,8 @@ export type RedemptionDb = {
   /** Creates (eventId null; a draft) or saves an event, all or nothing. options null: leave them. "locked": someone picked and the options
    *  would have changed (checked in the same transaction, so a pick can't slip in between). */
   saveEvent(eventId: string | null, fields: EventFields, options: CleanOption[] | null, by: string): Promise<SaveResult>;
-  /** One conditional update, draft -> published. False when it wasn't a draft. */
-  publishEvent(eventId: string, by: string, at: string): Promise<boolean>;
+  /** One conditional update, draft -> published. False when it wasn't a draft. `season`: a week deadline's, recorded with it. */
+  publishEvent(eventId: string, by: string, at: string, season?: number): Promise<boolean>;
   /** Back to draft, only while nobody has picked (checked in the same transaction). */
   unpublishEvent(eventId: string): Promise<"ok" | "redeemed" | "not_found">;
   /** One conditional delete, only of a draft (its options and items go with it). False when nothing was deleted. */
@@ -38,9 +40,11 @@ export type RedemptionDb = {
    *  draft (again). */
   addRedemption(row: { eventId: string; discordId: string; optionId: string }): Promise<"ok" | "already" | "changed" | "hidden">;
   redemption(id: string): Promise<Redemption | null>;
-  /** "Use by the advance after the Super Bowl" (migration 0036). Left out, or false: the setting can't be turned on. */
-  superBowlReady?(): Promise<boolean>;
-  setSuperBowl?(eventId: string, on: boolean): Promise<void>;
+  /** A deadline's columns (migration 0036). Left out, or false: no deadline can be saved. */
+  deadlineReady?(): Promise<boolean>;
+  /** Sets an event's one deadline, dropping its calendar dates and any stamp in the same write. `unstamped`: only while no use-by is
+   *  stamped. False: nothing was written. */
+  setDeadline?(eventId: string, deadline: Deadline, o?: { season?: number | null; unstamped?: boolean }): Promise<boolean>;
   /** The admin unlock (unlock.ts). */
   addUnlock?(row: { redemptionId: string; optionItemId: string; by: string; at: string }): Promise<"ok" | "already">;
   usesOf(redemptionId: string): Promise<GrantUse[]>;
@@ -66,7 +70,7 @@ export const isId = (x: unknown): x is string => typeof x === "string" && /^[0-9
 
 const WHEEL_HERE_TEXT = "That's a wheel. Change and post it on the Wheels page.";
 export const WHEEL_PICK_TEXT = "Wheel rewards are given by an admin after your roll, so there's nothing to pick.";
-const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and dates still can.";
+const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and deadline still can.";
 /** Also what a member is told about a draft: nothing may give away that it exists. */
 export const NO_EVENT_TEXT = "That event doesn't exist any more. Reload the page.";
 const noEvent = () => fail("not_found", NO_EVENT_TEXT);
@@ -98,24 +102,31 @@ function isoTime(x: unknown): string | null {
 
 type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] };
 
-/** The title and the three times. */
-function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "opensAt" | "closesAt" | "useBy">> {
+/** The title and when picking opens. There is no close date: the deadline is an advance (cleanDeadline). */
+function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "opensAt">> {
   const r = record(raw), errors: string[] = [];
   const title = typeof r.title === "string" ? r.title.trim() : "";
   if (!title) errors.push("Give the event a title.");
   else if (title.length > TITLE_MAX) errors.push(`The title is too long (${TITLE_MAX} characters at most).`);
-  const opensAt = isoTime(r.opensAt), closesAt = isoTime(r.closesAt);
+  const opensAt = isoTime(r.opensAt);
   if (!opensAt) errors.push("Set when picking opens.");
-  if (!closesAt) errors.push("Set when picking closes.");
-  if (opensAt && closesAt && Date.parse(closesAt) <= Date.parse(opensAt)) errors.push("Picking has to close after it opens.");
-  let useBy: string | null = null;
-  if (r.useBy != null && r.useBy !== "") {
-    useBy = isoTime(r.useBy);
-    if (!useBy) errors.push("The use-by date wasn't understood.");
-    else if (closesAt && Date.parse(useBy) < Date.parse(closesAt)) errors.push("The use-by date can't be before picking closes.");
-  }
-  return errors.length || !opensAt || !closesAt ? { ok: false, errors } : { ok: true, value: { title, opensAt, closesAt, useBy } };
+  return errors.length || !opensAt ? { ok: false, errors } : { ok: true, value: { title, opensAt } };
 }
+
+const DEADLINE_TEXT = "Choose when picking closes and unused items expire.";
+
+/** The one deadline: the advance after the Super Bowl, or out of a regular-season week. */
+function cleanDeadline(raw: unknown): Checked<Deadline> {
+  const r = record(raw);
+  if (r.kind === "superBowl") return { ok: true, value: { kind: "superBowl" } };
+  if (r.kind !== "week") return { ok: false, errors: [DEADLINE_TEXT] };
+  const week = Number(r.week);
+  if (!Number.isInteger(week) || week < 1 || week > WHEEL_WEEKS) return { ok: false, errors: [`The deadline's week has to be from 1 to ${WHEEL_WEEKS}.`] };
+  return { ok: true, value: { kind: "week", week } };
+}
+
+const sameDeadline = (e: RedemptionEvent, d: Deadline): boolean =>
+  (d.kind === "superBowl" ? Boolean(e.useBySuperBowl) : !e.useBySuperBowl && e.useByWeek === d.week);
 
 /** The options and their items: what the redemption inventory offers, a custom item, or one the event already had (`had`: kept, though
  *  the inventory may have dropped it since). Names come from the inventory, never from the request (a custom item is named by its text). */
@@ -169,51 +180,77 @@ export type EventDone = { ok: true; id: string };
 
 /** A new event is a draft: members don't see it until publishEvent. */
 export async function createEvent(db: RedemptionDb, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
-  const r = record(raw), superBowl = r.useBySuperBowl === true, head = cleanHeader(superBowl ? { ...r, useBy: null } : r), options = cleanOptions(r.options, catalog);
-  if (!head.ok || !options.ok) return invalid([...(head.ok ? [] : head.errors), ...(options.ok ? [] : options.errors)]);
-  if (superBowl && !(await db.superBowlReady?.())) return superBowlOff();
-  const saved = await db.saveEvent(null, head.value, options.value, by);
+  const r = record(raw), head = cleanHeader(r), deadline = cleanDeadline(r.deadline), options = cleanOptions(r.options, catalog);
+  if (!head.ok || !deadline.ok || !options.ok) return invalid([...(head.ok ? [] : head.errors), ...(deadline.ok ? [] : deadline.errors), ...(options.ok ? [] : options.errors)]);
+  if (!(await db.deadlineReady?.())) return deadlineOff();
+  const saved = await db.saveEvent(null, { ...head.value, closesAt: NO_CLOSE, useBy: null }, options.value, by);
   if (saved.status !== "ok") return fail("bad", "The event couldn't be saved.");
-  if (superBowl) {
-    // a new event is a draft, so one saved without the setting is seen by no one: the admin opens it and ticks the box again
-    try { await db.setSuperBowl!(saved.id, true); } catch (e) {
-      console.error(`redemptions: event ${saved.id} was saved, but its Super Bowl setting wasn't: ${(e as Error).message}`);
-      return fail("unavailable", "The event was saved as a draft, but the Super Bowl setting couldn't be. Open it, tick the box again and save.");
-    }
+  // a new event is a draft, and one with no deadline can't be posted (publishEvent), so a failed second write is seen by no one
+  try { await db.setDeadline!(saved.id, deadline.value); } catch (e) {
+    console.error(`redemptions: event ${saved.id} was saved, but its deadline wasn't: ${(e as Error).message}`);
+    return fail("unavailable", "The event was saved as a draft, but its deadline couldn't be. Open it, choose the deadline again and save.");
   }
   return { ok: true, id: saved.id };
 }
 
-const superBowlOff = () => fail("unavailable", "The Super Bowl setting isn't switched on yet (a database update hasn't been applied). Nothing was saved.");
+const deadlineOff = () => fail("unavailable", "Deadlines aren't switched on yet (a database update hasn't been applied). Nothing was saved.");
 
-/** The title and dates can always change. `options` may be left out (kept as they are); once anyone has picked they can't change at all. */
-export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
+/** Reads where the league stands once, and only if something needs it. */
+const once = (read?: () => Promise<SeasonNow | null>) => { let got: Promise<SeasonNow | null> | undefined; return () => (got ??= read ? read() : Promise.resolve(null)); };
+
+const weekGone = (week: number) => `The league has already advanced out of Week ${week} this season. Pick a later week. Nothing was saved.`;
+const weekUnread = (week: number) => `Couldn't read the league data, which says which season Week ${week} is in. Nothing was saved. Try again in a minute.`;
+
+/** The title, the open time and the deadline. A live event's deadline can't change once it has come. `options` may be left out (kept as
+ *  they are); once anyone has picked they can't change at all. `deadline` left out: kept (an event from before deadlines keeps its
+ *  calendar dates). `o.season`: where the league stands, read only to change a live event's deadline. */
+export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG,
+  o: { now?: Date; season?: () => Promise<SeasonNow | null> } = {}): Promise<EventDone | Fail> {
   if (!isId(eventId)) return badRequest();
   const current = await db.event(eventId);
   if (!current) return noEvent();
   if (current.kind === "wheel") return fail("bad", WHEEL_HERE_TEXT);
-  const r = record(raw);
-  // left out: the setting stays as it is
-  const was = Boolean(current.useBySuperBowl), superBowl = r.useBySuperBowl === undefined ? was : r.useBySuperBowl === true;
-  // while it is on, the date is the cron's: kept once stamped, none until then
-  const head = cleanHeader(superBowl ? { ...r, useBy: null } : r);
-  // kept as it is until the setting is saved too: turning it on clears the date in the same write (setSuperBowl), so a failed second write
-  // never leaves the event with neither a date nor the setting
-  if (head.ok && superBowl) head.value.useBy = current.useBy;
+  const r = record(raw), now = o.now ?? new Date(), season = once(o.season);
+  const head = cleanHeader(r);
+  const wanted = r.deadline === undefined ? null : cleanDeadline(r.deadline);
   const options = r.options === undefined ? null : cleanOptions(r.options, catalog, current.options);
-  if (!head.ok || (options && !options.ok)) return invalid([...(head.ok ? [] : head.errors), ...(options && !options.ok ? options.errors : [])]);
+  const errors = [...(head.ok ? [] : head.errors), ...(wanted && !wanted.ok ? wanted.errors : []), ...(options && !options.ok ? options.errors : [])];
+  if (!head.ok || errors.length) return invalid(errors);
+  const live = isPublished(current);
+  // a draft that was stamped while it was live is given its deadline afresh even when the choice is the same
+  const next = wanted?.ok && (!sameDeadline(current, wanted.value) || (!live && current.useBy != null)) ? wanted.value : null;
+  if (!next && !hasAdvance(current) && Date.parse(current.closesAt) <= Date.parse(head.value.opensAt)) return invalid(["Picking has to open before it closes."]);
   // unchanged options aren't rewritten: their ids stay, so a member who is about to confirm isn't turned away
   const changed = options?.ok && !sameOptions(current.options, options.value) ? options.value : null;
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
-  if (superBowl !== was && !(await db.superBowlReady?.())) return superBowlOff();
-  const saved = await db.saveEvent(eventId, head.value, changed, by);
+  let placed: number | null = null;
+  if (next && live) {
+    // once the deadline has come, changing it would reopen picks and expired items
+    const over = !hasAdvance(current) && isExpired(current.useBy, now);
+    const held = over ? "passed" : !hasAdvance(current) ? null : current.useBy != null ? "passed" : weekHeld(current, await season(), now);
+    if (held === "passed") return fail("locked", `${current.title}'s deadline has passed, so it can't change. Nothing was saved. Make a new redemption instead; the title can still be changed.`);
+    if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether ${advanceWords(current)} has happened. Nothing was saved. Try again in a minute.`);
+    if (next.kind === "week") {
+      const stands = await season();
+      if (!stands) return fail("unavailable", weekUnread(next.week));
+      const at = seasonAtPost(stands, next.week);
+      if ("passed" in at) return fail("bad", weekGone(next.week));
+      placed = at.season;
+    }
+  }
+  if (next && !(await db.deadlineReady?.())) return deadlineOff();
+  // the dates are kept as they are until the deadline is saved too, in one write (setDeadline): a failed second write never leaves the
+  // event with neither
+  const saved = await db.saveEvent(eventId, { ...head.value, closesAt: current.closesAt, useBy: current.useBy }, changed, by);
   if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
   if (saved.status === "not_found") return noEvent();
-  if (superBowl !== was) {
-    try { await db.setSuperBowl!(saved.id, superBowl); } catch (e) {
-      console.error(`redemptions: event ${saved.id} was saved, but its Super Bowl setting wasn't changed: ${(e as Error).message}`);
-      return fail("unavailable", `The event was saved, but the Super Bowl setting couldn't be ${superBowl ? "turned on" : "turned off"}. Save it again.`);
+  if (next) {
+    let wrote: boolean;
+    try { wrote = await db.setDeadline!(saved.id, next, { season: placed, unstamped: live && hasAdvance(current) }); } catch (e) {
+      console.error(`redemptions: event ${saved.id} was saved, but its deadline wasn't changed: ${(e as Error).message}`);
+      return fail("unavailable", "The event was saved, but its deadline couldn't be changed. Save it again.");
     }
+    if (!wrote) return fail("locked", "The event was saved, but its deadline came while you were saving, so that wasn't changed. Reload the page.");
   }
   return { ok: true, id: saved.id };
 }
@@ -221,8 +258,8 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
 export type PublishDone = { ok: true; id: string; title: string };
 
 /** Makes a draft live: members see it from now (and can pick once it opens). The admin page's "Post" and, later, the bot's
- *  /redemptionupdate both come here. */
-export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }): Promise<PublishDone | Fail> {
+ *  /redemptionupdate both come here. `season`: where the league stands, which places a week deadline in a season. */
+export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }, season?: () => Promise<SeasonNow | null>): Promise<PublishDone | Fail> {
   if (!isId(input.eventId)) return badRequest();
   const event = await db.event(input.eventId);
   if (!event) return noEvent();
@@ -230,13 +267,28 @@ export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId
   if (event.kind === "wheel") return fail("bad", WHEEL_HERE_TEXT);
   const already = () => fail("already", `${event.title} is already live.`);
   if (isPublished(event)) return already();
-  return (await db.publishEvent(event.id, input.by, now.toISOString())) ? { ok: true, id: event.id, title: event.title } : already();
+  // no event goes live with a calendar close date (or with none at all)
+  if (!hasAdvance(event)) return fail("bad", `${event.title} has no deadline yet. Edit it on the site, choose when picking closes, then post it.`);
+  let placed: number | undefined;
+  if (event.useByWeek != null && !event.useBySuperBowl) {
+    const stands = season ? await season() : null;
+    if (!stands) return fail("unavailable", `Couldn't read the league data, which says which season Week ${event.useByWeek} is in. Nothing was posted. Try again in a minute.`);
+    const at = seasonAtPost(stands, event.useByWeek);
+    if ("passed" in at) return fail("bad", `The league has already advanced out of Week ${event.useByWeek} this season. Edit ${event.title} and pick a later week.`);
+    placed = at.season;
+  }
+  // what an earlier time as a live event left behind (a stamp, a recorded season) is cleared first, or it would close it again at once
+  if (event.useBy != null || (event.useBySuperBowl && (event.useBySeason != null || event.useBySeen))) {
+    await db.setDeadline!(event.id, event.useBySuperBowl ? { kind: "superBowl" } : { kind: "week", week: event.useByWeek! });
+  }
+  return (await db.publishEvent(event.id, input.by, now.toISOString(), placed)) ? { ok: true, id: event.id, title: event.title } : already();
 }
 
 /** The admin page's "Post" and /redemptionupdate: publishes the draft, then posts it in Discord (`post`: the site runs it after its
  *  answer, the command waits for it). A failed post never changes the answer; /redemptionupdate posts it again. */
-export async function publishAndPost(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }, post: (eventId: string) => void | Promise<void>): Promise<PublishDone | Fail> {
-  const done = await publishEvent(db, now, input);
+export async function publishAndPost(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }, post: (eventId: string) => void | Promise<void>,
+  season?: () => Promise<SeasonNow | null>): Promise<PublishDone | Fail> {
+  const done = await publishEvent(db, now, input, season);
   if (done.ok) {
     try { await post(done.id); } catch (e) { console.error(`redemptions: event ${done.id} was published but couldn't be posted`, e); }
   }
@@ -275,8 +327,11 @@ export async function deleteEvent(db: RedemptionDb, input: { eventId: unknown })
 
 export type RedeemDone = { ok: true; title: string; option: string };
 
-/** A member picks one option of an open event. Final: only an admin can cancel it. `discordId` comes from the session, never the request. */
-export async function redeem(db: RedemptionDb, now: Date, input: { discordId: string; eventId: unknown; optionId: unknown }): Promise<RedeemDone | Fail> {
+/** A member picks one option of an open event. Final: only an admin can cancel it. `discordId` comes from the session, never the request.
+ *  `season`: where the league stands, read for an advance deadline that isn't stamped: the pick is refused once the synced data shows
+ *  the advance, and while that can't be told. */
+export async function redeem(db: RedemptionDb, now: Date, input: { discordId: string; eventId: unknown; optionId: unknown },
+  season?: () => Promise<SeasonNow | null>): Promise<RedeemDone | Fail> {
   const { discordId, eventId, optionId } = input;
   if (!isId(eventId) || !isId(optionId)) return badRequest();
   const event = await db.event(eventId);
@@ -290,6 +345,11 @@ export async function redeem(db: RedemptionDb, now: Date, input: { discordId: st
   if (phase !== "open") return fail("not_open", phase === "upcoming" ? "Picking hasn't opened yet." : "Picking has closed.");
   // the use-by can be stamped while picking is still open (the advance after the Super Bowl): what is picked then could never be used
   if (isExpired(event.useBy, now)) return fail("not_open", "This event's use-by has passed, so picking has closed.");
+  if (hasAdvance(event) && event.useBy == null) {
+    const held = weekHeld(event, season ? await season() : null, now);
+    if (held === "passed") return fail("not_open", `Picking has closed: the league has already passed ${advanceWords(event)}.`);
+    if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether ${advanceWords(event)} has happened. Nothing was picked. Try again in a minute.`);
+  }
   const option = event.options.find((o) => o.id === optionId);
   const gone = () => fail("changed", "The options changed. Reload the page and pick again.");
   if (!option) return gone();

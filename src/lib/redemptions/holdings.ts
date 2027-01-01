@@ -2,18 +2,36 @@
 // option's items minus the uses that aren't cancelled. Pure.
 import type { GrantUse, GrantUseStatus, OptionItem, Redemption, RedemptionEvent, SpecialDef } from "./types";
 
-/** By the dates alone; a draft has a phase too, but only a published event is ever open to members. */
+type Closing = Pick<RedemptionEvent, "closesAt" | "useBy" | "useBySuperBowl" | "useByWeek" | "kind">;
+
+/** A special event whose one deadline is a Madden advance: picking closes and unused items expire then. */
+export const hasAdvance = (e: Pick<RedemptionEvent, "useBySuperBowl" | "useByWeek" | "kind">): boolean =>
+  e.kind !== "wheel" && (Boolean(e.useBySuperBowl) || e.useByWeek != null);
+
+/** When picking closes. null: at an advance that hasn't been stamped yet, whatever `closesAt` holds. */
+export const closeTime = (e: Closing): string | null => (hasAdvance(e) ? e.useBy : e.closesAt);
+
+/** "the advance after the Super Bowl" or "the advance out of Week 8 (2028 season)"; null: not an advance event. */
+export function advanceWords(e: Pick<RedemptionEvent, "useBySuperBowl" | "useByWeek" | "useBySeason" | "kind">): string | null {
+  if (!hasAdvance(e)) return null;
+  if (e.useBySuperBowl) return "the advance after the Super Bowl";
+  return `the advance out of Week ${e.useByWeek}${e.useBySeason ? ` (${e.useBySeason} season)` : ""}`;
+}
+
+/** By the stamped and stored times alone; a draft has a phase too, but only a published event is ever open to members. Whether the
+ *  synced data already shows an unstamped advance is asked apart (wheel.ts weekHeld). */
 export type EventPhase = "upcoming" | "open" | "closed";
-export function eventPhase(e: Pick<RedemptionEvent, "opensAt" | "closesAt">, now: Date): EventPhase {
+export function eventPhase(e: Closing & Pick<RedemptionEvent, "opensAt">, now: Date): EventPhase {
   const t = now.getTime();
   if (t < Date.parse(e.opensAt)) return "upcoming";
-  return t < Date.parse(e.closesAt) ? "open" : "closed";
+  const close = closeTime(e);
+  return close == null || t < Date.parse(close) ? "open" : "closed";
 }
 
 export const isPublished = (e: Pick<RedemptionEvent, "publishedAt">): boolean => e.publishedAt != null;
 
-/** Can members pick? Published, and from `opensAt` up to (not including) `closesAt`. */
-export const isOpen = (e: Pick<RedemptionEvent, "opensAt" | "closesAt" | "publishedAt">, now: Date): boolean => isPublished(e) && eventPhase(e, now) === "open";
+/** Can members pick? Published, and from `opensAt` up to (not including) the close (closeTime). */
+export const isOpen = (e: Closing & Pick<RedemptionEvent, "opensAt" | "publishedAt">, now: Date): boolean => isPublished(e) && eventPhase(e, now) === "open";
 
 /** The event's options are locked once anyone has picked. A pick an admin cancelled still counts: the event's history
  *  keeps what was offered. */
