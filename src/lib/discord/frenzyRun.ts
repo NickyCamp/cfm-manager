@@ -180,10 +180,13 @@ async function clearNotes(ctx: Ctx): Promise<void> {
   let left = false;
   for (const [channel, what] of [[ctx.st.agentsId, "#free-agents"], [ctx.st.signedId, "#fa-signings"]]) {
     const found = await lookFor(ctx, channel, new Date(0).toISOString(), what, (m) => m.content === SETUP_NOTE);
-    if (found === null) continue;
-    const r = found && await ctx.call("DELETE", `/channels/${channel}/messages/${found.id}`);
-    if (r && !r.ok && r.status !== 404) ctx.fail(`Couldn't delete the setup note in ${what}: ${why(r)}.`);
-    if (!r || (!r.ok && r.status !== 404)) left = true;
+    if (found === null) continue; // already gone
+    if (found) {
+      const r = await ctx.call("DELETE", `/channels/${channel}/messages/${found.id}`);
+      if (r.ok || r.status === 404) continue;
+      ctx.fail(`Couldn't delete the setup note in ${what}: ${why(r)}.`);
+    }
+    left = true;
   }
   if (!left) await ctx.save((s) => { delete s.note; });
 }
