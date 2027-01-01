@@ -1,6 +1,6 @@
 // /redeemalert event: (Nick, 2026-12-31), league admins only: two messages in #redemption-log. One tags every member who can still use
 // something from the event, with what is left and the use-by; the other tags every manager who hasn't redeemed, with the close time (a
-// manager with no linked Discord is named by their team). It only posts: nothing is granted, changed or recorded, so running it again posts
+// manager with no linked Discord is named by their team, and one tied to no site account is listed as one that can't be checked). It only posts: nothing is granted, changed or recorded, so running it again posts
 // again. Everything is read before the first post, and when any of it can't be read nothing is posted. The reply is private.
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import { APP_URL, literal, readChannels, splitMessages, type ChannelsFor } from "./redemptionTracker";
@@ -80,15 +80,17 @@ function notRedeemedMessage(event: RedemptionEvent, status: RedemptionStatus, li
   const unlinked = status.notRedeemed.filter((m) => !m.discordId);
   const rows: string[] = [];
   for (let i = 0; i < tagged.length; i += 10) rows.push(tagged.slice(i, i + 10).join(" "));
+  const names = (list: typeof unlinked) => list.map((m) => `• ${m.teams.map((t) => literal(t.name)).join(" / ")}`);
   return [
-    `📣 **${literal(event.title)}** · you haven't redeemed yet`,
+    `📣 **${literal(event.title)}** · ${status.notRedeemed.length ? "you haven't redeemed yet" : "redemption check"}`,
     `Redeem by ${at(event.closesAt)}: \`/redeem pick\` or the site: <${link}>`,
     ...rows,
-    ...(unlinked.length ? ["Not redeemed and not tagged (link Discord on the site to be tagged):", ...unlinked.map((m) => `• ${m.teams.map((t) => literal(t.name)).join(" / ")}`)] : []),
+    ...(unlinked.length ? ["Not redeemed and not tagged (link Discord on the site to be tagged):", ...names(unlinked)] : []),
+    ...(status.unmatched.length ? ["These couldn't be matched to a site account, so their redemption can't be checked: connect your EA account on the site.", ...names(status.unmatched)] : []),
   ];
 }
 
-type Alert = { name: string; parts: string[]; /** Discord ids this message tags. */ tags: string[]; named: number };
+type Alert = { name: string; parts: string[]; /** Discord ids this message tags. */ tags: string[]; /** Named by team, not tagged. */ named: number; /** Listed as can't be checked. */ unchecked: number };
 
 /** Why Discord didn't take a post. */
 function refusal(status: number, channel: string): string {
@@ -105,7 +107,7 @@ const tagsIn = (alert: Alert, part: string) => alert.tags.filter((id) => part.in
 /** Posts the alerts in order and stops at the first post that fails. Returns the reply's lines. */
 async function post(deps: AlertDeps, channel: string, alerts: readonly Alert[], until: number): Promise<string[]> {
   const done: string[] = [];
-  const said = (a: Alert) => `${a.name}: tagged ${count(a.tags.length, "member")}${a.named ? `, named ${a.named} by team (no linked Discord)` : ""}`;
+  const said = (a: Alert) => `${a.name}: tagged ${count(a.tags.length, "member")}${a.named ? `, named ${a.named} by team (no linked Discord)` : ""}${a.unchecked ? `, listed ${a.unchecked} that couldn't be checked` : ""}`;
   for (let n = 0; n < alerts.length; n++) {
     const alert = alerts[n], reached = new Set<string>();
     for (let i = 0; i < alert.parts.length; i++) {
@@ -141,7 +143,7 @@ async function post(deps: AlertDeps, channel: string, alerts: readonly Alert[], 
 export async function redeemAlertCmd(leagueId: string, eventId: string, deps: AlertDeps = realAlertDeps()): Promise<string> {
   if (!isId(eventId)) return "Pick an event from the list as you type.";
   const started = deps.now().getTime();
-  let channel: string, event: RedemptionEvent, status: RedemptionStatus, link: string, managers: number;
+  let channel: string, event: RedemptionEvent, status: RedemptionStatus, link: string;
   try {
     const read = await within(deps.readMs ?? 30_000, "reading the league", (async () => {
       const ch = await deps.channels(leagueId);
@@ -151,12 +153,11 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
       if (!isPublished(found)) return `**${literal(found.title)}** is a draft, so nothing was posted. Publish it first (/redemptionupdate).`;
       const [picks, uses, people] = await Promise.all([deps.picks(leagueId, eventId), deps.uses(leagueId, eventId), deps.people(leagueId, ch.slug)]);
       if (found.kind === "wheel" && weekHeld(found, people.season) === "unknown") throw new Error("couldn't read which week the league is in");
-      return { ch, found, people, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
+      return { ch, found, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
     })());
     if (typeof read === "string") return read;
     ({ status } = read);
     event = read.found;
-    managers = read.people.managers.length;
     channel = read.ch.cfg.logChannelId;
     link = `${deps.base}/l/${read.ch.slug}/redeem`;
   } catch (e) {
@@ -168,19 +169,18 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
 
   const alerts: Alert[] = [], skipped: string[] = [];
   if (status.unused.length) {
-    alerts.push({ name: "Unused items", parts: splitMessages(unusedMessage(event, status.unused, link)), tags: status.unused.map((h) => h.discordUserId), named: 0 });
+    alerts.push({ name: "Unused items", parts: splitMessages(unusedMessage(event, status.unused, link)), tags: status.unused.map((h) => h.discordUserId), named: 0, unchecked: 0 });
   } else skipped.push("No unused-items message: nobody holds an item from this event that can still be used.");
 
-  const now = deps.now();
+  const now = deps.now(), cant = status.unmatched.length;
   if (status.wheel) skipped.push("No not-redeemed message: a wheel's rewards are given by an admin, so nobody has to redeem.");
   else if (eventPhase(event, now) === "upcoming") skipped.push(`No not-redeemed message: picking hasn't opened yet (it opens ${at(event.opensAt)}).`);
-  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick).`);
-  else if (!managers) skipped.push("No not-redeemed message: no team has a user in the league data.");
-  else if (!status.notRedeemed.length) skipped.push("No not-redeemed message: every manager has redeemed.");
+  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
+  else if (!status.notRedeemed.length && !cant) skipped.push("No not-redeemed message: every manager has redeemed.");
   else {
     alerts.push({
       name: "Not redeemed", parts: splitMessages(notRedeemedMessage(event, status, link)),
-      tags: status.notRedeemed.flatMap((m) => m.discordId ?? []), named: status.notRedeemed.filter((m) => !m.discordId).length,
+      tags: status.notRedeemed.flatMap((m) => m.discordId ?? []), named: status.notRedeemed.filter((m) => !m.discordId).length, unchecked: cant,
     });
   }
 

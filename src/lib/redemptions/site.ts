@@ -440,9 +440,10 @@ export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | 
 // ---------- the admin pages ----------
 
 export type AdminPick = { id: string; member: string; option: string; redeemedAt: string; status: "active" | "cancelled" };
-/** A live event's managers who haven't redeemed, and the items members can still use (status.ts). */
+/** A live event's managers by whether they have redeemed, and the items members can still use (status.ts). `redeemed` + `notRedeemed` +
+ *  `unmatched` is every manager; `others`: picks of people who aren't one. */
 export type AdminStatus =
-  | { notRedeemed: { teams: string; user: string; linked: boolean }[]; unused: { member: string; item: string; left: number; useBy: UseBy }[] }
+  | { redeemed: number; others: number; notRedeemed: { teams: string; user: string; linked: boolean }[]; unmatched: { teams: string; user: string }[]; unused: { member: string; item: string; left: number; useBy: UseBy }[] }
   | { error: string };
 export type AdminEvent = { event: RedemptionEvent; phase: EventPhase; locked: boolean; picks: AdminPick[]; /** Published events only. */ status?: AdminStatus };
 /** What an option can grant, from the redemption inventory. */
@@ -510,10 +511,14 @@ export function loadAdminRedemptions(slug: string): Promise<AdminRedemptions> {
 /** Never throws: the rest of the event's page doesn't depend on it. */
 async function adminStatus(leagueId: string, slug: string, event: RedemptionEvent, picks: readonly Redemption[], names: ReadonlyMap<string, string>): Promise<AdminStatus> {
   try {
-    const [uses, people] = await within(15_000, "reading the league", Promise.all([loadEventsUses(leagueId, [event.id]), loadManagers(leagueId, slug)]));
-    const status = redemptionStatus(event, picks, uses.get(event.id) ?? [], people.managers, new Date(), people.season);
+    // the unlocks again, strictly: the page's own read of the picks counts an unreadable table as none, which would leave unlocked items out
+    const [uses, people, unlocks] = await within(15_000, "reading the league", Promise.all([loadEventsUses(leagueId, [event.id]), loadManagers(leagueId, slug), loadUnlocks(leagueId, undefined, true)]));
+    const status = redemptionStatus(event, picks.map((p) => ({ ...p, unlocked: unlocks.get(p.id) })), uses.get(event.id) ?? [], people.managers, new Date(), people.season);
+    const row = (m: (typeof people.managers)[number]) => ({ teams: m.teams.map((t) => t.name).join(", "), user: m.user });
     return {
-      notRedeemed: status.notRedeemed.map((m) => ({ teams: m.teams.map((t) => t.name).join(", "), user: m.user, linked: m.discordId != null })),
+      redeemed: status.done.length, others: status.others.length,
+      notRedeemed: status.notRedeemed.map((m) => ({ ...row(m), linked: m.discordId != null })),
+      unmatched: status.unmatched.map(row),
       unused: status.unused.flatMap((h) => h.items.map((i) => ({ member: names.get(h.discordUserId) ?? h.discordUserId, item: i.label, left: i.left, useBy: i.useBy }))),
     };
   } catch (e) {

@@ -29,7 +29,9 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
   const [refused, setRefused] = useState(false); // a save came too late: someone had redeemed
   // the editor fills its dates in the viewer's own time zone, so it is never drawn on the server
   const mounted = useSyncExternalStore(never, () => true, () => false);
-  const active = picks.filter((p) => p.status === "active").length;
+  // current managers, where that could be told; else every pick
+  const counted = status && !("error" in status) ? status : null;
+  const redeemed = counted ? counted.redeemed : picks.filter((p) => p.status === "active").length, others = counted?.others ?? 0;
   const live = event.publishedAt != null;
   useEffect(() => dropQuery(window), []);
   const close = () => setEditing(false);
@@ -57,7 +59,8 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
             </div>
           </>
         )}
-      <h4 className="rd-h4">{active} {active === 1 ? "has" : "have"} redeemed</h4>
+      <h4 className="rd-h4">{redeemed} {redeemed === 1 ? "has" : "have"} redeemed</h4>
+      {others > 0 && <p className="muted store-note">Also redeemed (not a current manager): {others}</p>}
       {picks.length === 0 ? <p className="muted store-note">Nobody yet.</p> : (
         <div className="tbl-wrap"><table className="tbl">
           <thead><tr><th scope="col">Member</th><th scope="col">Option</th><th scope="col" aria-label="Cancel" /></tr></thead>
@@ -83,15 +86,17 @@ const dueText = (u: UseBy) => (u.kind === "date" ? when(u.at) : u.kind === "supe
 /** The managers who haven't redeemed, and the items still unused. */
 function Missing({ status }: { status: AdminStatus }) {
   if ("error" in status) return <p className="notice error" role="alert">{status.error}</p>;
-  const { notRedeemed, unused } = status;
+  const { notRedeemed, unmatched, unused } = status;
   return (
     <>
       <h4 className="rd-h4">{notRedeemed.length} {notRedeemed.length === 1 ? "has" : "have"} not</h4>
-      {notRedeemed.length === 0 ? <p className="muted store-note">Every team&apos;s manager has redeemed.</p> : (
+      {unmatched.length > 0 && <p className="muted store-note">{unmatched.length} more couldn&apos;t be matched to a site account, so their redemption can&apos;t be checked.</p>}
+      {notRedeemed.length + unmatched.length === 0 ? <p className="muted store-note">Every team&apos;s manager has redeemed.</p> : (
         <div className="tbl-wrap"><table className="tbl">
           <thead><tr><th scope="col">Team</th><th scope="col">User</th><th scope="col">Discord</th></tr></thead>
           <tbody>
             {notRedeemed.map((m) => <tr key={m.teams}><td>{m.teams}</td><td>{m.user}</td><td>{m.linked ? "Linked" : "Not linked"}</td></tr>)}
+            {unmatched.map((m) => <tr key={m.teams}><td>{m.teams}</td><td>{m.user}</td><td>Not matched</td></tr>)}
           </tbody>
         </table></div>
       )}

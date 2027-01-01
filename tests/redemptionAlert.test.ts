@@ -24,13 +24,13 @@ const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 const team = (abbr: string, user: string) => ({ abbr, city: `${abbr} City`, name: "Testers", user });
 const member = (userId: string, tag: string, discordId: string | null): Member => ({ userId, tags: [tag], discordId, discordName: userId });
-const summary = (m: Manager[]) => m.map((x) => [x.teams.map((t) => t.abbr).join("/"), x.user, x.discordId]);
+const summary = (m: Manager[]) => m.map((x) => [x.teams.map((t) => t.abbr).join("/"), x.user, x.matched ? x.discordId : "?"]);
 
 test("managers: every team with a user, CPU teams left out, tied to Discord by the payout's rules", () => {
-  const teams = [team("AAA", "One"), team("BBB", ""), team("CCC", "three "), team("DDD", "Twin")];
+  const teams = [team("AAA", "One"), team("BBB", ""), team("CCC", "three "), team("DDD", "Twin"), team("EEE", "stranger")];
   const members = [member("u1", "one", D1), member("u3", "three", null), member("u4", "twin", D2), member("u5", "twin", D3)];
-  // no Discord; and a gamertag two Discord accounts claim can't be told apart
-  assert.deepEqual(summary(currentManagers(teams, members, {}, 2027)), [["AAA", "One", D1], ["CCC", "three", null], ["DDD", "Twin", null]]);
+  // an account with no Discord; then, as unmatched ("?"): a gamertag two Discord accounts claim, and one no site account has
+  assert.deepEqual(summary(currentManagers(teams, members, {}, 2027)), [["AAA", "One", D1], ["CCC", "three", null], ["DDD", "Twin", "?"], ["EEE", "stranger", "?"]]);
 });
 
 test("managers: 'Now plays as' finds the account still under the old gamertag; 'Left the league' this season drops them", () => {
@@ -55,7 +55,7 @@ const evt = (over: Partial<RedemptionEvent> = {}): RedemptionEvent => ({
 });
 const pick = (n: number, who: string, over: Partial<Redemption> = {}): Redemption => ({ id: uuid(300 + n), eventId: EVENT, discordUserId: who, optionId: OPTION, status: "active", redeemedAt: "2027-09-02T00:00:00.000Z", ...over });
 const use = (p: Redemption, optionItemId: string, qty: number, over: Partial<GrantUse> = {}): GrantUse => ({ redemptionId: p.id, optionItemId, qty, status: "pending", ...over });
-const man = (abbr: string, discordId: string | null): Manager => ({ user: abbr.toLowerCase(), teams: [{ abbr, name: `${abbr} City Testers` }], discordId });
+const man = (abbr: string, discordId: string | null, matched = true): Manager => ({ user: abbr.toLowerCase(), teams: [{ abbr, name: `${abbr} City Testers` }], discordId, matched });
 const three = [man("AAA", D1), man("BBB", D2), man("CCC", null)];
 const left = (s: ReturnType<typeof redemptionStatus>) => s.unused.map((h) => [h.discordUserId, h.items.map((i) => `${i.left} ${i.label} ${i.useBy.kind}`)]);
 
@@ -66,6 +66,15 @@ test("status: who redeemed, who hasn't (a cancelled pick doesn't count), and wha
   assert.deepEqual(s.notRedeemed.map((m) => m.teams[0].abbr), ["BBB", "CCC"]);
   assert.deepEqual(left(s), [[D1, ["1 OTA-XL date"]]]); // the Steroid is used up
   assert.deepEqual(redemptionStatus(evt(), [a], [use(a, STEROID, 2), use(a, OTA, 1)], three, NOW).unused, []);
+});
+
+test("status: every manager is redeemed, not redeemed or unmatched, and a pick of nobody's team is counted apart", () => {
+  const managers = [...three, man("DDD", null, false)];
+  // D3 redeemed without an EA name that matches a team
+  const s = redemptionStatus(evt(), [pick(1, D1), pick(2, D3)], [], managers, NOW);
+  const abbrs = (m: Manager[]) => m.map((x) => x.teams[0].abbr);
+  assert.deepEqual([abbrs(s.done), abbrs(s.notRedeemed), abbrs(s.unmatched), s.others], [["AAA"], ["BBB", "CCC"], ["DDD"], [D3]]);
+  assert.equal(s.done.length + s.notRedeemed.length + s.unmatched.length, managers.length);
 });
 
 test("status: past the use-by only an admin's unlock is still unused", () => {
@@ -405,15 +414,43 @@ test("the alert goes by the league data as storage has it now, not the copy the 
   assert.equal(w.posts().length, 2);
 });
 
-test("league data without teams posts nothing", async () => {
+test("league data without teams, or with no user on any, posts nothing, whether picking is open or closed", async () => {
   const data = smallLeague();
   data.teams = [{ ...data.teams[0], user: "" }];
   const w = world({ data });
-  assert.match(await w.run({ now: () => NOW }), /no team has a user in the league data/);
+  for (const now of [NOW, new Date("2027-09-25T00:00:00.000Z")]) {
+    assert.match(await w.run({ now: () => now }), /^Nothing was posted: the league data shows no user on any team\./);
+  }
+  assert.equal(w.posts().length, 0);
   const none = smallLeague();
   none.teams = [];
   fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${w.slug}.json`), JSON.stringify(none));
   const before = w.posts().length;
   assert.match(await w.run(), /Nothing was posted: couldn't read the league data/);
   assert.equal(w.posts().length, before);
+});
+
+// ---------- the commissioners' marks ----------
+
+const listed = async (activity: Row) => {
+  const w = world();
+  w.settings().activity = activity;
+  const { managers } = await w.deps.people(w.id, w.slug);
+  return managers.map((m) => m.teams[0].abbr);
+};
+
+test("a team a commissioner marked CPU has no manager; a mark that has ended, or is another year's, doesn't count", async () => {
+  const cpu = (over: Row) => listed({ season: 2027, admin: { cpu: [{ team: "LA", year: 2027, from: 0, ...over }] } });
+  assert.deepEqual(await cpu({}), ["CAR", "PIT"]);
+  assert.deepEqual(await cpu({ to: 0 }), ["CAR", "LA", "PIT"]);
+  assert.deepEqual(await cpu({ year: 2026 }), ["CAR", "LA", "PIT"]);
+});
+
+test("'Left the league' marks under the tracker's key: a renamed user, and a team's changed user", async () => {
+  const renamed = { season: 2027, admin: { names: { user2: "Lee" } }, leftLeague: { "2027": ["name:lee"] } };
+  assert.deepEqual(await listed(renamed), ["CAR", "PIT"]);
+  const changed = { season: 2027, admin: { changes: [{ team: "PIT", year: 2027, week: 0, name: "Newcomer" }] }, leftLeague: { "2027": ["name:newcomer"] } };
+  assert.deepEqual(await listed(changed), ["CAR", "LA"]);
+  assert.deepEqual(await listed({ season: 2027, leftLeague: { "2027": ["user1"] } }), ["LA", "PIT"]);
+  assert.deepEqual(await listed({ season: 2027, leftLeague: { "2026": ["user1"] } }), ["CAR", "LA", "PIT"]);
 });

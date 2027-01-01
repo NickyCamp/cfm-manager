@@ -36,10 +36,16 @@ export async function loadManagers(leagueId: string, slug: string, deps: Manager
     deps.members(leagueId).catch(why("the league's members")),
   ]);
   if (!data?.teams?.length) throw new Error("couldn't read the league data");
-  return {
-    managers: currentManagers(data.teams, members, (settings.activity ?? {}) as ActivityState, data.season.year),
-    season: seasonOk(data.season) ? data.season : null,
-  };
+  const st = (settings.activity ?? null) as ActivityState | null;
+  // the commissioners' marks, as the activity tracker reads them: a team marked CPU has no manager, and who "Left the league" this year
+  // (marked by the tracker's own key for them) isn't one
+  const { teamUserKey, userRunTeam } = await import("@/lib/discord/activity");
+  const left = new Set(st?.leftLeague?.[String(data.season.year)] ?? []);
+  const teams = data.teams.filter((t) => t.user && userRunTeam(st, data, t) && !(st && left.has(teamUserKey(st, data, t))));
+  const managers = currentManagers(teams, members, st ?? {}, data.season.year);
+  // no user on any team is a bad read, not a league where everyone has redeemed
+  if (!managers.length) throw new Error("the league data shows no user on any team");
+  return { managers, season: seasonOk(data.season) ? data.season : null };
 }
 
 /** `work`, or an error once `ms` has passed. */

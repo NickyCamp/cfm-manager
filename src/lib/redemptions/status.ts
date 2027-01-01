@@ -13,6 +13,9 @@ export type Manager = {
   teams: { abbr: string; name: string }[];
   /** null: no linked Discord account was found for them. */
   discordId: string | null;
+  /** They were tied to a site account. false: there is none with their EA name, or two Discord accounts claim it, so whether they have
+   *  redeemed can't be told (redeeming needs no EA name, only a linked Discord). */
+  matched: boolean;
 };
 
 /** The Activity tab's marks (ActivityState.stillHere and leftLeague): year -> old gamertag -> the one they play as now, and year -> who is out. */
@@ -34,7 +37,13 @@ export function currentManagers(teams: readonly Pick<Team, "abbr" | "city" | "na
   const abbrs = new Map([...byTag.values()].flatMap((v) => v.teams).map((t) => [t.abbr, t]));
   return payUsers(users, members, currentAccounts([...teams]), { left: marks.leftLeague?.[String(year)] })
     .filter((p) => p.here !== "left")
-    .map((p) => ({ user: p.name, teams: p.teams.map((a) => abbrs.get(a)!).sort((a, b) => a.abbr.localeCompare(b.abbr)), discordId: p.account?.discordId ?? null }))
+    .map((p) => {
+      const found = members.filter((m) => m.tags.some((t) => p.tags.includes(t)));
+      return {
+        user: p.name, teams: p.teams.map((a) => abbrs.get(a)!).sort((a, b) => a.abbr.localeCompare(b.abbr)), discordId: p.account?.discordId ?? null,
+        matched: Boolean(p.account) || (found.length > 0 && !found.some((m) => m.discordId)),
+      };
+    })
     .sort((a, b) => a.teams[0].abbr.localeCompare(b.teams[0].abbr));
 }
 
@@ -53,8 +62,15 @@ export type RedemptionStatus = {
   wheel: boolean;
   /** The Discord ids with a pick (a wheel: a reward) that isn't cancelled, oldest first. */
   redeemed: string[];
-  /** The managers with none. Always empty for a wheel: nobody picks there. */
+  // The four below are empty for a wheel: nobody picks there. Every manager is in exactly one of the first three.
+  /** The managers with a pick. */
+  done: Manager[];
+  /** The managers who have none. */
   notRedeemed: Manager[];
+  /** The managers it can't be told of (Manager.matched). */
+  unmatched: Manager[];
+  /** The Discord ids in `redeemed` that are no current manager's. */
+  others: string[];
   /** Who can still use something from this event, oldest pick first. */
   unused: Holder[];
 };
@@ -62,7 +78,7 @@ export type RedemptionStatus = {
 /** `season`: where the league stands, for a wheel whose week has passed before the cron has stamped the date. A draft has nothing. */
 export function redemptionStatus(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], managers: readonly Manager[], now: Date, season: SeasonNow | null = null): RedemptionStatus {
   const wheel = event.kind === "wheel";
-  const out: RedemptionStatus = { wheel, redeemed: [], notRedeemed: [], unused: [] };
+  const out: RedemptionStatus = { wheel, redeemed: [], done: [], notRedeemed: [], unmatched: [], others: [], unused: [] };
   if (!isPublished(event)) return out;
   const useBy = wheel ? asOfUseBy(event, season, now) : event.useBy;
   const own: UseBy = wheel ? { kind: "week", week: event.useByWeek!, ...(event.useBySeason == null ? {} : { season: event.useBySeason }) }
@@ -76,8 +92,9 @@ export function redemptionStatus(event: RedemptionEvent, picks: readonly Redempt
     if (items.length) out.unused.push({ discordUserId: p.discordUserId, items });
   }
   if (!wheel) {
-    const done = new Set(out.redeemed);
-    out.notRedeemed = managers.filter((m) => !m.discordId || !done.has(m.discordId));
+    const picked = new Set(out.redeemed), current = new Set(managers.flatMap((m) => m.discordId ?? []));
+    for (const m of managers) (!m.matched ? out.unmatched : m.discordId && picked.has(m.discordId) ? out.done : out.notRedeemed).push(m);
+    out.others = out.redeemed.filter((id) => !current.has(id));
   }
   return out;
 }

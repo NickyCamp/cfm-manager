@@ -8,7 +8,7 @@ import { discordWorld, smallLeague } from "./fixtures/discordWorld";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
-import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, redrawUsePosts, refreshGrantPost, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postDatePassed, postEvent, realPostDeps, redrawUsePosts, refreshGrantPost, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { queueCancelGate, queueTap, refreshQueueMessage, type QueueMsgDeps } from "../src/lib/discord/storeQueue";
 import { rowOf } from "../src/lib/store/queueDb";
 import { redrawStoreOthers } from "../src/lib/store/queueSite";
@@ -1231,7 +1231,7 @@ test("/redemptionupdate redraw and a cancel draw OTA posts again with exact numb
 
 // ---------- who hasn't redeemed, on the tracker ----------
 
-const manager = (abbr: string, user: string, discordId: string | null) => ({ user, teams: [{ abbr, name: `${abbr} Testers` }], discordId });
+const manager = (abbr: string, user: string, discordId: string | null, matched = true) => ({ user, teams: [{ abbr, name: `${abbr} Testers` }], discordId, matched });
 const MANAGERS = [manager("AAA", "first_user", ME), manager("BBB", "Second", "100000000000000002"), manager("CCC", "Third", null)];
 
 test("the tracker lists who hasn't redeemed under the picks, by team and gamertag without tags, and a pick takes them off", async () => {
@@ -1285,7 +1285,33 @@ test("the real posting reads the managers from the league data and the members' 
   s.db.tables.league_members = [{ league_id: s.id, user_id: "u1" }];
   s.db.tables.ea_connections = [{ id: 1, user_id: "u1", persona_name: "User1" }];
   s.db.users.push({ id: "u1", app_metadata: { discord_id: ME } });
-  await postEvent(s.id, EVENT, { ...realPostDeps(), serial: (_l, work) => work(), draw: async () => undefined });
+  await postEvent(s.id, EVENT, { ...realPostDeps(), serial: (_l, work) => work(), draw: async () => undefined, now: () => NOW });
   const tracker = s.discord.sent("POST", /C-track\/messages/)[0].body.content as string;
-  assert.match(tracker, /\*\*Not redeemed yet \(3\):\*\* CAR user1 · LA user2 · PIT user3$/);
+  // user1 is the only one with a site account here
+  assert.match(tracker, /\*\*Not redeemed yet \(1\):\*\* CAR user1\nCan't check: LA, PIT$/);
 });
+
+test("a team that can't be checked is listed on its own line of the tracker, not as not redeemed", async () => {
+  const w = world();
+  w.deps.managers = async () => [...MANAGERS, manager("DDD", "Fourth", null, false), manager("EEE", "Fifth", null, false)];
+  await w.publish();
+  assert.match(w.only("C-track").content, /\*\*Not redeemed yet \(3\):\*\* AAA first\\_user · BBB Second · CCC Third\nCan't check: DDD, EEE$/);
+  w.deps.managers = async () => [MANAGERS[0], manager("DDD", "Fourth", null, false)];
+  await w.pick();
+  assert.match(w.only("C-track").content, /\*\*Not redeemed yet \(0\):\*\* everyone who could be checked has redeemed\.\nCan't check: DDD$/);
+});
+
+for (const [how, managers] of [["fail", async () => { throw new Error("no league data"); }], ["never answer", () => new Promise<never>(() => {})]] as const) {
+  test(`the redraw for a passed date posts, but isn't done, when the managers ${how}`, async () => {
+    const w = world();
+    await w.publish();
+    w.deps.managers = managers;
+    w.deps.managersMs = 20;
+    w.deps.now = () => new Date("2027-01-09T00:00:00.000Z");
+    assert.equal(await postDatePassed(LEAGUE, EVENT, w.deps), false);
+    assert.match(w.only("C-track").content, /\*\*Not redeemed:\*\* couldn't be checked just now\./);
+    w.deps.managers = async () => MANAGERS;
+    assert.equal(await postDatePassed(LEAGUE, EVENT, w.deps), true);
+    assert.match(w.only("C-track").content, /picking has closed/);
+  });
+}
