@@ -427,3 +427,40 @@ for (const kind of KINDS) {
     assert.ok(tracker.includes(`Picking closes and unused items expire at ${WORDS[kind]}.`), tracker);
   });
 }
+
+// ---------- a refund asked in time and applied later ----------
+
+for (const kind of KINDS) {
+  /** One of the two units used before the advance, its refund asked then too. */
+  const asked = async () => {
+    const w = world(kind);
+    assert.equal((await w.pick()).ok, true);
+    assert.equal((await w.use()).ok, true);
+    assert.equal(await w.refundOpen(), true);
+    const apply = () => { w.later(); Object.assign(w.tables.redemption_uses[0], { status: "refunded", applied_at: w.now().toISOString() }); w.later(); };
+    return { ...w, apply };
+  };
+
+  test(`${kind}: a refund applied between the advance and the stamp comes back expired, and an admin can unlock it`, async () => {
+    const w = await asked();
+    w.advance();
+    w.apply();
+    assert.equal((await w.use()).ok, false);
+    w.later();
+    await w.cron();
+    w.later();
+    assert.equal((await w.use()).ok, false, "it counts as refunded before the use-by");
+    assert.equal((await w.unlock()).ok, true);
+    assert.equal((await w.use()).ok, true);
+  });
+
+  test(`${kind}: a refund applied after the stamp comes back usable, and only that unit`, async () => {
+    const w = await asked();
+    w.advance();
+    await w.cron();
+    w.apply();
+    w.later();
+    assert.equal((await w.use()).ok, true);
+    assert.equal((await w.use()).ok, false, "the unit that expired unused stays expired");
+  });
+}
