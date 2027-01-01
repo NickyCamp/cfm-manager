@@ -11,6 +11,7 @@ import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/h
 import { COMMANDS } from "../src/lib/discord/commands";
 import { currentManagers, redemptionStatus, type Manager } from "../src/lib/redemptions/status";
 import type { Member } from "../src/lib/activityPayouts/rules";
+import { eventPhase } from "../src/lib/redemptions/holdings";
 import type { GrantUse, Redemption, RedemptionEvent } from "../src/lib/redemptions/types";
 
 const NOW = new Date("2027-09-12T12:00:00.000Z");
@@ -216,15 +217,34 @@ test("a Super Bowl use-by that isn't stamped is said in words", async () => {
   assert.match(w.bodies()[0].content, /by the advance after the Super Bowl/);
 });
 
-test("an unstamped Super Bowl event: both messages say the advance and no date, even after the placeholder close date", async () => {
+test("an unstamped Super Bowl event, while picking is open: both messages say the advance and no date", async () => {
   const w = world({ event: { use_by: null, use_by_super_bowl: true } });
-  const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
-  assert.equal(w.posts().length, 2, reply);
+  await w.run();
+  assert.equal(w.posts().length, 2);
   const [unused, missing] = w.bodies();
   assert.match(unused.content, /Use them by the advance after the Super Bowl\. Anything unused expires then\./);
   assert.match(missing.content, /Redeem by the advance after the Super Bowl: `\/redeem pick`/);
   assert.doesNotMatch(unused.content + missing.content, /<t:/);
-  assert.doesNotMatch(reply, /picking has closed/);
+});
+
+test("an unstamped Super Bowl event past its stored close date: only the unused items, and the reply says picking has closed", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true } });
+  const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
+  assert.equal(w.posts().length, 1, reply);
+  assert.match(w.bodies()[0].content, /unused redeemed items[\s\S]*Use them by the advance after the Super Bowl\./);
+  assert.match(reply, /picking has closed, so nobody can redeem any more/);
+});
+
+test("the alert asks members to redeem exactly while eventPhase, the pick's own gate, says open", async () => {
+  const closes = Date.parse(CLOSES);
+  for (const over of [{}, { use_by: null, use_by_super_bowl: true }]) {
+    for (const at of [closes - 1, closes, closes + 1]) {
+      const w = world({ event: over });
+      await w.run({ now: () => new Date(at) });
+      const asked = w.bodies().some((b) => b.content.includes("Redeem by"));
+      assert.equal(asked, eventPhase(evt(), new Date(at)) === "open", `${JSON.stringify(over)} at ${new Date(at).toISOString()}`);
+    }
+  }
 });
 
 test("an unstamped Super Bowl event that hasn't opened asks nobody to redeem", async () => {
@@ -243,9 +263,6 @@ test("a stamped Super Bowl event: both messages show that moment, not the stored
   assert.doesNotMatch(unused.content + missing.content, /Super Bowl/);
   // once that moment has passed, nobody is asked
   assert.match(await w.run({ now: () => new Date("2027-10-02T00:00:00.000Z") }), /picking has closed/);
-  // and a stamped event's close date counts again
-  const shut = world({ event: { use_by_super_bowl: true, closes_at: "2027-09-10T00:00:00.000Z" } });
-  assert.match(await shut.run(), /picking has closed/);
 });
 
 const WHEEL = { kind: "wheel", use_by_week: 3, use_by_season: 2027, use_by: null, closes_at: "2027-09-01T00:00:00.000Z" };
