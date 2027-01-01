@@ -442,7 +442,7 @@ test("a sign-in that hangs is given up on", async () => {
   // every channel post and every request to the site is inside the league's time
   assert.equal(worker.match(/boundedPost\(token,/g)?.length, 1);
   assert.match(worker, /Math\.min\(POST_TIMEOUT_MS, clock\.left\(\)\)/);
-  assert.equal(worker.match(/signal: siteWait\(clock\) \}/g)?.length, 4);
+  assert.equal(worker.match(/signal: siteWait\(clock\) \}/g)?.length, 5);
   assert.match(worker, /timeLeft: clock\.left,/);
   assert.match(worker, /budgetMs: Math\.max\(0, Math\.min\(STEP_BUDGET_MS, clock\.left\(\)\)\)/);
 });

@@ -39,6 +39,7 @@ const nextConfig: NextConfig = {
     "/api/leagues/[slug]/discord/draft": [FONTS],
     "/api/leagues/[slug]/admin/draft": [FONTS],
     "/api/leagues/[slug]/discord/games": ALL_PICTURES,
+    "/api/leagues/[slug]/discord/frenzy": ALL_PICTURES, // the sync's call draws the free agents' cards
     "/api/leagues/[slug]/discord/activity": [FONTS], // the sync's activity call: the season charts and the #activity-payouts table
     "/api/leagues/[slug]/admin/activity-payouts": [FONTS], // a Pay, mark or amount change draws the #activity-payouts table again
     "/api/leagues/[slug]/admin": ALL_PICTURES,
