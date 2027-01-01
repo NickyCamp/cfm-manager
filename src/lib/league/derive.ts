@@ -129,12 +129,7 @@ export function seasonTotals(d: LeagueData, filter?: (l: StatLine) => boolean): 
   return out;
 }
 
-export function passerRating(t: Pick<Totals, "pa" | "pc" | "py" | "ptd" | "pint">) {
-  if (!t.pa) return 0;
-  const c = (x: number) => Math.max(0, Math.min(2.375, x));
-  const a = c((t.pc / t.pa - 0.3) * 5), b = c((t.py / t.pa - 3) * 0.25), cc = c((t.ptd / t.pa) * 20), dd = c(2.375 - (t.pint / t.pa) * 25);
-  return ((a + b + cc + dd) / 6) * 100;
-}
+export { passerRating } from "./passer";
 
 export type LeaderCat = { key: keyof Totals; label: string; min?: (t: Totals) => boolean };
 export const LEADER_CATS: LeaderCat[] = [

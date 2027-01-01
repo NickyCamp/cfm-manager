@@ -4,7 +4,8 @@
 // (saved with the card's layout, cardLayout.ts). Client-safe (the card builder previews with it).
 import { RATING_KEYS, RATING_LABEL, RATING_SHORT, type RatingKey } from "./ratings";
 import type { Player } from "./types";
-import { passerRating, type Totals } from "./derive";
+import { passerRating } from "./passer";
+import type { Totals } from "./derive"; // the type only: derive.ts itself must stay out of the browser
 
 const CORE: RatingKey[] = ["speedRating", "accelRating", "strengthRating"];
 
@@ -49,8 +50,9 @@ export const RATING_PICK_GROUPS: { label: string; keys: RatingKey[] }[] = [
   { label: "Special teams", keys: ["kickPowerRating", "kickAccRating", "kickRetRating", "longSnapRating"] },
 ];
 
-/** How many picked ratings a card shows (Nick: tall 9, horizontal 15). */
-export const backRatingMax = (horizontal?: boolean) => (horizontal ? 15 : 9);
+/** How many picked ratings a card shows (Nick: tall 12, horizontal 15). 12 is the longest default list, so starting
+ *  your own list from the default never drops a rating. */
+export const backRatingMax = (horizontal?: boolean) => (horizontal ? 15 : 12);
 
 export type CardStat = { abbr: string; label: string; value: number; core: boolean };
 
@@ -64,7 +66,7 @@ export function cardStats(p: Player): CardStat[] {
   return p.ratings ? ratingStats(p.ratings, defaultBackRatings(p.pos)) : [];
 }
 
-/** The ratings on this card's back: the picked ones (the first 9 tall, 15 horizontal), else the default `stats`. */
+/** The ratings on this card's back: the picked ones (the first 12 tall, 15 horizontal), else the default `stats`. */
 export function shownRatings(p: { stats: CardStat[]; ratings?: number[]; layout?: { horizontal: boolean; backRatings: RatingKey[] } }): CardStat[] {
   const picks = p.layout?.backRatings;
   if (!picks?.length || !p.ratings) return p.stats;
@@ -97,7 +99,7 @@ const passer = (t: Totals) => t.pa >= 50;
 
 /** Every season stat a card can show, all from the stat lines Madden exports (no blocking or return stats). */
 export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
-  { label: "General", stats: [count("gp", "GP", "Games played", (t) => t.gp), count("scrimTd", "TD", "Rushing + receiving TDs", (t) => t.rtd + t.rctd)] },
+  { label: "General", stats: [count("gp", "GP", "Games played", (t) => t.gp), count("scrimTd", "Tot TD", "Rushing + receiving TDs", (t) => t.rtd + t.rctd)] },
   { label: "Passing", stats: [
     count("passYds", "Pass yds", "Passing yards", (t) => t.py),
     count("passTd", "Pass TD", "Passing TDs", (t) => t.ptd),
@@ -131,7 +133,7 @@ export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
   { label: "Defense", stats: [
     count("tkl", "Tkl", "Tackles", (t) => t.tk),
     count("sacks", "Sacks", "Sacks", (t) => t.sk),
-    count("int", "INT", "Interceptions", (t) => t.int),
+    count("int", "Def INT", "Interceptions", (t) => t.int),
     count("pd", "PD", "Passes defended", (t) => t.pd),
     count("ff", "FF", "Forced fumbles", (t) => t.ff),
     count("fr", "FR", "Fumble recoveries", (t) => t.fr),
@@ -162,9 +164,9 @@ type Slot = { key: string; label: string };
 const slot = (key: string, label?: string): Slot => ({ key, label: label ?? SEASON_STATS.get(key)!.label });
 const GP = slot("gp");
 const PASSING = [GP, slot("passYds"), slot("passTd", "TD"), slot("passInt", "INT")];
-const RUSHING = [GP, slot("rushYds"), slot("ypc"), slot("scrimTd")];
+const RUSHING = [GP, slot("rushYds"), slot("ypc"), slot("scrimTd", "TD")];
 const CATCHING = [GP, slot("rec"), slot("recYds"), slot("recTd", "TD")];
-const COVERAGE = [GP, slot("tkl"), slot("int"), slot("pd")];
+const COVERAGE = [GP, slot("tkl"), slot("int", "INT"), slot("pd")];
 const FRONT = [GP, slot("tkl"), slot("sacks"), slot("ff")];
 const SLOTS: Record<string, Slot[]> = {
   QB: PASSING, HB: RUSHING, FB: RUSHING, WR: CATCHING, TE: CATCHING, CB: COVERAGE, S: COVERAGE, EDGE: FRONT, DT: FRONT, LB: FRONT,
@@ -174,6 +176,22 @@ const SLOTS: Record<string, Slot[]> = {
 /** A position's season slots. Linemen and long snappers have only games played (Madden exports no blocking stats). */
 export const defaultSeasonSlots = (pos: string): Slot[] => SLOTS[pos === "P" ? "P" : GROUP[pos] ?? ""] ?? [GP];
 export const MAX_SEASON_SLOTS = 4;
+
+/** The picks without any that would list a stat twice on a position's card: a pick another slot already shows goes
+ *  back to its slot's default (of two picks of one stat, the later). */
+export function uniqueSlotPicks(pos: string, picks: string[]): string[] {
+  const slots = defaultSeasonSlots(pos), out = [...picks];
+  const shows = (i: number) => out[i] || slots[i].key;
+  // dropping a pick brings its default back, which another pick may be showing: go again until nothing changes
+  for (let again = true; again;) {
+    again = false;
+    for (let i = slots.length - 1; i >= 0; i--) {
+      if (out[i] && slots.some((_, j) => j !== i && shows(j) === out[i])) { out[i] = ""; again = true; }
+    }
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out;
+}
 
 /** One player's season numbers, each with his rank among his position group (QBs among QBs, as on the dev tracker;
  *  1st = most, and stats where less is better aren't ranked; rates only count players with enough attempts). undefined

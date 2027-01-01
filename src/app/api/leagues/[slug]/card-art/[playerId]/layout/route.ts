@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { cardArtAccess } from "@/lib/cardArtStore";
 import { saveCardLayout } from "@/lib/cardLayoutStore";
 import { backPicksError, normalizeLayout } from "@/lib/league/cardLayout";
+import { uniqueSlotPicks } from "@/lib/league/cardStats";
 import { getLeagueData } from "@/lib/league/load";
 
 export const runtime = "nodejs";
@@ -24,7 +25,10 @@ export async function PUT(req: Request, ctx: Ctx) {
   const bad = body.reset ? null : backPicksError(body.layout);
   if (bad) return NextResponse.json({ error: bad }, { status: 400 });
   try {
-    await saveCardLayout(slug, id, body.reset ? null : normalizeLayout(body.layout));
+    const layout = body.reset ? null : normalizeLayout(body.layout);
+    // the position's defaults count too: a pick another slot already shows isn't saved
+    if (layout) layout.backStats = uniqueSlotPicks(p.pos, layout.backStats);
+    await saveCardLayout(slug, id, layout);
   } catch (e) {
     console.error("save card layout", slug, id, e);
     return NextResponse.json({ error: "Couldn't save the card layout. Try again." }, { status: 502 });

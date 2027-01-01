@@ -71,12 +71,13 @@ export const DEFAULT_LAYOUT: CardLayout = {
   backRatings: [], backStats: [],
 };
 
-// The most a horizontal card shows is what's kept: a tall card shows the first 9 and the rest stay saved.
+// The most a horizontal card shows is what's kept: a tall card shows the first 12 and the rest stay saved.
 const MAX_RATINGS = backRatingMax(true);
 const isRating = (k: unknown): k is RatingKey => (RATING_KEYS as readonly unknown[]).includes(k);
 const ratingPicks = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter(isRating))].slice(0, MAX_RATINGS) : []);
 const statPicks = (v: unknown) => {
-  const out = (Array.isArray(v) ? v.slice(0, MAX_SEASON_SLOTS) : []).map((k) => (typeof k === "string" && isSeasonStat(k) ? k : ""));
+  const out = (Array.isArray(v) ? v.slice(0, MAX_SEASON_SLOTS) : []).map((k) => (typeof k === "string" && isSeasonStat(k) ? k : ""))
+    .map((k, i, all) => (all.indexOf(k) === i ? k : "")); // a stat picked twice keeps its first slot
   while (out.length && !out[out.length - 1]) out.pop();
   return out;
 };

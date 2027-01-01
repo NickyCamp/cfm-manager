@@ -4,7 +4,8 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { RATING_PICK_GROUPS, backRatingMax, cardStats, defaultBackRatings, defaultSeasonSlots, seasonCardStats, seasonStatChoices, shownRatings, shownSeason, isSeasonStat } from "../src/lib/league/cardStats";
+import { RATING_PICK_GROUPS, backRatingMax, cardStats, defaultBackRatings, defaultSeasonSlots, seasonCardStats, seasonStatChoices, shownRatings, shownSeason, isSeasonStat, uniqueSlotPicks, SEASON_STAT_GROUPS } from "../src/lib/league/cardStats";
+import { readFileSync } from "node:fs";
 import { RATING_KEYS, RATING_SHORT, type RatingKey } from "../src/lib/league/ratings";
 import { DEFAULT_LAYOUT, backPicksError, isDefaultLayout, layoutDiff, normalizeLayout, type CardLayout } from "../src/lib/league/cardLayout";
 import { zeroTotals, type Totals } from "../src/lib/league/derive";
@@ -59,6 +60,8 @@ test("every position has its own default list after speed, acceleration and stre
     const keys = defaultBackRatings(pos);
     assert.equal(shorts(keys), `SPD ACC STR ${list}`, pos);
     assert.ok(keys.length <= 12, pos);
+    // a tall card's own list holds the whole default, so "Pick my own" never drops a rating
+    assert.ok(keys.length <= backRatingMax(false), pos);
     assert.equal(new Set(keys).size, keys.length, pos);
     const stats = cardStats(player({ pos }));
     assert.deepEqual(stats.map((s) => s.value), keys.map(value), pos);
@@ -109,11 +112,11 @@ test("the route's check names what's wrong with sent picks", () => {
 
 // ---------- which ratings show ----------
 
-test("a tall card shows the first nine picks and a horizontal card fifteen, in the picked order", () => {
+test("a tall card shows the first twelve picks and a horizontal card fifteen, in the picked order", () => {
   const p = player(), stats = cardStats(p), picks = [...FIFTEEN].reverse();
   const shown = (horizontal: boolean, backRatings = picks) => shownRatings({ stats, ratings: p.ratings, layout: { horizontal, backRatings } });
-  assert.deepEqual([backRatingMax(false), backRatingMax(true)], [9, 15]);
-  assert.deepEqual(shown(false).map((s) => s.value), picks.slice(0, 9).map(value));
+  assert.deepEqual([backRatingMax(false), backRatingMax(true)], [12, 15]);
+  assert.deepEqual(shown(false).map((s) => s.value), picks.slice(0, 12).map(value));
   assert.deepEqual(shown(true).map((s) => s.value), picks.map(value));
   // speed, acceleration and strength show only when picked
   assert.equal(shown(false, ["awareRating"]).map((s) => s.abbr).join(), "AWR");
@@ -282,15 +285,18 @@ test("the picker counts against the card's shape, dims the picks a tall card doe
   assert.match(none, /Pick my own/);
   assert.doesNotMatch(none, /cb-picks/);
   const seven = picker({ backRatings: RATING_KEYS.slice(0, 7) as RatingKey[] });
-  assert.match(seven, /7 of 9</);
+  assert.match(seven, /7 of 12</);
   const addButtons = (s: string) => [...s.matchAll(/<button type="button" class="chip"( disabled="")?>\+ /g)].map((m) => !!m[1]);
   assert.equal(addButtons(seven).length, RATING_KEYS.length - 7);
   assert.ok(addButtons(seven).every((d) => !d));
   assert.match(picker({ horizontal: true, backRatings: RATING_KEYS.slice(0, 7) as RatingKey[] }), /7 of 15</);
-  const twelve = picker({ backRatings: RATING_KEYS.slice(0, 12) as RatingKey[] });
-  assert.match(twelve, /9 of 9\. 3 more saved for the horizontal card\./);
-  assert.equal(twelve.match(/<li class="off">/g)!.length, 3);
-  assert.ok(addButtons(twelve).every(Boolean));
+  const full = picker({ backRatings: RATING_KEYS.slice(0, 12) as RatingKey[] });
+  assert.match(full, /12 of 12</);
+  assert.ok(addButtons(full).every(Boolean));
+  const over = picker({ backRatings: FIFTEEN });
+  assert.match(over, /12 of 12\. 3 more saved for the horizontal card\./);
+  assert.equal(over.match(/<li class="off">/g)!.length, 3);
+  assert.ok(addButtons(over).every(Boolean));
   assert.ok(addButtons(picker({ horizontal: true, backRatings: FIFTEEN })).every(Boolean));
   assert.match(picker({}, false), /back shows only GP 0/);
   assert.doesNotMatch(none, /back shows only GP 0/);
@@ -315,6 +321,70 @@ test("a stat another slot already shows can't be picked again, and moving and sw
   assert.deepEqual(swapSlot(["drops"], 1, "yac", 4), ["drops", "yac"]);
 });
 
+// ---------- one stat, one slot ----------
+
+const slotsOf = (backStats: string[]) => html(React.createElement(CardBackPicker, { layout: { ...DEFAULT_LAYOUT, backStats }, pos: "WR", ratings: RATINGS, played: true, onChange: () => {} }))
+  .split('<label class="cb-slot">').slice(1).map((s) => /<option value=""( disabled="")?/.exec(s)![1] !== undefined);
+
+test("a slot can't go back to its default while another slot shows that stat", () => {
+  // slot 3 was swapped to YAC and slot 2 took Rec yds: slot 3's Default (Rec yds) would list it twice
+  assert.deepEqual(slotsOf(["", "recYds", "yac"]), [false, false, true, false]);
+  assert.deepEqual(slotsOf(["", "yac"]), [false, false, false, false]);
+  assert.deepEqual(slotsOf([]), [false, false, false, false]);
+});
+
+test("saved slot picks never list a stat twice", () => {
+  assert.deepEqual(normalizeLayout({ backStats: ["yac", "drops", "yac", "drops"] }).backStats, ["yac", "drops"]);
+  assert.deepEqual(uniqueSlotPicks("WR", ["", "recYds"]), []); // slot 3 already shows Rec yds by default
+  assert.deepEqual(uniqueSlotPicks("WR", ["", "recYds", "yac"]), ["", "recYds", "yac"]); // not once slot 3 moved
+  assert.deepEqual(uniqueSlotPicks("WR", ["", "recYds", "rec"]), ["", "recYds", "rec"]); // two slots traded places
+  assert.deepEqual(uniqueSlotPicks("WR", ["", "yac", "yac"]), ["", "yac"]);
+  // dropping one pick brings back a default that another pick was showing
+  assert.deepEqual(uniqueSlotPicks("WR", ["", "recTd", "rec"]), []);
+  assert.deepEqual(uniqueSlotPicks("LT", ["tkl"]), ["tkl"]);
+});
+
+test("the route drops a pick that another slot already shows", async () => {
+  const w = await world();
+  w.signIn("me");
+  assert.equal((await w.put({ layout: { backStats: ["", "recYds", "", "yac"] } })).status, 200);
+  assert.deepEqual(w.saved(), { 101: { backStats: ["", "", "", "yac"] } });
+});
+
+test("no two stats on a card read the same", () => {
+  const all = SEASON_STAT_GROUPS.flatMap((g) => g.stats);
+  assert.equal(new Set(all.map((s) => s.label)).size, all.length);
+  // a position's short labels ("TD", "INT") are never another stat's label either
+  for (const pos of Object.keys(DEFAULTS)) {
+    const slots = defaultSeasonSlots(pos);
+    for (const slot of slots) for (const s of all) if (s.key !== slot.key) assert.notEqual(s.label, slot.label, `${pos} ${slot.key} ${s.key}`);
+  }
+  const { all: totals, posOf } = league([[1, "WR", { rctd: 3, rtd: 1, int: 1 }], [2, "QB", { pint: 4, int: 1 }]]);
+  const shown = (id: number, pos: string, picks: string[]) => {
+    const p = player({ id, pos });
+    return shownSeason({ items: seasonCardStats(p, totals, posOf), choices: seasonStatChoices(p, totals, posOf) }, picks).map((i) => i.label);
+  };
+  assert.deepEqual(shown(1, "WR", ["scrimTd", "int"]), ["Tot TD", "Def INT", "Rec yds", "TD"]);
+  assert.deepEqual(shown(2, "QB", ["int"]), ["Def INT", "Pass yds", "TD", "INT"]);
+});
+
+// ---------- the browser bundle ----------
+
+test("nothing the card back loads in the browser reaches the server-only contract data", () => {
+  const seen = new Set<string>();
+  const walk = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    // runtime imports only: "import type" is erased
+    for (const [, type, from] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s+(type\s+)?[^;]*?from\s+"(\.[^"]+)"/gm)) {
+      if (!type) walk(new URL(`${from}.ts`, new URL(file, "file:///")).pathname.slice(1));
+    }
+  };
+  for (const f of ["src/lib/league/cardStats.ts", "src/lib/league/cardLayout.ts"]) walk(f);
+  assert.ok(seen.has("src/lib/league/passer.ts"), [...seen].join());
+  assert.ok(![...seen].some((f) => /derive|projection|realContracts/.test(f)), [...seen].join());
+});
+
 // ---------- Discord ----------
 
 type El = React.ReactElement<{ children?: React.ReactNode }>;
@@ -324,10 +394,10 @@ test("Discord's back draws the same picks", () => {
   const drawn = text(cardBackNode(card({ layout: picked() })));
   for (const want of ["TGH", String(value("toughRating")), "KR", "YAC", "412"]) assert.ok(drawn.includes(want), want);
   for (const not of ["SPD", "CTH", "Rec"]) assert.ok(!drawn.includes(not), not);
-  // tall: nine of fifteen; horizontal: all of them
+  // tall: twelve of fifteen; horizontal: all of them
   const tags = FIFTEEN.map((k) => RATING_SHORT[k]);
   const count = (horizontal: boolean) => text(cardBackNode(card({ layout: picked({ backRatings: FIFTEEN, horizontal }) }))).filter((t) => tags.includes(t)).length;
-  assert.equal(count(false), 9);
+  assert.equal(count(false), 12);
   assert.equal(count(true), 15);
 });
 

@@ -86,7 +86,7 @@ export function CardBackPicker({ layout, pos, ratings, played, onChange }: Props
           <label key={i} className="cb-slot">
             <span>Slot {i + 1}</span>
             <select value={layout.backStats[i] || ""} onChange={(e) => onChange({ backStats: swapSlot(layout.backStats, i, e.target.value, slots.length) })}>
-              <option value="">Default ({s.label})</option>
+              <option value="" disabled={used.has(s.key)}>Default ({s.label})</option>
               {SEASON_STAT_GROUPS.map((g) => (
                 <optgroup key={g.label} label={g.label}>
                   {g.stats.filter((st) => st.key !== s.key).map((st) => <option key={st.key} value={st.key} disabled={used.has(st.key)}>{st.name}</option>)}
