@@ -309,7 +309,7 @@ function draftTieWinner(T: Map<number, Club>, group: Club[], divOrder: Map<strin
   return { c: g.sort(byName)[0], story: [{ label: "Coin toss (alphabetical stand-in)" }] as Step[] };
 }
 
-export type DraftSlot = { c: Club; why: string; group: number; tiedGroup: number }; // tiedGroup: id of the same-record block (rotates in later rounds)
+export type DraftSlot = { c: Club; why: string; group: number; tiedGroup: number }; // tiedGroup: id of the same-record block (every round uses round 1's order inside it, as Madden does)
 export const DRAFT_GROUP: Record<number, string> = {
   1: "Non-playoff", 2: "Lost in the Wild Card round", 3: "Lost in the Divisional round", 4: "Lost in the Conference Championship",
   5: "Lost the Super Bowl", 6: "Super Bowl champion",
@@ -377,15 +377,19 @@ export function draftOrder(d: LeagueData) {
   return { slots, sos, realPlayoffs, pic };
 }
 
-/** Round r's order: clubs tied on record rotate (the top of each tied block moves to the bottom each round). */
+/**
+ * Round r's order. Madden keeps round 1's order in every round: clubs tied on record do not rotate between rounds
+ * (checked against Madden, 2027-01-01: every pick of the 2029 draft is round-1 spot + 32 x (r - 1)). So the order is the
+ * same for every r; r is kept so callers don't change. `tied` is true when the slot's tiedGroup block has more than one club.
+ */
 export function roundOrder(slots: DraftSlot[], r: number) {
+  void r;
   const out: (DraftSlot & { tied: boolean })[] = [];
   for (let i = 0; i < slots.length;) {
     let j = i;
     while (j < slots.length && slots[j].tiedGroup === slots[i].tiedGroup) j++;
     const seg = slots.slice(i, j);
-    const shift = seg.length > 1 ? (r - 1) % seg.length : 0;
-    for (const x of [...seg.slice(shift), ...seg.slice(0, shift)]) out.push({ ...x, tied: seg.length > 1 });
+    for (const x of seg) out.push({ ...x, tied: seg.length > 1 });
     i = j;
   }
   return out;

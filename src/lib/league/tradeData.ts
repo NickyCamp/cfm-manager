@@ -129,7 +129,7 @@ export type TradeData = ReturnType<typeof buildTradeData>;
 /**
  * Each team's spot in each round of the next draft: the same order as the league's Draft page
  * (playoffs.ts draftOrder: NFL rules, strength of schedule and tiebreakers; teams tied on record
- * rotate from round to round). Nick, 2026-11-17: the trade tool had the Titans 9th while the Draft
+ * keep round 1's order in every round, as Madden does). Nick, 2026-11-17: the trade tool had the Titans 9th while the Draft
  * page (and Madden) had them 8th; it used its own simpler order before. final = the Super Bowl has been
  * played. Once the draft has happened and no games are played yet, everyone sits mid-round.
  */

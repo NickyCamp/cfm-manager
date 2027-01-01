@@ -30,7 +30,7 @@ export type TradePlayer = {
 export type TradeTeam = {
   id: number; abbr: string; name: string; primary: string; conf?: string; active: number; committed: number[]; cap: number[];
   slot: number;      // 1st-round spot in the next draft (1 = first pick)
-  slots: number[];   // spot in each round (index = round 1-7): teams tied on record rotate between rounds
+  slots: number[];   // spot in each round (index = round 1-7): every round follows round 1's order, as Madden does
   /** No league cap to go by: space isn't known (capRows reads 0 and says so). */
   capUnknown?: boolean;
   /** EA sent no standings row, so the cap was borrowed from the other teams and the spend added up from contracts. */

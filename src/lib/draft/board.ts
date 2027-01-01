@@ -1,8 +1,8 @@
 // Every pick of the draft in order, with who holds it, their user and whether it is skipped: what #draftskips draws and
 // the admin panel's Draft tab lists. Pure.
 //
-// The order: EA's export has no pick list, so it is worked out from the standings (playoffs.ts), the NFL's way: teams tied on
-// record rotate within their tie each round. Owners are the pick tracker's (picks.ts: trades logged on the site) until an admin saves the
+// The order: EA's export has no pick list, so it is worked out from the standings (playoffs.ts). Teams tied on record keep round 1's
+// order in every round, as Madden does. Owners are the pick tracker's (picks.ts: trades logged on the site) until an admin saves the
 // order as checked; from then on the saved owners are used (state.ts Verified).
 import { teamUserName, userRunTeam, type ActivityState } from "../discord/activity";
 import { pickId, PICK_ROUNDS, type PickLedger } from "../league/picks";
