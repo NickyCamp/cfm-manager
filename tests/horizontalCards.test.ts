@@ -395,7 +395,8 @@ test("the longest backs fit: fifteen picked ratings horizontal, and a tall back 
   const abilities = ["Inside Deadeye", "Sideline Deadeye", "Gunslinger", "Protected", "Fearless", "Gambit"].map((title) => ({ title, tier: "Gold" }));
   const season = { year: 2027, items: ["GP", "Pass yds", "TD", "INT"].map((label) => ({ label, value: "1,342", rank: "T-39th" })) };
   const full = (layout: CardLayout, stats = RATING_KEYS.slice(0, 12)) =>
-    card({ layout, ratings, abilities, season, stats: stats.map(stat), ...(layout.stockFrame ? { frameArt: ART } : {}) });
+    // the gold border (dev 2) is a little deeper than the ruby one: the tighter fit
+    card({ dev: 2, layout, ratings, abilities, season, stats: stats.map(stat), ...(layout.stockFrame ? { frameArt: ART } : {}) });
   const amber = { stockFrame: "golden-amber", frameInset: 10 };
   const picks = RATING_KEYS.slice(0, 15) as CardLayout["backRatings"];
   const cases: [string, PlayerCardProps][] = [
