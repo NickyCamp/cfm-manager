@@ -9,6 +9,7 @@ import { grantUseDb, loadEvents, loadWaitingWeekEvents, redemptionDb, redemption
 import { eventPhase } from "../src/lib/redemptions/holdings";
 import { unlockItem } from "../src/lib/redemptions/unlock";
 import { useGrant, type UseGrantInput } from "../src/lib/redemptions/use";
+import { seasonNow, seasonNowOf } from "../src/lib/redemptions/seasonNow";
 import type { SeasonNow } from "../src/lib/redemptions/wheel";
 import { infoLines, trackerLines } from "../src/lib/discord/redemptionTracker";
 import type { PostDeps } from "../src/lib/discord/redemptionTracker";
@@ -274,6 +275,37 @@ test("changing a live event to a week the league has already advanced out of is 
   const refused = await updateEvent(w.db, SPECIAL, { title: "Draft Day", opensAt: "2026-12-01T00:00:00.000Z", deadline: { kind: "week", week: 8 } }, ADMIN, undefined, { now: w.now(), season: w.season });
   assert.ok(!refused.ok && /already advanced out of Week 8/.test(refused.error), JSON.stringify(refused));
   assert.equal(w.row().use_by_super_bowl, true);
+});
+
+// ---------- a league read that never answers ----------
+
+const never = () => new Promise<never>(() => {});
+
+for (const [stuck, reads] of [["data file", { slugOf: async () => "test", data: never, ms: 20 }], ["league lookup", { slugOf: never, data: never, ms: 20 }]] as const) {
+  test(`a hung ${stuck} read counts as failed: the use and the pick are refused, and the member's lock is let go`, { timeout: 5_000 }, async () => {
+    const w = world("superBowl");
+    assert.equal((await w.pick()).ok, true);
+    const hung = () => seasonNowOf(LEAGUE, reads);
+    const use = await w.use({ freshSeason: hung });
+    assert.ok(!use.ok && use.code === "unavailable", JSON.stringify(use));
+    assert.equal(w.uses(), 0);
+    const pick = await redeem(w.db, w.now(), { discordId: YOU, eventId: SPECIAL, optionId: SPECIAL_OPTION }, hung);
+    assert.ok(!pick.ok && pick.code === "unavailable", JSON.stringify(pick));
+    // the lock went back: the next try is taken, not "busy"
+    assert.equal((await w.use()).ok, true);
+  });
+}
+
+test("a hung read by slug comes back as unread, within the limit", { timeout: 5_000 }, async () => {
+  assert.equal(await seasonNow("test", { data: never, ms: 20 }), null);
+});
+
+test("a hung read in the cron leaves that stamp for the next run and gets on with the rest", { timeout: 5_000 }, async () => {
+  const w = world("superBowl");
+  w.advance();
+  await redemptionCron({ deadline: w.now().getTime() + 60_000 }, { ...w.cronDeps, data: never, readMs: 20 });
+  assert.equal(w.row().use_by, null);
+  assert.ok(w.logs.some((l) => /Super Bowl dates of test failed: reading the league data took too long/.test(l)), w.logs.join("\n"));
 });
 
 // ---------- making and posting ----------

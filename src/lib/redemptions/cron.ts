@@ -22,7 +22,8 @@ import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/
 import { inventoryOrDefault } from "./inventoryDb";
 import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, loadWaitingWeekEvents, redemptionPostDb, saveSuperBowlStep, stampWeekEvent } from "./db";
 import { superBowlPlan } from "./superBowl";
-import { seasonNow } from "./seasonNow";
+import { within } from "./managers";
+import { seasonNow, SEASON_READ_MS } from "./seasonNow";
 import { weekPassed, type SeasonNow } from "./wheel";
 import { loadWaitingWheels, stampWheel } from "./wheelDb";
 
@@ -36,6 +37,8 @@ export type CronDeps = {
   data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null; season?: { year: number; stage: number; week?: number } } | null>;
   /** Where the league stands, for a wheel's use-by week: read without dropping the copy the pages use. Left out: seasonNow. */
   season?(slug: string): Promise<SeasonNow | null>;
+  /** The longest a Super Bowl stamp waits for a league's data. Left out: SEASON_READ_MS. */
+  readMs?: number;
   posts: PostDeps;
   now(): Date;
   log(message: string): void;
@@ -110,7 +113,8 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption Super Bowl dates: out of time; the rest is done next run"); break; }
     try {
-      const data = await deps.data(league.slug);
+      // a read that never answers must not hold up the other leagues' stamps
+      const data = await within(deps.readMs ?? SEASON_READ_MS, "reading the league data", deps.data(league.slug));
       // logged every run: an event that is never stamped never expires
       if (!data) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data couldn't be read; its events are checked next run`); continue; }
       for (const e of byLeague.get(league.id)!) {
