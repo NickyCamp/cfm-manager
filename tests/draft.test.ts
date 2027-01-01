@@ -1513,12 +1513,18 @@ test("something changed while a run was going is picked up by the same run", asy
 const bare = (w: World, state = {}) => buildBoard(w.data, { year: 2029, ledger: { picks: w.trades } as never, state, activity: null });
 const span = (b: ReturnType<typeof bare>, from: number, to: number) => b.rounds.map((r) => r.slice(from, to).map((x) => x.orig.abbr).join(" "));
 
-test("rounds 2 to 7 rotate a tie of two", () => {
-  assert.deepEqual(span(bare(draftWorld()), 0, 2), ["NO SEA", "SEA NO", "NO SEA", "SEA NO", "NO SEA", "SEA NO", "NO SEA"]);
+test("a tie of two and a tie of three keep round 1's order in all 7 rounds (Madden does not rotate ties)", () => {
+  assert.deepEqual(span(bare(draftWorld()), 0, 2), ["NO SEA", "NO SEA", "NO SEA", "NO SEA", "NO SEA", "NO SEA", "NO SEA"]);
+  assert.deepEqual(span(bare(draftWorld()), 3, 6), ["ARI PIT PHI", "ARI PIT PHI", "ARI PIT PHI", "ARI PIT PHI", "ARI PIT PHI", "ARI PIT PHI", "ARI PIT PHI"]);
 });
 
-test("rounds 2 to 7 rotate a tie of three", () => {
-  assert.deepEqual(span(bare(draftWorld()), 3, 6), ["ARI PIT PHI", "PIT PHI ARI", "PHI ARI PIT", "ARI PIT PHI", "PIT PHI ARI", "PHI ARI PIT", "ARI PIT PHI"]);
+test("every team's pick in round r is its round-1 pick + 32 x (r - 1)", () => {
+  const b = bare(draftWorld());
+  const first = new Map(b.rounds[0].map((x) => [x.orig.id, x.pick]));
+  assert.equal(first.size, 32);
+  b.rounds.forEach((r, i) => {
+    for (const x of r) assert.equal(x.pick, first.get(x.orig.id)! + 32 * i);
+  });
 });
 
 test("an untied pick keeps its place, every team picks once a round and overall numbers run on", () => {
@@ -1533,10 +1539,10 @@ test("an untied pick keeps its place, every team picks once a round and overall 
 
 test("a traded pick follows its team's place in that round", () => {
   const w = draftWorld();
-  trade(w, 2, 29, 1); // ARI's second: third of the tied three in round 2
+  trade(w, 2, 29, 1); // ARI's second: ARI's place in the tied three (spot 4 of round 2 as in round 1)
   const b = bare(w);
-  assert.deepEqual([b.rounds[1][5].orig.abbr, b.rounds[1][5].owner.abbr, b.rounds[1][5].pick], ["ARI", "BUF", 38]);
-  assert.equal(b.rounds[2][4].owner.abbr, "ARI");
+  assert.deepEqual([b.rounds[1][3].orig.abbr, b.rounds[1][3].owner.abbr, b.rounds[1][3].pick], ["ARI", "BUF", 36]);
+  assert.equal(b.rounds[2][3].owner.abbr, "ARI");
 });
 
 test("the #draftskips board and the Draft tab use the Draft page's order in every round", async () => {
