@@ -166,6 +166,16 @@ for (const kind of KINDS) {
     assert.equal(w.uses(), 0);
   });
 
+  test(`${kind}: a failed fresh read refuses the use, whatever the cached copy says`, async () => {
+    const w = world(kind);
+    assert.equal((await w.pick()).ok, true);
+    const cached = w.league.season;
+    w.advance();
+    const use = await w.use({ season: cached, freshSeason: async () => null });
+    assert.ok(!use.ok && use.code === "unavailable" && /Nothing was used/.test(use.error), !use.ok ? use.error : "accepted");
+    assert.equal(w.uses(), 0);
+  });
+
   test(`${kind}: refunds can be asked before the advance, not between it and the stamp, nor after`, async () => {
     const w = world(kind);
     assert.equal(await w.refundOpen(), true);

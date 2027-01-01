@@ -74,7 +74,7 @@ export type UseGrantInput = GrantRequest & {
    *  goes by the stamped date alone, and nothing of a special event with an advance deadline is used. */
   season?: SeasonNow | null;
   /** The same read from storage now, asked only for a special event with an advance deadline, so a cached copy doesn't let a use through
-   *  after the advance. null or left out: `season` decides. */
+   *  after the advance. Its answer alone decides then: null refuses the use. Left out: `season` decides. */
   freshSeason?: () => Promise<SeasonNow | null>;
   /** Reads the store's catalog, asked only for a wheel that follows the store's OTA caps (storeCaps.ts). null, a throw or left out: it
    *  couldn't be read, and no OTA of such a wheel is used. */
@@ -110,7 +110,8 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (!pick || !option) return fail("not_held", "You don't hold that item. Reload the page.");
       const at = now();
       // a wheel's week, or a special event's advance, can be over before the cron has stamped the date (wheel.ts asOfUseBy)
-      const season = (hasAdvance(event) && event.useBy == null ? await input.freshSeason?.() : null) ?? input.season ?? null;
+      // the fresh read alone decides where it is asked for: a cached copy from before the advance must not stand in for one that failed
+      const season = hasAdvance(event) && event.useBy == null && input.freshSeason ? await input.freshSeason() : input.season ?? null;
       if (hasAdvance(event) && weekHeld(event, season, at) === "unknown") {
         return fail("unavailable", `Couldn't read the league data, which says whether ${advanceWords(event)} has happened. Nothing was used. Try again in a minute.`);
       }
