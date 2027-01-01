@@ -84,6 +84,7 @@ type SeasonStat = {
   value: (t: Totals) => number;               // what's ranked
   text?: (t: Totals) => string;               // what's shown (default: the value)
   qualifies?: (t: Totals) => boolean;         // rates: enough attempts to be ranked
+  unranked?: boolean;                         // less is better: the number only, no "1st" for the most
 };
 
 const n = (v: number) => v.toLocaleString("en-US");
@@ -91,6 +92,7 @@ const per = (a: number, b: number) => (b ? a / b : 0);
 const count = (key: string, label: string, name: string, value: (t: Totals) => number): SeasonStat => ({ key, label, name, value });
 const rate = (key: string, label: string, name: string, value: (t: Totals) => number, qualifies: (t: Totals) => boolean, suffix = ""): SeasonStat =>
   ({ key, label, name, value, qualifies, text: (t) => value(t).toFixed(1) + suffix });
+const bad = (key: string, label: string, name: string, value: (t: Totals) => number): SeasonStat => ({ key, label, name, value, unranked: true });
 const passer = (t: Totals) => t.pa >= 50;
 
 /** Every season stat a card can show, all from the stat lines Madden exports (no blocking or return stats). */
@@ -99,14 +101,14 @@ export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
   { label: "Passing", stats: [
     count("passYds", "Pass yds", "Passing yards", (t) => t.py),
     count("passTd", "Pass TD", "Passing TDs", (t) => t.ptd),
-    count("passInt", "INT thr", "Interceptions thrown", (t) => t.pint),
+    bad("passInt", "INT thr", "Interceptions thrown", (t) => t.pint),
     rate("compPct", "Comp%", "Completion %", (t) => per(t.pc, t.pa) * 100, passer, "%"),
     count("passComp", "Comp", "Completions", (t) => t.pc),
     count("passAtt", "Att", "Pass attempts", (t) => t.pa),
     rate("ypa", "Yds/att", "Yards per attempt", (t) => per(t.py, t.pa), passer),
     rate("passerRating", "Rating", "Passer rating", passerRating, passer),
     count("passLong", "Long pass", "Longest pass", (t) => t.plng),
-    count("sacked", "Sacked", "Times sacked", (t) => t.psk),
+    bad("sacked", "Sacked", "Times sacked", (t) => t.psk),
   ] },
   { label: "Rushing", stats: [
     count("rushYds", "Rush yds", "Rushing yards", (t) => t.ry),
@@ -115,7 +117,7 @@ export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
     count("rushTd", "Rush TD", "Rushing TDs", (t) => t.rtd),
     count("rushLong", "Long run", "Longest run", (t) => t.rlng),
     count("brokenTkl", "Brk tkl", "Broken tackles", (t) => t.rbt),
-    count("fumbles", "Fumbles", "Fumbles", (t) => t.rfum),
+    bad("fumbles", "Fumbles", "Fumbles", (t) => t.rfum),
   ] },
   { label: "Receiving", stats: [
     count("rec", "Rec", "Receptions", (t) => t.rc),
@@ -123,7 +125,7 @@ export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
     count("recTd", "Rec TD", "Receiving TDs", (t) => t.rctd),
     rate("ypr", "Yds/rec", "Yards per catch", (t) => per(t.rcy, t.rc), (t) => t.rc >= 20),
     count("yac", "YAC", "Yards after catch", (t) => t.rcyac),
-    count("drops", "Drops", "Drops", (t) => t.rcdrop),
+    bad("drops", "Drops", "Drops", (t) => t.rcdrop),
     count("recLong", "Long rec", "Longest catch", (t) => t.rclng),
   ] },
   { label: "Defense", stats: [
@@ -148,8 +150,8 @@ export const SEASON_STAT_GROUPS: { label: string; stats: SeasonStat[] }[] = [
     rate("netAvg", "Net avg", "Net punting average", (t) => per(t.pntnet, t.pnt), (t) => t.pnt >= 15),
     count("in20", "In 20", "Punts inside the 20", (t) => t.pnt20),
     count("puntLong", "Long punt", "Longest punt", (t) => t.pntlng),
-    count("touchbacks", "TB", "Punt touchbacks", (t) => t.pnttb),
-    count("puntsBlocked", "Blocked", "Punts blocked", (t) => t.pntblk),
+    bad("touchbacks", "TB", "Punt touchbacks", (t) => t.pnttb),
+    bad("puntsBlocked", "Blocked", "Punts blocked", (t) => t.pntblk),
   ] },
 ];
 const SEASON_STATS = new Map(SEASON_STAT_GROUPS.flatMap((g) => g.stats).map((s) => [s.key, s]));
@@ -174,7 +176,8 @@ export const defaultSeasonSlots = (pos: string): Slot[] => SLOTS[pos === "P" ? "
 export const MAX_SEASON_SLOTS = 4;
 
 /** One player's season numbers, each with his rank among his position group (QBs among QBs, as on the dev tracker;
- *  1st = most; rates only count players with enough attempts). undefined before he has played. posOf: player id → position. */
+ *  1st = most, and stats where less is better aren't ranked; rates only count players with enough attempts). undefined
+ *  before he has played. posOf: player id → position. */
 function statItems(p: Player, all: Map<number, Totals>, posOf: Map<number, string>) {
   const t = all.get(p.id);
   if (!t || !t.gp) return undefined;
@@ -185,7 +188,7 @@ function statItems(p: Player, all: Map<number, Totals>, posOf: Map<number, strin
     const mine = s.value(t), value = s.text ? s.text(t) : n(mine);
     const item = { label: label ?? s.label, value };
     const qualifies = s.qualifies ?? (() => true);
-    if (key === "gp" || !(mine > 0) || !qualifies(t)) return item;
+    if (key === "gp" || s.unranked || !(mine > 0) || !qualifies(t)) return item;
     const better = rows.filter((x) => qualifies(x) && s.value(x) > mine).length;
     const tied = rows.filter((x) => qualifies(x) && s.value(x) === mine).length > 1;
     return { ...item, rank: `${tied ? "T-" : ""}${ordinal(better + 1)}` };

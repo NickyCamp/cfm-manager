@@ -135,7 +135,7 @@ function league(rows: [number, string, Partial<Totals>][]) {
 test("the default season slots per position are unchanged", () => {
   const t: Partial<Totals> = { pa: 100, pc: 60, py: 1234, ptd: 9, pint: 4, ra: 60, ry: 300, rtd: 2, rc: 30, rcy: 400, rctd: 3, tk: 40, sk: 5, int: 2, ff: 1, pd: 6, fgm: 20, fga: 24, fglng: 52, xpm: 30, xpa: 31, pnt: 40, pnty: 1800, pnt20: 12 };
   const line = (pos: string) => { const { all, posOf } = league([[1, pos, t]]); return seasonCardStats(player({ pos }), all, posOf).map((i) => `${i.label}=${i.value}${i.rank ? `:${i.rank}` : ""}`).join(" "); };
-  assert.equal(line("QB"), "GP=10 Pass yds=1,234:1st TD=9:1st INT=4:1st");
+  assert.equal(line("QB"), "GP=10 Pass yds=1,234:1st TD=9:1st INT=4"); // throwing the most isn't a "1st"
   assert.equal(line("HB"), "GP=10 Rush yds=300:1st YPC=5.0:1st TD=5:1st");
   assert.equal(line("FB"), line("HB"));
   assert.equal(line("WR"), "GP=10 Rec=30:1st Rec yds=400:1st TD=3:1st");
@@ -163,6 +163,22 @@ test("a swapped slot shows the picked stat with his rank at his position, and th
   assert.deepEqual(shownSeason(season), season.items);
   assert.deepEqual(shownSeason(season, ["tkl"])[0], { label: "Tkl", value: "0" }); // a zero is never ranked
   assert.deepEqual(season.choices.gp, { label: "GP", value: "10" });
+});
+
+test("stats where less is better show the number with no rank", () => {
+  const { all, posOf } = league([
+    [1, "QB", { pint: 20, psk: 40, rfum: 5, rcdrop: 9, pnttb: 6, pntblk: 2, int: 3 }],
+    [2, "QB", { pint: 2, psk: 4, rfum: 1, rcdrop: 1, pnttb: 1, pntblk: 1, int: 1 }],
+  ]);
+  const bad = ["passInt", "sacked", "fumbles", "drops", "touchbacks", "puntsBlocked"];
+  for (const id of [1, 2]) {
+    const choices = seasonStatChoices(player({ id, pos: "QB" }), all, posOf);
+    for (const key of bad) assert.equal(choices[key].rank, undefined, `${key} ${id}`);
+    assert.ok(Number(choices.passInt.value) > 0);
+  }
+  // interceptions made are still ranked, and so is the default QB slot's neighbor
+  assert.equal(seasonStatChoices(player({ id: 1, pos: "QB" }), all, posOf).int.rank, "1st");
+  assert.deepEqual(seasonCardStats(player({ id: 1, pos: "QB" }), all, posOf)[3], { label: "INT", value: "20" });
 });
 
 test("rate stats rank only players with enough attempts", () => {
