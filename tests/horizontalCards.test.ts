@@ -315,10 +315,10 @@ function pngHeader(width: number, height: number) {
 test("an uploaded border's shape is recorded from the file", async () => {
   const w = await world();
   w.signIn("me");
-  assert.equal((await w.upload(pngHeader(1050, 750))).status, 200);
+  assert.equal((await w.upload(pngHeader(1050, 750)))!.status, 200);
   assert.equal(w.saved()["101"].frameWide, true);
-  assert.equal((await w.upload(pngHeader(750, 1050))).status, 200);
+  assert.equal((await w.upload(pngHeader(750, 1050)))!.status, 200);
   assert.equal(w.saved()["101"].frameWide, undefined);
-  assert.equal((await w.upload(new Uint8Array([1, 2, 3]))).status, 200);
+  assert.equal((await w.upload(new Uint8Array([1, 2, 3])))!.status, 200);
   assert.equal(w.saved()["101"].frameWide, undefined);
 });
