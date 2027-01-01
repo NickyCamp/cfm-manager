@@ -239,9 +239,13 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
     }
   }
   if (next && !(await db.deadlineReady?.())) return deadlineOff();
+  // saving writes both date columns back, so they are read again just before: the cron may have stamped them since the read above
+  const fresh = await db.event(eventId);
+  if (!fresh) return noEvent();
+  if (next && isPublished(fresh) && hasAdvance(fresh) && fresh.useBy != null) return fail("locked", `${fresh.title}'s deadline came while you were saving, so nothing was saved. Reload the page.`);
   // the dates are kept as they are until the deadline is saved too, in one write (setDeadline): a failed second write never leaves the
   // event with neither
-  const saved = await db.saveEvent(eventId, { ...head.value, closesAt: current.closesAt, useBy: current.useBy }, changed, by);
+  const saved = await db.saveEvent(eventId, { ...head.value, closesAt: fresh.closesAt, useBy: fresh.useBy }, changed, by);
   if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
   if (saved.status === "not_found") return noEvent();
   if (next) {

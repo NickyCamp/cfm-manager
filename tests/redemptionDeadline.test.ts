@@ -269,6 +269,32 @@ for (const kind of KINDS) {
   });
 }
 
+for (const kind of KINDS) {
+  /** The cron's stamp lands right after the save's first read of the event. */
+  const stampedMidSave = () => {
+    const w = world(kind);
+    const stamp = "2026-12-10T12:30:00.000Z";
+    let reads = 0;
+    const db: RedemptionDb = { ...w.db, event: async (id) => { const e = await w.db.event(id); if (++reads === 1) Object.assign(w.row(), { use_by: stamp, closes_at: stamp }); return e; } };
+    const save = (over: Row) => updateEvent(db, SPECIAL, { title: "Renamed", opensAt: "2026-12-01T00:00:00.000Z", ...over }, ADMIN, undefined, { now: w.now(), season: w.season });
+    return { ...w, stamp, save };
+  };
+
+  test(`${kind}: a stamp that lands before a title save is written is kept`, async () => {
+    const w = stampedMidSave();
+    const done = await w.save({});
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.deepEqual([w.row().title, w.row().use_by, w.row().closes_at], ["Renamed", w.stamp, w.stamp]);
+  });
+
+  test(`${kind}: a stamp that lands before a deadline change is written refuses the change, saving nothing`, async () => {
+    const w = stampedMidSave();
+    const refused = await w.save({ deadline: kind === "superBowl" ? { kind: "week", week: 12 } : { kind: "superBowl" } });
+    assert.ok(!refused.ok && refused.code === "locked" && /nothing was saved/.test(refused.error), JSON.stringify(refused));
+    assert.deepEqual([w.row().title, w.row().use_by, w.row().closes_at, w.row().use_by_super_bowl], ["Draft Day", w.stamp, w.stamp, kind === "superBowl"]);
+  });
+}
+
 test("changing a live event to a week the league has already advanced out of is refused", async () => {
   const w = world("superBowl");
   w.sync(1, 8);
