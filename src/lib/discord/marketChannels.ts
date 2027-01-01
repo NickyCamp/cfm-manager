@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
+import { propLabelFromId, propResult } from "@/lib/league/props";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
@@ -43,7 +44,8 @@ import { weekChannelPrefix, weekTitle } from "@/lib/league/derive";
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 
-type Entry = { messageId: string; sig: string };
+/** end: the message was written with no button left to tap. A game whose betting is over only skips a line with it. */
+type Entry = { messageId: string; sig: string; end?: boolean };
 /** The money a league's Markets use: Tickets (Option A), chips (Option B) or play dollars. */
 type Cur = "tickets" | "chips" | "usd";
 const curOf = (mode: MarketMode): Cur => (mode === "tickets" ? "tickets" : mode === "prize" ? "chips" : "usd");
@@ -193,6 +195,26 @@ function gameEntries(g: Game, markets: Market[], closed: boolean): EntryMsg[] {
   }
   return out;
 }
+/** No button on this line can be tapped. */
+const isShut = (e: EntryMsg) => e.components.every((row) => (row.components as Component[]).every((c) => c.disabled));
+
+/** A posted prop line of a game that's over whose line is no longer on the board (a player hurt in the game, or a whole
+ *  group gone): the message still gets its buttons closed and, once the box score is in, its result. */
+function leftLine(d: LeagueData, g: Game, key: string): EntryMsg {
+  const [market, oid] = key.split("|");
+  // /suspendbet refunded every bet on him that week, settled ones too: there's no result to show
+  const voided = Boolean(d.suspended?.[String(g.week)]?.includes(Number(oid.split(":")[0])));
+  const res = voided || g.forced || g.disconnect || d.overlaysUnread ? null : propResult(d, g.id, oid);
+  const shut = voided ? btn("Void — bets refunded", GREY, `mkx|${market}|${oid}|void`, true)
+    : res ? btn(res === "won" ? "Yes won" : "No won", GREY, `mkx|${market}|${oid}`, true)
+    : btn("🔒 Closed at kickoff", GREY, `mkx|${market}|${oid}|closed`, true);
+  return {
+    key,
+    content: `**${propLabelFromId(d, oid) ?? "This line"}**${res === "won" ? " ✅" : res === "lost" ? " ❌" : ""}`,
+    components: [{ type: 1, components: [shut] }],
+  };
+}
+
 // Short fingerprint of a message's text + buttons, so unchanged lines aren't re-sent (and the saved state stays small).
 /** The text actually sent: the line plus when its odds last changed (left out of the fingerprint, so
  *  messages are only edited when the odds or buttons change). */
@@ -656,18 +678,22 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     await removeStrays(guildId, state).catch(() => 0);
 
     phase("fill");
-    let edits = 0, unfinished = 0;
+    let edits = 0;
+    const waiting = new Set<string>(); // game channels with something left for the next run
     // Channels that have never been filled go first (2026-12-10): re-pricing makes every already-posted line
     // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
-    const queue = [...games].sort((a, b) => Number(Boolean(state!.games[String(a.id)]?.messageId)) - Number(Boolean(state!.games[String(b.id)]?.messageId)));
+    // Ahead of those: games that are over and still have a line to close, so re-pricing can't starve the closing.
+    const over = new Set(games.filter((g) => bettingOver(slug, g, closes)).map((g) => String(g.id)));
+    const queue = fillOrder(games, state.games, over);
     let lastSave = Date.now();
     const filled: string[] = []; // game channels whose fill finished this run (only those are checked for stray copies)
     await Promise.all(Array.from({ length: 8 }, async () => {
       for (let g = queue.shift(); g; g = queue.shift()) {
-        if (Date.now() > deadline) { unfinished++; continue; }
+        if (Date.now() > deadline) { waiting.add(String(g.id)); continue; }
         const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes, { threads: threadsReady(state!, state!.games[String(g.id)].channelId) });
         edits += r.n;
-        if (!r.done) unfinished++; else filled.push(String(g.id));
+        if (!r.done || r.failed.size) waiting.add(String(g.id)); // a line Discord didn't take is tried again next run
+        if (r.done) filled.push(String(g.id));
         if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
       }
     }));
@@ -678,8 +704,10 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     // CLEANUP_STOP_BEFORE_MS before the hard stop, so locking and ordering below still have their time: the fill often uses
     // the whole budget, and a cleanup bound by the fill deadline got only seconds (2026-12-21: most channels not checked).
     phase("cleanup");
-    const dup = await removeDuplicateLines(state, filled, hardStop - CLEANUP_STOP_BEFORE_MS).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
+    const dup = await removeDuplicateLines(state, filled, hardStop - CLEANUP_STOP_BEFORE_MS, over).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0, reopened: [] as string[] }; });
     const duplicates = dup.removed;
+    for (const id of dup.reopened) waiting.add(id);
+    const unfinished = waiting.size;
     phase("lockorder");
     const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)], hardStop).catch(() => "");
     await orderMarketChannels(guildId, state, hardStop).catch(() => {});
@@ -860,20 +888,41 @@ export function pickSpare(spareKeys: string[], newKey: string): string | undefin
   return same.find((k) => parts(k)[0] === player && parts(k)[1] === stat) ?? same.find((k) => parts(k)[0] === player);
 }
 
+/** The order the sync fills game channels in: games that are over with a posted line not yet closed, then channels never
+ *  filled, then the rest. */
+export function fillOrder<G extends { id: number }>(games: G[], channels: Record<string, GameChannel>, over: Set<string>): G[] {
+  const rank = (g: G) => {
+    const gc = channels[String(g.id)];
+    if (over.has(String(g.id)) && Object.values(gc?.entries || {}).some((e) => !e.end)) return 0;
+    return gc?.messageId ? 2 : 1;
+  };
+  return [...games].sort((a, b) => rank(a) - rank(b));
+}
+
 /** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written.
+ *  Once betting is over, every posted line is also edited until it's known to have no button left (Entry.end), whatever
+ *  its signature says; none of them is deleted. A call that fails or throws only leaves its own line for the next run.
  *  post: false = edit only (the bet path, outside the league lock): never posts or deletes a message, only
  *  edits lines that already have one, and leaves the channel name and kickoff note alone; posting, deleting and
  *  notes belong to the locked sync and admin refresh (Nick, 2026-12-21). */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>, opts: { post?: boolean; threads?: boolean } = {}): Promise<{ n: number; done: boolean; failed: Set<string> }> {
+export async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>, opts: { post?: boolean; threads?: boolean } = {}): Promise<{ n: number; done: boolean; failed: Set<string> }> {
   const post = opts.post !== false;
   let n = 0;
   const failed = new Set<string>(); // lines whose edit didn't go through this run
+  const over = bettingOver(slug, g, closes);
+  // a thrown call (timeout, network) is one line's failure: the rest still go
+  const call = (method: string, path: string, body?: object) => dc(method, path, body).catch((e: Error) => {
+    console.error(`${method} ${path} failed`, e.message);
+    return { ok: false, status: 0, data: {} as Record<string, unknown> };
+  });
+  const refused = (what: string, key: string, r: { status: number; data: Record<string, unknown> }) =>
+    console.error(`market line ${what} not accepted: ${key} in ${gc.channelId}, status ${r.status}, code ${String(r.data?.code ?? "none")}`);
   // the channel's name and kickoff note are posted and renamed only under the lock (the edit-only path can't)
   if (post) await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
   const embed = gameEmbed(slug, d, g, markets, cur);
-  const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
+  const ed = gc.messageId ? await call("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
   if (post && (!ed || (!ed.ok && isGone(ed)))) {
-    const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } });
+    const m = await call("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } });
     gc.messageId = m.ok ? String(m.data.id) : null; n++;
     gc.threadId = undefined; // the "Bets" thread belongs to the old header; a new one is started from this header just below
   }
@@ -882,38 +931,61 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
   if (post && opts.threads === true && gc.messageId && !gc.threadId && Date.now() < deadline) await ensureBetsThread(slug, gc).catch((e) => console.error("bets thread", (e as Error).message));
   gc.entries ||= {};
   const main = markets.find((m) => m.key === `game-${g.id}`);
-  const entries = gameEntries(g, markets, Boolean(main?.closed));
+  const entries = gameEntries(g, markets, over || Boolean(main?.closed));
   const board = new Set(entries.map((e) => e.key));
+  const left = Object.keys(gc.entries).filter((k) => !board.has(k) && k.startsWith(`props-${g.id}-`));
   // saved prop lines that left the board: a new line in the same market can take one over instead of posting
-  const spares = Object.keys(gc.entries).filter((k) => !board.has(k) && k.startsWith(`props-${g.id}-`));
+  const spares = [...left];
+  // once betting is over they keep their own message instead, and show how they finished
+  if (over) {
+    entries.push(...left.map((k) => leftLine(d, g, k)));
+    // lines still to be closed before any price refresh, in case Discord only takes a few edits
+    const done = (e: EntryMsg) => Number(Boolean(gc.entries![e.key]?.end));
+    entries.sort((a, b) => done(a) - done(b));
+  }
   const held = new Set<string>(); // spares left alone this run (Discord busy): not deleted either
   for (const e of entries) {
     if (Date.now() > deadline) return { n, done: false, failed };
     const sig = sigOf(e);
     const have = gc.entries[e.key];
-    if (have?.sig === sig) continue;
+    // betting over: a matching signature alone isn't trusted (the message may still show its buttons)
+    if (have?.sig === sig && (!over || have.end)) continue;
     if (!have && !post) continue;
+    // a new line in place of one that left the board was never offered here: nothing to post once betting is over
+    if (!have && over && left.length && e.key.startsWith("props-")) continue;
+    const end = isShut(e) ? { end: true } : {};
     const body = { content: stamped(e), components: e.components, allowed_mentions: { parse: [] } };
-    const r = have ? await dc("PATCH", `/channels/${gc.channelId}/messages/${have.messageId}`, body) : null;
-    if (r?.ok) { have!.sig = sig; n++; continue; }
+    // reopening: drop the mark first, so an edit that got through without an answer can't leave a live line marked closed
+    if (have && !end.end) delete have.end;
+    const r = have ? await call("PATCH", `/channels/${gc.channelId}/messages/${have.messageId}`, body) : null;
+    if (r?.ok) { gc.entries[e.key] = { messageId: have!.messageId, sig, ...end }; n++; continue; }
     failed.add(e.key);
+    if (r) refused("edit", e.key, r);
     if (r && !isGone(r)) continue; // Discord is busy: leave the line and try next time, rather than post a second copy
     if (!post) continue; // its message is gone: the next sync posts it again
+    // a line that has left the board is never posted again: once its message is deleted, forget it
+    if (r && left.includes(e.key)) {
+      if (r.status === 404) { delete gc.entries[e.key]; failed.delete(e.key); }
+      continue;
+    }
     if (!have) {
       const spare = pickSpare(spares, e.key);
       if (spare) {
         spares.splice(spares.indexOf(spare), 1);
         const old = gc.entries[spare];
-        const sp = await dc("PATCH", `/channels/${gc.channelId}/messages/${old.messageId}`, body);
-        if (sp.ok) { delete gc.entries[spare]; gc.entries[e.key] = { messageId: old.messageId, sig }; failed.delete(e.key); n++; continue; }
+        if (!end.end) delete old.end;
+        const sp = await call("PATCH", `/channels/${gc.channelId}/messages/${old.messageId}`, body);
+        if (sp.ok) { delete gc.entries[spare]; gc.entries[e.key] = { messageId: old.messageId, sig, ...end }; failed.delete(e.key); n++; continue; }
+        refused("edit", spare, sp);
         if (!isGone(sp)) { held.add(spare); continue; } // Discord is busy: leave the spare under its old key and skip the line
         delete gc.entries[spare]; // its message is gone: post the line as a new one
       }
     }
-    const p = await dc("POST", `/channels/${gc.channelId}/messages`, body);
-    if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig }; failed.delete(e.key); n++; }
+    const p = await call("POST", `/channels/${gc.channelId}/messages`, body);
+    if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig, ...end }; failed.delete(e.key); n++; }
+    else refused("post", e.key, p);
   }
-  if (!post) return { n, done: true, failed };
+  if (!post || over) return { n, done: true, failed }; // once betting is over no posted line is deleted
   // Lines that left the board (a player suspended with /suspendbet, or hurt since the channel was filled):
   // delete their messages so nobody taps a dead Yes/No. Only when the market itself is still there and just
   // lacks the line, so a failed or partial data load never wipes a channel.
@@ -922,7 +994,7 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
     if (live.has(key) || held.has(key) || !key.startsWith(`props-${g.id}-`)) continue;
     if (!markets.some((m) => m.key === key.split("|")[0])) continue;
     if (Date.now() > deadline) return { n, done: false, failed };
-    const r = await dc("DELETE", `/channels/${gc.channelId}/messages/${have.messageId}`);
+    const r = await call("DELETE", `/channels/${gc.channelId}/messages/${have.messageId}`);
     if (r.ok || isGone(r)) { delete gc.entries[key]; n++; }
   }
   return { n, done: true, failed };
@@ -982,6 +1054,12 @@ export function strayBetLines(messages: { id?: unknown; author?: { id?: unknown 
   return out;
 }
 
+/** The messages among `messages` (raw, from GET /channels/{id}/messages) that still show a bet button someone can tap. */
+export function liveBetLines(messages: { id?: unknown; components?: unknown }[]): string[] {
+  return messages.filter((m) => Array.isArray(m.components) && (m.components as { components?: { custom_id?: unknown; disabled?: unknown }[] }[])
+    .some((row) => row?.components?.some((c) => String(c?.custom_id).startsWith("mk|") && !c.disabled))).map((m) => String(m.id));
+}
+
 /** Deletes stray bet-line copies from game channels whose fill finished this run (called inside the league lock).
  *  Reads each channel's messages (100 a page, newest first, up to 10 pages), deletes what strayBetLines finds:
  *  bulk when 2+ are under 14 days old, one by one otherwise. Skips a channel once the deadline has passed (the
@@ -995,15 +1073,16 @@ export function savedIdsIntact(tracked: Set<string>, seen: Set<string>, wholeCha
   return true;
 }
 
-async function removeDuplicateLines(state: MarketChannels, gameIds: string[], deadline: number): Promise<{ removed: number; skipped: number }> {
-  const none = { removed: 0, skipped: 0 };
-  const todo = gameIds.map((id) => state.games[id]).filter((gc): gc is GameChannel => Boolean(gc?.channelId));
+export async function removeDuplicateLines(state: Pick<MarketChannels, "games">, gameIds: string[], deadline: number, over: Set<string> = new Set()): Promise<{ removed: number; skipped: number; reopened: string[] }> {
+  const reopened: string[] = []; // games with a line saved as closed that Discord still shows with a button
+  const none = { removed: 0, skipped: 0, reopened };
+  const todo = gameIds.map((id) => ({ id, gc: state.games[id] })).filter((x) => Boolean(x.gc?.channelId));
   if (!todo.length || Date.now() > deadline) return none;
   const me = await dc("GET", "/users/@me");
   const botId = me.ok ? String(me.data.id || "") : "";
   if (!botId) return none;
   let n = 0, skipped = 0;
-  for (const gc of todo) {
+  for (const { id, gc } of todo) {
     if (Date.now() > deadline) break;
     try {
       const tracked = new Set<string>([...(gc.messageId ? [gc.messageId] : []), ...Object.values(gc.entries || {}).map((e) => e.messageId)]);
@@ -1013,10 +1092,24 @@ async function removeDuplicateLines(state: MarketChannels, gameIds: string[], de
       for (let page = 0; page < 10; page++) {
         if (Date.now() > deadline) { cut = true; break; } // out of time mid-channel: leave it whole for the next run
         const r = await dc("GET", `/channels/${gc.channelId}/messages?limit=100${before ? `&before=${before}` : ""}`);
-        if (!r.ok || !Array.isArray(r.data)) break; // what was found so far is still a stray
+        if (!r.ok || !Array.isArray(r.data)) { // what was found so far is still a stray
+          console.error(`channel check couldn't read ${gc.channelId}, status ${r.status}, code ${String(r.data?.code ?? "none")}`);
+          break;
+        }
         const msgs = r.data as unknown as { id: string; author?: { id?: unknown }; components?: unknown }[];
         if (!msgs.length) { whole = true; break; }
         for (const m of msgs) seen.add(String(m.id));
+        // betting is over but Discord still shows a button on a saved line (an older refresh wrote over it): forget
+        // that it was closed, so the next run edits it again
+        if (over.has(id)) {
+          const live = new Set(liveBetLines(msgs));
+          for (const [key, e] of Object.entries(gc.entries || {})) {
+            if (!e.end || !live.has(e.messageId)) continue; // one not saved as closed is edited next run anyway
+            console.error(`channel check: ${key} in ${gc.channelId} was saved as closed but still has a button, editing it again`);
+            gc.entries![key] = { messageId: e.messageId, sig: "" };
+            if (!reopened.includes(id)) reopened.push(id);
+          }
+        }
         strays.push(...strayBetLines(msgs, botId, tracked));
         before = String(msgs[msgs.length - 1].id);
         if (msgs.length < 100) { whole = true; break; }
@@ -1028,7 +1121,7 @@ async function removeDuplicateLines(state: MarketChannels, gameIds: string[], de
       n += await deleteMessages(gc.channelId, strays, deadline);
     } catch (e) { console.error("duplicate lines in a game channel", (e as Error).message); }
   }
-  return { removed: n, skipped };
+  return { removed: n, skipped, reopened };
 }
 
 /** Deletes the given messages from a channel: bulk (2 to 100, under 14 days old) where it can, the rest one by one.
@@ -1245,12 +1338,13 @@ async function refreshGameSettled(slug: string, leagueId: string, gameId: number
   for (let round = 0; round < 3; round++) {
     const g = all.d.games.find((x) => x.id === gameId);
     if (!g) return;
-    const r = await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined), { post: full, threads });
+    const closes = await closeTimes(leagueId, all.d.season.year).catch(() => undefined);
+    const r = await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, closes, { post: full, threads });
     if (full) await saveGameRow(leagueId, gameId, gc); else await saveEntrySigs(leagueId, gameId, gc);
     const next = await loadAll(slug);
     if (!next) return;
     const main = next.markets.find((x) => x.key === `game-${g.id}`);
-    const fresh = gameEntries(g, next.markets, Boolean(main?.closed));
+    const fresh = gameEntries(g, next.markets, bettingOver(slug, g, closes) || Boolean(main?.closed));
     if (!staleLines(fresh.map((e) => ({ key: e.key, sig: sigOf(e) })), gc.entries, r.failed).length) return;
     all = next;
   }
@@ -1275,14 +1369,14 @@ export async function refreshForMarket(slug: string, marketKey: string) {
   }
 }
 
-/** Merges what an edit-only refresh learned into a game's saved row: a line's new signature, only if the
+/** Merges what an edit-only refresh learned into a game's saved row: a line's new signature (and whether it's closed), only if the
  *  message is still the one the row has under that key. Every other entry, and the name and kickoff, stay as the
  *  row has them (the edit-only path doesn't change those), so a sync that saved new lines in the meantime isn't undone. */
 export function mergeEntrySigs(row: GameChannel, gc: GameChannel): GameChannel {
   const entries = { ...(row.entries || {}) };
   for (const [key, e] of Object.entries(gc.entries || {})) {
     const saved = entries[key];
-    if (saved && saved.messageId === e.messageId) entries[key] = { ...saved, sig: e.sig };
+    if (saved && saved.messageId === e.messageId) entries[key] = { messageId: e.messageId, sig: e.sig, ...(e.end ? { end: true } : {}) };
   }
   return { ...row, entries, messageId: row.messageId ?? gc.messageId };
 }
