@@ -108,14 +108,15 @@ const moneyShort = (n: number) => (n >= 1e6 ? `$${(n / 1e6).toFixed(n >= 1e8 ? 0
 
 /** How much to shrink the back's body so everything fits: more rating rows (WRs have 7 position
  *  ratings) and longer ability lists need smaller type. 1 = normal size (a share of the card's short side).
- *  A horizontal card has half the height, so its rows are wider (7 ratings each, not 3) and it starts a bit smaller. */
+ *  A horizontal card has half the height, so its rows are wider (7 ratings each, not 3) and it starts a bit smaller.
+ *  A deep stock or uploaded border leaves less room on either shape (backRoom). */
 export function backScale(p: Pick<PlayerCardProps, "stats" | "abilities" | "layout" | "ratings">, horizontal = false) {
   const rows = Math.ceil((3 + shownRatings(p).length) / (horizontal ? 7 : 3));
   const chipChars = p.abilities.reduce((a, x) => a + x.title.length + 4, 0);
   const abilLines = p.abilities.length ? Math.ceil(chipChars / (horizontal ? 60 : 44)) : 0;
   const load = rows + abilLines; // 4 rows + 1 line of chips fits a tall card at full size
-  if (horizontal) return Math.round((load <= 3 ? 0.9 : load === 4 ? 0.85 : 0.77) * backRoom(p.layout) * 1000) / 1000;
-  return load <= 5 ? 1 : load === 6 ? 0.94 : load === 7 ? 0.88 : 0.8;
+  const size = horizontal ? (load <= 3 ? 0.9 : load === 4 ? (rows >= 3 ? 0.83 : 0.85) : 0.77) : load <= 5 ? 1 : load === 6 ? 0.94 : load === 7 ? 0.88 : 0.8;
+  return Math.round(size * backRoom(p.layout) * 1000) / 1000;
 }
 
 /** The card back: fills the whole card like a real trading card's back. */
