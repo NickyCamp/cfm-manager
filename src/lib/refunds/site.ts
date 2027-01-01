@@ -20,7 +20,7 @@ import { loadStackableUses, redemptionDb, redemptionPostDb } from "@/lib/redempt
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { unlockItem } from "@/lib/redemptions/unlock";
 import { hasAdvance } from "@/lib/redemptions/holdings";
-import { asOfUseBy } from "@/lib/redemptions/wheel";
+import { asOfUseBy, weekHeld, type Held, type SeasonNow } from "@/lib/redemptions/wheel";
 import { applyRefund, cancelRefund, refundStatusCode, requestRefund, settleRefund, type Applied, type RefundDeps, type RefundFail } from "./actions";
 import { NOT_READY, loadAppliedUses, loadRefunds, loadUsesByIds, refundDb, tableOf } from "./db";
 import type { Refund, RefundKind, UndoLine } from "./rules";
@@ -256,12 +256,16 @@ async function eventUseBy(leagueId: string, messageId: string): Promise<string |
   if (error || !data) throw new Error(error?.message || "That use doesn't exist. Reload the page.");
   const event = await redemptionDb(leagueId).event(String(data.event_id));
   if (!event) throw new Error("That event doesn't exist any more. Reload the page.");
-  // an advance deadline that has come but isn't stamped yet has closed refunds too
-  if (hasAdvance(event) && event.useBy == null) {
-    const { seasonNowOf } = await import("@/lib/redemptions/seasonNow");
-    return asOfUseBy(event, await seasonNowOf(leagueId), new Date());
-  }
-  return event.useBy;
+  return refundUseBy(event, async () => (await import("@/lib/redemptions/seasonNow")).seasonNowOf(leagueId), new Date());
+}
+
+/** The use-by a refund of a redeemed use goes by. An advance deadline that has come but isn't stamped yet has closed refunds too.
+ *  Throws when the league data can't say whether it has. */
+export async function refundUseBy(event: Held, season: () => Promise<SeasonNow | null>, now: Date): Promise<string | null> {
+  if (!hasAdvance(event) || event.useBy != null) return event.useBy;
+  const stands = await season();
+  if (weekHeld(event, stands, now) === "unknown") throw new Error("the league data, which says whether the deadline has come, couldn't be read");
+  return asOfUseBy(event, stands, now);
 }
 
 /** What the request, Applied and the Discord buttons read and start, so the tests can run them over fakes (realEnv in production). */

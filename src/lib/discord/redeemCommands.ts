@@ -569,6 +569,8 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       const b = r.body;
       // a double tap that reached another instance: the pick is in, so this isn't shown as a failure
       if (b.code === "already") return done(`${discordWords(String(b.error))} \`/redeem mine\` shows what you hold.`);
+      // the league data couldn't be read, say: the confirmation stays, to be tapped again
+      if (b.code === "unavailable") return notSent({ reply: discordWords(String(b.error)) });
       if (r.status !== 200 || !b.ok) return done(failText(b));
       return done(`✅ You picked **${plain(String(b.option))}** for **${plain(String(b.title))}**. Use your items with \`/redeem use\`, or see them with \`/redeem mine\`.`);
     }

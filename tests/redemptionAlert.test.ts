@@ -879,3 +879,11 @@ test("'Left the league' marks under the tracker's key: a renamed user, and a tea
   assert.deepEqual(await listed({ season: 2027, leftLeague: { "2027": ["user1"] } }), ["LA", "PIT"]);
   assert.deepEqual(await listed({ season: 2027, leftLeague: { "2026": ["user1"] } }), ["CAR", "LA", "PIT"]);
 });
+
+test("a week deadline is said as the advance, not a date, for those who haven't redeemed", async () => {
+  const w = world({ event: { use_by: null, closes_at: "9999-01-01T00:00:00.000Z", use_by_season: 2027, use_by_super_bowl: false, use_by_seen: { week: 5 } } });
+  await w.run({ now: () => NOW });
+  const missing = w.bodies().at(-1)!.content;
+  assert.ok(missing.includes("Redeem before the advance out of Week 5 (2027 season)"), missing);
+  assert.doesNotMatch(missing, /9999|<t:/);
+});
