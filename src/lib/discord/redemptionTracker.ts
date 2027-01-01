@@ -25,7 +25,7 @@ import { noUnfurl } from "@/lib/store/announce";
 import { isStacked, othersFor } from "@/lib/store/boostText";
 import type { QueueRow } from "@/lib/store/queueText";
 import { redemptionPostDb, type PostDb, type PostPick } from "@/lib/redemptions/db";
-import { countsAsGrantUse, eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
+import { advanceWords, closeTime, countsAsGrantUse, eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { rollText, wheelUseByText } from "@/lib/redemptions/wheel";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
@@ -190,10 +190,11 @@ export function infoLines(event: RedemptionEvent, o: { link: string; /** Picking
     : (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY) && grantDescription(key, catalog) ? `: ${grantDescription(key, catalog)}`
     // one that can be used as another item too says so, in the picture's words
     : grantUseKeys(key, catalog).length > 1 ? `: ${itemEffect(key, catalog)}` : "");
+  const close = closeTime(event), advance = advanceWords(event);
   return [
     `🎁 **${plain(event.title)}**`,
-    `Picking: ${at(event.opensAt)} to ${at(event.closesAt)}.`,
-    !event.useBy && event.useBySuperBowl ? "Use your items before the advance after the Super Bowl. Anything unused expires then."
+    `Picking: ${at(event.opensAt)} to ${close ? at(close) : advance}.`,
+    !event.useBy && advance ? `Use your items before ${advance}. Anything unused expires then.`
       : !event.useBy ? "There is no use-by date: your items don't expire." : o.expired ? expiredNote(event.useBy) : `Use your items by ${at(event.useBy)}. Anything unused expires then.`,
     o.closed ? "Picking has closed." : "Each member picks one option, and the pick is final.",
     ...event.options.flatMap((opt) => ["", `**${plain(opt.label)}**`, ...opt.items.map((i) => `• ${i.qty} × ${plain(i.label)}${explain(i.grantKey)}`)]),
@@ -234,6 +235,7 @@ export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[
   });
   return [
     `📋 **${plain(event.title)}** · who has redeemed (${rows.length})`,
+    ...(advanceWords(event) && !event.useBy ? [`Picking closes and unused items expire at ${advanceWords(event)}.`] : []),
     ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more, except items an admin unlocked or a refund brought back."] : []),
     ...(rows.length ? rows : ["Nobody has picked yet."]),
     ...(managers === undefined ? [] : ["", ...notRedeemedLines(event, picks, managers, now)]),

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cancelRedemption, createEvent, deleteEvent, nextOptionLabel, NO_EVENT_TEXT, publishEvent, redeem, unpublishEvent, updateEvent,
+  cancelRedemption, createEvent, deleteEvent, nextOptionLabel, NO_CLOSE, NO_EVENT_TEXT, publishEvent, redeem, unpublishEvent, updateEvent,
   type CleanOption, type EventFields, type RedemptionDb,
 } from "../src/lib/redemptions/actions";
 import { eventPhase, holdings, isLocked, isOpen, memberEvents, storeLink } from "../src/lib/redemptions/holdings";
@@ -23,13 +23,15 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0
 const EXAMPLE: EventInput = {
   title: "Holiday redemption",
   opensAt: "2026-12-24T05:00:00.000Z",
-  closesAt: "2026-12-27T05:00:00.000Z",
-  useBy: "2027-01-15T05:00:00.000Z",
+  deadline: { kind: "superBowl" },
   options: [
     { label: "Option A", items: [{ grantKey: DEV_STEP_KEY, qty: 2 }, { grantKey: "steroid", qty: 2 }, { grantKey: "ota_xl", qty: 3 }, { grantKey: "amnesty", qty: 1 }] },
     { label: "Option B", items: [{ grantKey: DEV_STEP_KEY, qty: 1 }, { grantKey: "steroid", qty: 1 }, { grantKey: MINI_OR_BULK_KEY, qty: 3 }, { grantKey: "ota_xl", qty: 5 }] },
   ],
 };
+
+/** The dates of an event made before deadlines were advances: one already live keeps them. */
+const OLD = { closesAt: "2026-12-27T05:00:00.000Z", useBy: "2027-01-15T05:00:00.000Z", useBySuperBowl: false };
 
 function fakeDb() {
   let n = 0;
@@ -56,10 +58,17 @@ function fakeDb() {
       events.set(id, { ...old, ...fields, options: options ? build(options) : old.options });
       return { status: "ok", id };
     },
-    async publishEvent(id, _by, at) {
+    async publishEvent(id, _by, at, season) {
       const e = events.get(id);
       if (!e || e.publishedAt) return false;
-      events.set(id, { ...e, publishedAt: at });
+      events.set(id, { ...e, publishedAt: at, ...(season == null ? {} : { useBySeason: season }) });
+      return true;
+    },
+    async deadlineReady() { return true; },
+    async setDeadline(id, d, o = {}) {
+      const e = events.get(id);
+      if (!e || (o.unstamped && e.useBy != null)) return false;
+      events.set(id, { ...e, closesAt: NO_CLOSE, useBy: null, useBySuperBowl: d.kind === "superBowl", useByWeek: d.kind === "week" ? d.week : undefined, useBySeason: o.season ?? undefined, useBySeen: null });
       return true;
     },
     async unpublishEvent(id) {
@@ -94,15 +103,20 @@ function fakeDb() {
   return { db, events, picks, uses, locks, rewrites };
 }
 
-/** A fake database with the example event saved (a draft unless `live`). */
+/** A fake database with the example event saved: a draft, or (`live`) posted and given the old calendar dates. */
 async function withEvent(live = true, input: EventInput = EXAMPLE) {
   const f = fakeDb();
   const made = await createEvent(f.db, input, ADMIN);
   assert.ok(made.ok);
-  if (live) assert.ok((await publishEvent(f.db, NOW, { eventId: made.id, by: ADMIN })).ok);
+  if (live) {
+    assert.ok((await publishEvent(f.db, NOW, { eventId: made.id, by: ADMIN })).ok);
+    f.events.set(made.id, { ...f.events.get(made.id)!, ...OLD });
+  }
   const event = () => f.events.get(made.id)!;
   const option = (i: number) => event().options[i].id;
-  const pick = (who = ME, i = 1, at = NOW) => redeem(f.db, at, { discordId: who, eventId: made.id, optionId: option(i) });
+  // the synced league is mid-season, so no advance has come
+  const season = async () => ({ year: 2027, stage: 1, week: 10, pulledAt: NOW.toISOString() });
+  const pick = (who = ME, i = 1, at = NOW) => redeem(f.db, at, { discordId: who, eventId: made.id, optionId: option(i) }, season);
   return { ...f, id: made.id, event, option, pick };
 }
 const visible = (f: { events: Map<string, RedemptionEvent>; picks: Redemption[] }, at = NOW, who = ME) =>
@@ -149,8 +163,12 @@ test("bad events are refused with a reason", async () => {
   const one = (item: Record<string, unknown>) => ({ options: [{ items: [item] }] });
   await bad({ title: "  " }, /title/);
   await bad({ opensAt: "2026-12-24T05:00" }, /opens/); // no time zone
-  await bad({ closesAt: EXAMPLE.opensAt }, /close after/);
-  await bad({ useBy: "2026-12-25T05:00:00.000Z" }, /use-by/);
+  await bad({ deadline: undefined }, /Choose when picking closes/);
+  await bad({ deadline: { kind: "date", at: "2026-12-27T05:00:00.000Z" } }, /Choose when picking closes/);
+  await bad({ deadline: { kind: "week" } }, /from 1 to 18/);
+  await bad({ deadline: { kind: "week", week: 0 } }, /from 1 to 18/);
+  await bad({ deadline: { kind: "week", week: 19 } }, /from 1 to 18/);
+  await bad({ deadline: { kind: "week", week: 2.5 } }, /from 1 to 18/);
   await bad({ options: [] }, /at least one option/);
   await bad({ options: [{ items: [] }] }, /no items/);
   await bad(one({ grantKey: "money", qty: 1 }), /pick an item/);
@@ -170,21 +188,21 @@ test("holdings are the picked option's items minus the uses that aren't cancelle
   const uses = [use(2, 1, "pending"), use(2, 1, "applied"), use(2, 1, "cancelled"), use(3, 2, "cancelling"), use(0, 1, "applied", uuid(501))];
   const held = holdings({ id: uuid(500), status: "active" }, items, uses, event().useBy, NOW);
   assert.deepEqual(held.map((h) => [h.label, h.granted, h.left]), [["Dev Increase", 1, 1], ["Steroid", 1, 1], ["Mini Steroid / Special Bulk", 3, 1], ["OTA-XL", 5, 3]]);
-  assert.ok(held.every((h) => !h.expired && h.useBy === EXAMPLE.useBy));
-  assert.ok(holdings({ id: uuid(500), status: "active" }, items, [], event().useBy, new Date(EXAMPLE.useBy!)).every((h) => h.expired));
+  assert.ok(held.every((h) => !h.expired && h.useBy === OLD.useBy));
+  assert.ok(holdings({ id: uuid(500), status: "active" }, items, [], event().useBy, new Date(OLD.useBy!)).every((h) => h.expired));
   assert.ok(holdings({ id: uuid(500), status: "active" }, items, [], null, new Date("2030-01-01T00:00:00Z")).every((h) => !h.expired && h.left === h.granted));
   assert.deepEqual(holdings({ id: uuid(500), status: "cancelled" }, items, uses, null, NOW), []);
 });
 
 test("an event is open from opensAt up to closesAt, and only once published", () => {
-  const e = { opensAt: EXAMPLE.opensAt, closesAt: EXAMPLE.closesAt, publishedAt: NOW.toISOString() };
+  const e = { opensAt: EXAMPLE.opensAt, closesAt: OLD.closesAt, useBy: null, publishedAt: NOW.toISOString() };
   const at = (iso: string) => new Date(iso);
   assert.equal(eventPhase(e, at("2026-12-24T04:59:59Z")), "upcoming");
   assert.equal(eventPhase(e, at(EXAMPLE.opensAt)), "open");
-  assert.equal(eventPhase(e, at(EXAMPLE.closesAt)), "closed");
+  assert.equal(eventPhase(e, at(OLD.closesAt)), "closed");
   assert.equal(isOpen(e, NOW), true);
   assert.equal(isOpen({ ...e, publishedAt: null }, NOW), false);
-  assert.equal(isOpen(e, at(EXAMPLE.closesAt)), false);
+  assert.equal(isOpen(e, at(OLD.closesAt)), false);
 });
 
 // ---------- drafts ----------
@@ -233,6 +251,10 @@ test("an event can go back to draft only while nobody has redeemed", async () =>
   const f = await withEvent();
   assert.ok((await unpublishEvent(f.db, { eventId: f.id })).ok);
   assert.deepEqual(visible(f), []);
+  // one on the old calendar dates has to be given a deadline before it can be posted again
+  const dated = await publishEvent(f.db, NOW, { eventId: f.id, by: ADMIN });
+  assert.ok(!dated.ok && /no deadline yet/.test(dated.error));
+  assert.ok((await updateEvent(f.db, f.id, EXAMPLE, ADMIN, undefined, { now: NOW })).ok);
   assert.ok((await publishEvent(f.db, NOW, { eventId: f.id, by: ADMIN })).ok);
   assert.ok((await f.pick()).ok);
   const refused = await unpublishEvent(f.db, { eventId: f.id });
@@ -247,7 +269,7 @@ test("an event can go back to draft only while nobody has redeemed", async () =>
 
 test("the store page's link is about this member: something to pick, or items of their own left to use", async () => {
   const f = await withEvent();
-  const after = new Date("2026-12-28T00:00:00Z"), expired = new Date(EXAMPLE.useBy!);
+  const after = new Date("2026-12-28T00:00:00Z"), expired = new Date(OLD.useBy!);
   const link = (who: string, at = NOW, uses: GrantUse[] = []) => storeLink([...f.events.values()], f.picks.filter((p) => p.discordUserId === who), uses, at);
   assert.equal(link(ME), "open");
   assert.equal(link(ME, new Date("2026-12-23T00:00:00Z")), null, "not open yet");
@@ -336,7 +358,7 @@ function fakeClient(tables: Record<string, Record<string, unknown>[]>) {
 
 test("another league's event is refused: the lookup and the delete are scoped to the league", async () => {
   const tables = {
-    redemption_events: [{ id: uuid(1), league_id: "league-a", title: "Holiday", opens_at: EXAMPLE.opensAt, closes_at: EXAMPLE.closesAt, use_by: null, published_at: null } as Record<string, unknown>],
+    redemption_events: [{ id: uuid(1), league_id: "league-a", title: "Holiday", opens_at: EXAMPLE.opensAt, closes_at: OLD.closesAt, use_by: null, published_at: null } as Record<string, unknown>],
     redemptions: [] as Record<string, unknown>[],
   };
   const client = fakeClient(tables);
@@ -386,7 +408,7 @@ test("one pick per member per event, also when two requests race past the check"
 
 test("a pick is refused when picking has closed, when the option isn't the event's, or the request is garbled", async () => {
   const f = await withEvent();
-  const closed = await f.pick(ME, 0, new Date(EXAMPLE.closesAt));
+  const closed = await f.pick(ME, 0, new Date(OLD.closesAt));
   assert.ok(!closed.ok && closed.code === "not_open" && /closed/.test(closed.error));
   const stray = await redeem(f.db, NOW, { discordId: ME, eventId: f.id, optionId: uuid(999) });
   assert.ok(!stray.ok && stray.code === "changed");
@@ -401,11 +423,11 @@ test("options can change until someone picks; unchanged options aren't rewritten
   const f = await withEvent();
   const ids = () => f.event().options.map((o) => o.id);
   const before = ids();
-  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Winter redemption" }, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Winter redemption" }, ADMIN, undefined, { now: NOW })).ok);
   assert.deepEqual(ids(), before);
   assert.equal(f.rewrites.count, 0);
   const changed = { ...EXAMPLE, options: [{ label: "Option A", items: [{ grantKey: "ota", qty: 1 }] }] };
-  assert.ok((await updateEvent(f.db, f.id, changed, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, changed, ADMIN, undefined, { now: NOW })).ok);
   assert.equal(f.event().options.length, 1);
 });
 
@@ -415,19 +437,19 @@ test("after a pick the options are refused, but title and dates still save", asy
   assert.ok((await f.pick()).ok);
   assert.equal(isLocked(f.picks), true);
   const refused = async (change: Record<string, unknown>) => {
-    const r = await updateEvent(f.db, f.id, { ...EXAMPLE, ...change }, ADMIN);
+    const r = await updateEvent(f.db, f.id, { ...EXAMPLE, ...change }, ADMIN, undefined, { now: NOW });
     assert.ok(!r.ok && r.code === "locked", JSON.stringify(change));
   };
   await refused({ options: [EXAMPLE.options[0]] });
   await refused({ options: [EXAMPLE.options[0], { ...EXAMPLE.options[1], items: [{ grantKey: "ota_xl", qty: 6 }] }] });
   // the editor of a locked event sends no options; sending the same ones is fine too
-  const header = { title: "New title", opensAt: EXAMPLE.opensAt, closesAt: "2026-12-30T05:00:00.000Z", useBy: null };
-  assert.ok((await updateEvent(f.db, f.id, header, ADMIN)).ok);
-  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Again" }, ADMIN)).ok);
+  const header = { title: "New title", opensAt: EXAMPLE.opensAt };
+  assert.ok((await updateEvent(f.db, f.id, header, ADMIN, undefined, { now: NOW })).ok);
+  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Again" }, ADMIN, undefined, { now: NOW })).ok);
   assert.equal(f.event().title, "Again");
   // the database refuses too, for a pick made between the check and the save
   const blind: RedemptionDb = { ...f.db, hasRedemption: async () => false };
-  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, options: [EXAMPLE.options[0]] }, ADMIN);
+  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, options: [EXAMPLE.options[0]] }, ADMIN, undefined, { now: NOW });
   assert.ok(!raced.ok && raced.code === "locked");
 });
 

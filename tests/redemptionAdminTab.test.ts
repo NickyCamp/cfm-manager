@@ -11,6 +11,7 @@ import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData } from "../src/lib/league/load";
 import { loadAdminEvent, loadAdminEventForm, loadAdminRedemptions, redemptionSummary, siteRedemptionAdmin, type AdminEvent, type RedemptionSummary } from "../src/lib/redemptions/site";
 import { siteRefunds } from "../src/lib/refunds/site";
+import { NO_CLOSE } from "../src/lib/redemptions/actions";
 import { loadInventory } from "../src/lib/refunds/inventory";
 import { fakeClient } from "./wheelWorld";
 import { dropQuery, EventStatus } from "../src/components/league/redemptions/EventStatus";
@@ -162,9 +163,9 @@ const buttons = (published: boolean, picks: AdminEvent["picks"]) =>
 
 test("event page buttons: Delete only with no picks, Back to draft only while unlocked", () => {
   assert.deepEqual(buttons(false, []), ["Edit", "Delete", "Post"]);
-  assert.deepEqual(buttons(false, [cancelled]), ["Edit title or dates", "Post"]);
+  assert.deepEqual(buttons(false, [cancelled]), ["Edit title or deadline", "Post"]);
   assert.deepEqual(buttons(true, []), ["Edit", "Back to draft"]);
-  assert.deepEqual(buttons(true, [cancelled]), ["Edit title or dates"]);
+  assert.deepEqual(buttons(true, [cancelled]), ["Edit title or deadline"]);
 });
 
 test("editor: a locked event's options can't be changed", () => {
@@ -176,6 +177,20 @@ test("editor: a locked event's options can't be changed", () => {
   assert.match(shut, /<fieldset[^>]*disabled=""/);
   assert.match(shut, /the options can&#x27;t change/);
   assert.doesNotMatch(shut, /Add item|Add option|Remove option/);
+});
+
+test("editor: a live dated event whose picking has closed offers no deadline, and says why", () => {
+  const form = (closesAt: string) => withRouter(React.createElement(EventEditor, { slug: "x", items: [], event: { ...eventRow(true), closesAt }, onClose() {} }));
+  assert.match(form("2999-01-01T00:00:00.000Z"), /At the advance after the Super Bowl/);
+  const shut = form("2000-01-01T00:00:00.000Z");
+  assert.doesNotMatch(shut, /At the advance after the Super Bowl|On its old calendar dates/);
+  assert.match(shut, /would reopen picking/);
+});
+
+test("event page: a draft with no deadline saved says so, never the placeholder date", () => {
+  const page = withRouter(React.createElement(EventStatus, { slug: "x", items: [], row: { event: { ...eventRow(false), closesAt: NO_CLOSE }, phase: "open", locked: false, picks: [] } }));
+  assert.match(page, /no deadline yet/);
+  assert.doesNotMatch(page, /9999|9998|no use-by date/);
 });
 
 test("?edit comes off the address a tick after the page is up, once, and not at all without a query", async () => {

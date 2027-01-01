@@ -61,3 +61,21 @@ export function superBowlStep(e: SuperBowlEvent, season: { year: number; stage: 
 
 /** What members are told while there is no date yet. */
 export const SUPER_BOWL_USE_BY = "Use by the advance after the Super Bowl";
+
+/** Has the synced data already shown the advance that closes an unstamped event? The cron stamps it up to 15 minutes later, and later
+ *  still when it is late, so picks and uses ask this themselves. It goes by the cron's own rule (superBowlPlan), worked out here too
+ *  when the cron hasn't recorded the season yet. "unknown": the league data couldn't be read. null: no, or nothing says so. */
+export function superBowlHeld(
+  e: { publishedAt?: string | null; opensAt?: string; useBySeason?: number; useBySeen?: SeenPull | null },
+  season: { year: number; stage: number; pulledAt?: string | null } | null, now: Date,
+): "passed" | "unknown" | null {
+  if (!e.publishedAt || !e.opensAt) return null;
+  if (!season) return "unknown";
+  let closing = e.useBySeason ?? null;
+  if (closing == null) {
+    const plan = superBowlPlan({ opensAt: e.opensAt, publishedAt: e.publishedAt, useBySeason: null, seen: e.useBySeen }, season, now, season.pulledAt ?? null);
+    if (plan.step !== "season") return null;
+    closing = plan.season;
+  }
+  return season.year > closing || (season.year === closing && season.stage === OFFSEASON_STAGE) ? "passed" : null;
+}

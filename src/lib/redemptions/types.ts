@@ -13,18 +13,24 @@ export type RedemptionEvent = {
   title: string;
   /** ISO times. */
   opensAt: string;
+  /** When picking closes, for an event with a calendar date only (made before 2027-01). An event whose deadline is an advance ignores it:
+   *  picking closes when `useBy` is stamped (holdings.ts closeTime). */
   closesAt: string;
-  /** Unused items expire then; null: never. */
+  /** Unused items expire then; null: never, or an advance that hasn't been stamped yet. */
   useBy: string | null;
   /** null: a draft, which members never see. */
   publishedAt: string | null;
   options: RedemptionOption[];
-  /** "Use by the advance after the Super Bowl": `useBy` is stamped when that comes (superBowl.ts). Only set when on. */
+  /** The deadline is the advance after the Super Bowl: `useBy` is stamped when that comes (superBowl.ts). Only set when on. */
   useBySuperBowl?: boolean;
+  /** A Super Bowl deadline's last pull seen before it opened (superBowl.ts). Only set when there is one. */
+  useBySeen?: { year: number; pulledAt: string } | null;
   /** A wheel (wheel.ts): members are given its rewards by an admin and never pick. Left out: a special event. */
   kind?: "wheel";
-  /** A wheel's use-by: the advance out of this regular-season week, of `useBySeason` (set when it is posted). `useBy` is stamped then. */
+  /** The deadline is the advance out of this regular-season week, of `useBySeason` (set when it is posted). `useBy` is stamped then.
+   *  A wheel always has one; a special event when that is its deadline. */
   useByWeek?: number;
+  /** The season of that week, or the season whose offseason closes a Super Bowl deadline. */
   useBySeason?: number;
   /** A wheel that follows the store's OTA caps (wheel.ts storeCapped). Only set when on. */
   storeCaps?: boolean;
@@ -57,12 +63,14 @@ type ItemInput = { grantKey: string; qty: number; /** 'special:custom' only: wha
 type OptionInput = { label?: string; items: ItemInput[] };
 export type EventInput = {
   title: string;
-  /** ISO times with a time zone. */
+  /** ISO time with a time zone. */
   opensAt: string;
-  closesAt: string;
-  useBy: string | null;
+  /** When picking closes and unused items expire: an advance, never a date. */
+  deadline: Deadline;
   options: OptionInput[];
 };
+/** A special event's one deadline. */
+export type Deadline = { kind: "superBowl" } | { kind: "week"; week: number };
 
 // ---------- Discord ----------
 

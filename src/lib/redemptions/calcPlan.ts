@@ -23,8 +23,10 @@ export type CalcGrant = {
   /** The event's title. */
   event: string;
   useBy: string | null; superBowl?: boolean; unlocked?: boolean; returned?: boolean;
-  /** A wheel reward (no limits, and no rating caps unless `storeCaps`) and its use-by week. */
-  wheel?: boolean; week?: number;
+  /** A wheel reward (no limits, and no rating caps unless `storeCaps`). */
+  wheel?: boolean;
+  /** The use-by week of a wheel, or of an event with a week deadline. */
+  week?: number;
   /** Its wheel follows the store's OTA caps. */
   storeCaps?: boolean;
   /** The season whose cap it then takes (wheel.ts wheelCapSeason); left out: the season being planned. */

@@ -30,7 +30,7 @@ async function read(leagueId: string, discordId: string, o: { playerId: number; 
     if (h.left < 1 || h.expired || !["ota", "dev", "dev_step"].includes(grantKind(h.grantKey, catalog) ?? "")) return [];
     return [{
       eventId: event.id, optionItemId: h.optionItemId, grantKey: h.grantKey, label: h.label, event: event.title, useBy: h.useBy, left: h.left,
-      ...(event.useBySuperBowl ? { superBowl: true } : {}), ...(event.kind === "wheel" ? { wheel: true, week: event.useByWeek, ...(event.storeCaps ? { storeCaps: true, capSeason: wheelCapSeason(event.useBySeason, o.starts, o.eaYear) } : {}) } : {}), ...(h.unlocked ? { unlocked: true } : {}), ...(h.returned ? { returned: true } : {}),
+      ...(event.useBySuperBowl ? { superBowl: true } : {}), ...(event.useByWeek != null ? { week: event.useByWeek } : {}), ...(event.kind === "wheel" ? { wheel: true, ...(event.storeCaps ? { storeCaps: true, capSeason: wheelCapSeason(event.useBySeason, o.starts, o.eaYear) } : {}) } : {}), ...(h.unlocked ? { unlocked: true } : {}), ...(h.returned ? { returned: true } : {}),
     }];
   }));
   if (!items.length) return none;

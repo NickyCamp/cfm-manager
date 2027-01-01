@@ -606,18 +606,17 @@ test("without the migration: refunds say so, and the store and redemptions read 
   assert.equal(events[0].useBySuperBowl, undefined);
   assert.deepEqual(await loadSuperBowlEvents(client), []);
 
-  // saving an event that doesn't use the setting never touches it
+  // saving an old event without choosing a deadline never touches those columns
   let saved: RedemptionEvent | null = null;
   const db = {
     async saveEvent() { return { status: "ok", id: EVENT }; }, async event() { return saved; }, async hasRedemption() { return false; },
-    async superBowlReady() { return false; }, async setSuperBowl() { assert.fail("not touched"); },
+    async deadlineReady() { return false; }, async setDeadline() { assert.fail("not touched"); },
   } as unknown as RedemptionDb;
-  const input = { title: "Winter", opensAt: "2026-12-24T05:00:00.000Z", closesAt: "2026-12-27T05:00:00.000Z", useBy: null, options: [{ items: [{ grantKey: "ota", qty: 1 }] }] };
-  assert.ok((await createEvent(db, input, ADMIN, DEFAULT_REDEMPTION_CATALOG)).ok);
   saved = events[0];
-  assert.ok((await updateEvent(db, EVENT, input, ADMIN, DEFAULT_REDEMPTION_CATALOG)).ok);
-  const refused = await createEvent(db, { ...input, useBySuperBowl: true }, ADMIN, DEFAULT_REDEMPTION_CATALOG);
-  assert.ok(!refused.ok && /isn't switched on yet/.test(refused.error));
+  const input = { title: "Winter", opensAt: saved.opensAt, options: [{ items: [{ grantKey: "ota", qty: 1 }] }] };
+  assert.ok((await updateEvent(db, EVENT, input, ADMIN, DEFAULT_REDEMPTION_CATALOG, { now: NOW })).ok);
+  const refused = await createEvent(db, { ...input, deadline: { kind: "superBowl" } }, ADMIN, DEFAULT_REDEMPTION_CATALOG);
+  assert.ok(!refused.ok && /aren't switched on yet/.test(refused.error));
 });
 
 // ---------- review round (2026-12-25) ----------
@@ -757,7 +756,7 @@ test("a redeemed use refunded after the use-by comes back usable, with no deadli
 
 test("a stamp while picking is open closes picking; no pick once the use-by has passed", async () => {
   const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by_season: 2027 })], redemptions: [], redemption_uses: [] };
-  await saveSuperBowlStep(LEAGUE, EVENT, { stamp: 2027 }, NOW, fakeClient(tables) as never, "2027-06-01T00:00:00.000Z");
+  await saveSuperBowlStep(LEAGUE, EVENT, { stamp: 2027 }, NOW, fakeClient(tables) as never);
   assert.deepEqual([tables.redemption_events[0].use_by, tables.redemption_events[0].closes_at], [NOW.toISOString(), NOW.toISOString()]);
   const db = { event: async () => ({ id: EVENT, title: "Holiday", opensAt: "2026-11-20T00:00:00.000Z", closesAt: "2027-06-01T00:00:00.000Z", useBy: "2026-12-09T00:00:00.000Z", publishedAt: "2026-11-19T00:00:00.000Z", options: [{ id: OPTION, label: "Option A", items: [] }] }), activeRedemption: async () => null, addRedemption: async () => "ok" } as unknown as RedemptionDb;
   const r = await redeem(db, NOW, { discordId: ME, eventId: EVENT, optionId: OPTION });
@@ -1293,10 +1292,10 @@ test("the league reaches the offseason before the event opens: it isn't stamped 
 test("setting the Super Bowl use-by clears what the cron worked out; the ready check reads every column", async () => {
   const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by_season: 2027, use_by_seen: { year: 2027, pulledAt: "2026-12-01T00:00:00.000Z" } })] };
   const db = redemptionDb(LEAGUE, fakeClient(tables) as never);
-  await db.setSuperBowl!(EVENT, true);
+  await db.setDeadline!(EVENT, { kind: "superBowl" });
   assert.deepEqual([tables.redemption_events[0].use_by_season, tables.redemption_events[0].use_by_seen], [null, null]);
   const cols: string[] = [];
   const ready = redemptionDb(LEAGUE, fakeClient(tables, new Set(), (t, c) => { cols.push(c); return c.includes("use_by_seen") ? { code: "42703", message: "column use_by_seen does not exist" } : null; }) as never);
-  assert.equal(await ready.superBowlReady!(), false);
+  assert.equal(await ready.deadlineReady!(), false);
   assert.ok(cols.some((c) => c.includes("use_by_seen")));
 });

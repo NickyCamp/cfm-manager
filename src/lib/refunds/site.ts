@@ -19,6 +19,8 @@ import { makeUbPort } from "@/lib/store/ub";
 import { loadStackableUses, redemptionDb, redemptionPostDb } from "@/lib/redemptions/db";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { unlockItem } from "@/lib/redemptions/unlock";
+import { hasAdvance } from "@/lib/redemptions/holdings";
+import { asOfUseBy, weekHeld, type Held, type SeasonNow } from "@/lib/redemptions/wheel";
 import { applyRefund, cancelRefund, refundStatusCode, requestRefund, settleRefund, type Applied, type RefundDeps, type RefundFail } from "./actions";
 import { NOT_READY, loadAppliedUses, loadRefunds, loadUsesByIds, refundDb, tableOf } from "./db";
 import type { Refund, RefundKind, UndoLine } from "./rules";
@@ -248,13 +250,30 @@ async function teamPlayers(league: League, userId: string): Promise<Set<string> 
   }
 }
 
+/** What eventUseBy reads, so the tests can run a refund request over fakes. */
+export type UseByReads = { client: typeof supabaseAdmin; season(leagueId: string): Promise<SeasonNow | null>; now(): Date };
+const useByReads: UseByReads = {
+  client: supabaseAdmin,
+  season: async (leagueId) => (await import("@/lib/redemptions/seasonNow")).seasonNowOf(leagueId),
+  now: () => new Date(),
+};
+
 /** The use-by of the event a redeemed use is from. Throws when it can't be read. */
-async function eventUseBy(leagueId: string, messageId: string): Promise<string | null> {
-  const { data, error } = await supabaseAdmin().from("redemption_uses").select("event_id").eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();
+export async function eventUseBy(leagueId: string, messageId: string, reads: UseByReads = useByReads): Promise<string | null> {
+  const { data, error } = await reads.client().from("redemption_uses").select("event_id").eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();
   if (error || !data) throw new Error(error?.message || "That use doesn't exist. Reload the page.");
-  const event = await redemptionDb(leagueId).event(String(data.event_id));
+  const event = await redemptionDb(leagueId, reads.client).event(String(data.event_id));
   if (!event) throw new Error("That event doesn't exist any more. Reload the page.");
-  return event.useBy;
+  return refundUseBy(event, () => reads.season(leagueId), reads.now());
+}
+
+/** The use-by a refund of a redeemed use goes by. An advance deadline that has come but isn't stamped yet has closed refunds too.
+ *  Throws when the league data can't say whether it has. */
+export async function refundUseBy(event: Held, season: () => Promise<SeasonNow | null>, now: Date): Promise<string | null> {
+  if (!hasAdvance(event) || event.useBy != null) return event.useBy;
+  const stands = await season();
+  if (weekHeld(event, stands, now) === "unknown") throw new Error("the league data, which says whether the deadline has come, couldn't be read");
+  return asOfUseBy(event, stands, now);
 }
 
 /** What the request, Applied and the Discord buttons read and start, so the tests can run them over fakes (realEnv in production). */

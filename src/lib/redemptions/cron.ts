@@ -1,8 +1,9 @@
 // Special redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
-// store tracker, since any league can redeem. Five jobs:
-//  - an event with "use by the advance after the Super Bowl" gets its use-by stamped once the league moves into that offseason
-//    (superBowl.ts). This is here and not in the sync worker, which knows nothing of redemptions;
-//  - a posted wheel gets its use-by stamped once the league advances out of its use-by week (wheel.ts);
+// store tracker, since any league can redeem. Six jobs:
+//  - an event whose deadline is the advance after the Super Bowl gets it stamped (picking closed and use-by) once the league moves into
+//    that offseason (superBowl.ts). This is here and not in the sync worker, which knows nothing of redemptions;
+//  - a posted wheel gets its use-by stamped once the league advances out of its use-by week (wheel.ts), and a special event with a week
+//    deadline its close and use-by the same way;
 //  - applied uses still waiting to be seen in Madden are compared with the synced ratings, the store's way (store/verify.ts, verifyRun.ts
 //    verifyApplied) over redemption_uses; a use that never shows up is flagged and both of its posts are edited;
 //  - an event whose picking has closed, or whose use-by date has passed, gets its info and tracker posts redrawn, once for each date. Nothing
@@ -19,9 +20,10 @@ import { seasonOf } from "@/lib/store/report";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
 import { inventoryOrDefault } from "./inventoryDb";
-import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, redemptionPostDb, saveSuperBowlStep } from "./db";
+import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, loadWaitingWeekEvents, redemptionPostDb, saveSuperBowlStep, stampWeekEvent } from "./db";
 import { superBowlPlan } from "./superBowl";
-import { seasonNow } from "./seasonNow";
+import { within } from "./managers";
+import { seasonNow, SEASON_READ_MS } from "./seasonNow";
 import { weekPassed, type SeasonNow } from "./wheel";
 import { loadWaitingWheels, stampWheel } from "./wheelDb";
 
@@ -35,6 +37,8 @@ export type CronDeps = {
   data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null; season?: { year: number; stage: number; week?: number } } | null>;
   /** Where the league stands, for a wheel's use-by week: read without dropping the copy the pages use. Left out: seasonNow. */
   season?(slug: string): Promise<SeasonNow | null>;
+  /** The longest a Super Bowl stamp waits for a league's data. Left out: SEASON_READ_MS. */
+  readMs?: number;
   posts: PostDeps;
   now(): Date;
   log(message: string): void;
@@ -109,7 +113,8 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption Super Bowl dates: out of time; the rest is done next run"); break; }
     try {
-      const data = await deps.data(league.slug);
+      // a read that never answers must not hold up the other leagues' stamps
+      const data = await within(deps.readMs ?? SEASON_READ_MS, "reading the league data", deps.data(league.slug));
       // logged every run: an event that is never stamped never expires
       if (!data) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data couldn't be read; its events are checked next run`); continue; }
       for (const e of byLeague.get(league.id)!) {
@@ -120,12 +125,29 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
           continue;
         }
         if (plan.step === "season" && plan.guessed) deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} opened in an offseason with no regular-season pull seen just before; it runs to the ${plan.season} season's offseason. An admin should check that.`);
-        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? { stamp: plan.season } : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client, e.closesAt);
+        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? { stamp: plan.season } : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client);
         if (plan.step === "stamp") done++;
       }
     } catch (e) { deps.log(`redemption Super Bowl dates of ${league.slug} failed: ${(e as Error).message}`); }
   }
   if (done) out["redemption Super Bowl"] = `${done} event${done === 1 ? "" : "s"} reached the use-by (the advance after the Super Bowl).`;
+}
+
+async function eventWeeks(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
+  const events = await loadWaitingWeekEvents(deps.client);
+  if (!events.length) return;
+  let done = 0;
+  const byLeague = new Map<string, typeof events>();
+  for (const e of events) byLeague.set(e.leagueId, [...(byLeague.get(e.leagueId) ?? []), e]);
+  for (const league of await leaguesById(deps, [...byLeague.keys()])) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption event weeks: out of time; the rest is done next run"); break; }
+    try {
+      const season = await (deps.season ?? seasonNow)(league.slug);
+      if (!season) { deps.log(`redemption event weeks: ${league.slug}'s league data couldn't be read; its events are checked next run`); continue; }
+      for (const e of byLeague.get(league.id)!) if (weekPassed(season, e.season, e.week) && (await stampWeekEvent(e, deps.now(), deps.client))) done++;
+    } catch (e) { deps.log(`redemption event weeks of ${league.slug} failed: ${(e as Error).message}`); }
+  }
+  if (done) out["redemption event weeks"] = `${done} event${done === 1 ? "" : "s"} reached the use-by week.`;
 }
 
 async function wheelWeeks(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
@@ -178,8 +200,8 @@ async function removeDeleted(deadline: number | undefined, deps: CronDeps): Prom
 /** One run. `deadline` (ms since epoch): nothing further is started after it. Never throws; says what it did, by league. */
 export async function redemptionCron(o: { deadline?: number } = {}, deps: CronDeps = realCronDeps()): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  // the Super Bowl and wheel stamps come before "dates", which redraws the posts of an event whose use-by has passed
-  for (const [name, job] of [["verify", checkUses], ["Super Bowl", superBowlDates], ["wheel weeks", wheelWeeks], ["dates", redrawPassed], ["deleted posts", removeDeleted]] as const) {
+  // the Super Bowl and week stamps come before "dates", which redraws the posts of an event whose use-by has passed
+  for (const [name, job] of [["verify", checkUses], ["Super Bowl", superBowlDates], ["wheel weeks", wheelWeeks], ["event weeks", eventWeeks], ["dates", redrawPassed], ["deleted posts", removeDeleted]] as const) {
     try { await job(o.deadline, deps, out); } catch (e) { deps.log(`redemption ${name} failed: ${(e as Error).message}`); }
   }
   return out;

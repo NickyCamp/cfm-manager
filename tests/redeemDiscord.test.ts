@@ -14,6 +14,7 @@ import { grantUseDb, redemptionDb, redemptionPostDb } from "../src/lib/redemptio
 import { redeemPort } from "../src/lib/redemptions/discordPort";
 import { afterGrantUse, afterPick } from "../src/lib/redemptions/hooks";
 import { whoMayRedeemInDiscord } from "../src/lib/redemptions/site";
+import type { SeasonNow } from "../src/lib/redemptions/wheel";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
@@ -116,7 +117,7 @@ const LIMITED = {
 };
 
 /** `starts`: the league's season calendar; left out, it has none. `limited`: its redemption inventory is LIMITED. */
-function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; events?: Row[]; limited?: boolean } = {}) {
+function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; events?: Row[]; limited?: boolean; /** Where the league stands, read fresh. */ league?: { season: SeasonNow | null } } = {}) {
   const tables: Record<string, Row[]> = {
     redemption_events: o.events ?? [eventRow(OPEN, "Holiday", 100, { use_by: o.useBy === undefined ? "2027-01-15T00:00:00.000Z" : o.useBy })],
     redemptions: [], redemption_uses: [], store_uses: [],
@@ -174,6 +175,7 @@ function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; 
     seasonStarts: async () => o.starts ?? [],
     catalog: async () => (fails.inventory ? null : o.limited ? LIMITED : DEFAULT_REDEMPTION_CATALOG),
     leagueData: async () => null,
+    season: async () => o.league?.season ?? null,
     now: () => now,
     picked: (e) => { hooks.picks++; posts.push(afterPick(e, postDeps)); },
     used: (e) => { hooks.uses++; posts.push(afterGrantUse(e, postDeps)); },
@@ -612,4 +614,44 @@ test("/redeem use's player boxes follow `as`, and the option is registered", asy
   type C = { name: string; options?: C[]; choices?: { value: string }[] };
   const use = (COMMANDS as unknown as C[]).find((c) => c.name === "redeem")!.options!.find((o) => o.name === "use")!;
   assert.deepEqual(use.options!.find((o) => o.name === "as")!.choices!.map((c) => c.value), ["ota_xl", "ol_ota_xl"]);
+});
+
+// ---------- a deadline that is an advance ----------
+
+test("an advance deadline: the words say it, and pick and use go by the league data read fresh", async () => {
+  const words = "the advance after the Super Bowl";
+  const mid = { year: 2027, stage: 1, week: 3, pulledAt: "2026-12-24T06:00:00.000Z" };
+  const league: { season: SeasonNow | null } = { season: mid };
+  const w = world({ league, events: [eventRow(OPEN, "Holiday", 100, { closes_at: "9999-01-01T00:00:00.000Z", use_by: null, use_by_super_bowl: true, use_by_season: 2027 })] });
+  const options = await run(w, "pick", [{ name: "event", value: OPEN }]);
+  assert.ok(options.content!.includes(`Picking closes and unused items expire at ${words}.`), options.content);
+  assert.ok((await run(w, "mine")).content!.includes(`Picking closes at ${words}`));
+
+  const sure = (await press(w, options, "Option A")).message!;
+  league.season = null;
+  assert.match((await press(w, sure, "Confirm")).reply!, /Nothing was picked/);
+  assert.equal(w.picks().length, 0);
+  league.season = mid;
+  assert.match((await press(w, sure, "Confirm")).message!.content!, /You picked/);
+  assert.ok((await run(w, "mine")).content!.includes(`Use by ${words}.`));
+
+  const theirs = (await press(w, await run(w, "pick", [{ name: "event", value: OPEN }], OTHER), "Option A", OTHER)).message!;
+  // the Super Bowl advance is synced; the cron hasn't stamped it
+  league.season = { year: 2027, stage: 2, week: 0, pulledAt: "2026-12-24T11:00:00.000Z" };
+  assert.match((await press(w, theirs, "Confirm", OTHER)).message!.content!, /Picking has closed/);
+  assert.equal(w.picks().length, 1);
+});
+
+test("an advance deadline: a use before it goes through, and one after it is refused", async () => {
+  const league: { season: SeasonNow | null } = { season: { year: 2027, stage: 1, week: 3, pulledAt: "2026-12-24T06:00:00.000Z" } };
+  const w = world({ league, picked: true, events: [eventRow(OPEN, "Holiday", 100, { closes_at: "9999-01-01T00:00:00.000Z", use_by: null, use_by_super_bowl: true, use_by_season: 2027 })] });
+  const confirm = async (item: string) => {
+    const sure = await askUse(w, item, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
+    return buttons(sure).length ? (await press(w, sure, "Confirm")).message!.content! : sure.content!;
+  };
+  assert.match(await confirm(STEROID), /It's recorded for an admin/);
+  assert.equal(w.uses().length, 1);
+  league.season = { year: 2027, stage: 2, week: 0, pulledAt: "2026-12-24T11:00:00.000Z" };
+  assert.match(await confirm(STEROID), /expired|use-by|don't hold|pick an item/i);
+  assert.equal(w.uses().length, 1);
 });

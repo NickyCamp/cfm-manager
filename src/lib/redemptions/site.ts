@@ -28,10 +28,10 @@ import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { EventPosts, Redemption, RedemptionEvent } from "./types";
-import { seasonNow } from "./seasonNow";
+import { seasonNow, seasonNowOf } from "./seasonNow";
 import { loadManagers, within } from "./managers";
 import { redemptionStatus, type UseBy } from "./status";
-import { seasonOk } from "./wheel";
+import { seasonOk, type SeasonNow } from "./wheel";
 import { createWheel, postWheel, updateWheel } from "./wheelActions";
 import { wheelDb } from "./wheelDb";
 import { storeCapsCatalog } from "./storeCaps";
@@ -91,8 +91,8 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
     const changed = (r: { ok: true; id: string } | Fail) => { if (r.ok) follow(r.id); return done(r); };
     switch (input.action) {
       case "create": return done(await createEvent(db, input.event, by, await inventoryOrDefault(leagueId)));
-      case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId)));
-      case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
+      case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId), { season: () => seasonNow(slug) }));
+      case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow, () => seasonNow(slug)));
       case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }, () => seasonNow(slug)));
       case "delete":
         return done(await deleteAndUnpost(db, redemptionPostDb(leagueId), input.eventId, (posts) => afterResponse(() => afterEventDeleted({ leagueId, posts }))));
@@ -179,6 +179,9 @@ export type ActionDeps = {
    *  throws). Left out (tests): as unread. */
   storeCatalog?(leagueId: string): Promise<Catalog | null>;
   leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string; season?: { year: number; stage: number; week: number } } | null>;
+  /** Where the league stands, read from storage now: whether an advance deadline has come before the cron stamps it. null or left out:
+   *  it couldn't be read, and no pick is taken for such an event. */
+  season?(leagueId: string): Promise<SeasonNow | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
   picked(e: { leagueId: string; eventId: string; discordId: string }): void;
@@ -192,6 +195,7 @@ export const realActionDeps: ActionDeps = {
   catalog: (leagueId) => inventoryOrNull(leagueId),
   storeCatalog: (leagueId) => storeCapsCatalog(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
+  season: seasonNowOf,
   now: () => new Date(),
   picked: (e) => afterResponse(() => afterPick(e)),
   used: (e) => afterResponse(() => afterGrantUse(e)),
@@ -200,7 +204,8 @@ export const realActionDeps: ActionDeps = {
 /** Picks one option for a member the caller has checked. */
 export function pickFor(who: { leagueId: string; discordId: string }, input: { eventId?: unknown; optionId?: unknown }, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
   return answer(async () => {
-    const r = await redeem(deps.db(who.leagueId), deps.now(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
+    const r = await redeem(deps.db(who.leagueId), deps.now(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId },
+      async () => (await deps.season?.(who.leagueId)) ?? null);
     if (r.ok) deps.picked({ leagueId: who.leagueId, eventId: String(input.eventId), discordId: who.discordId });
     return r.ok ? { status: 200, body: { ok: true, title: r.title, option: r.option } } : failReply(r);
   });
@@ -230,7 +235,8 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
-      season: seasonOk(league?.season) ? league.season : null,
+      season: seasonOk(league?.season) ? { ...league.season, pulledAt: league.pulledAt } : null,
+      freshSeason: async () => (await deps.season?.(who.leagueId)) ?? null,
       storeCatalog: async () => (await deps.storeCatalog?.(who.leagueId)) ?? null,
       eaYear,
       // the players' ratings as the last sync has them, for the check against Madden

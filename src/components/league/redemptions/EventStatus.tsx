@@ -5,6 +5,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import type { AdminEvent, AdminItem, AdminPick, AdminStatus } from "@/lib/redemptions/site";
+import { NO_CLOSE } from "@/lib/redemptions/actions";
+import { advanceWords, closeTime } from "@/lib/redemptions/holdings";
 import type { UseBy } from "@/lib/redemptions/status";
 import { DeleteDraft, PostButton } from "./EventActions";
 import { EventEditor } from "./EventEditor";
@@ -35,14 +37,17 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
   const live = event.publishedAt != null;
   useEffect(() => dropQuery(window), []);
   const close = () => setEditing(false);
+  const closes = closeTime(event), advance = advanceWords(event);
+  // a draft whose deadline was never saved holds the placeholder close time, which is nobody's date
+  const unset = !advance && Date.parse(event.closesAt) >= Date.parse(NO_CLOSE);
   return (
     <section className="panel" aria-labelledby="rd-event">
       <h3 id="rd-event" className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Live" : "Draft"}</span> <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
       <p className="muted small">
-        Picking {when(event.opensAt)} to {when(event.closesAt)} · {event.useBy ? `use by ${when(event.useBy)}${event.useBySuperBowl ? " (the Super Bowl advance)" : ""}` : event.useBySuperBowl ? "use by the advance after the Super Bowl" : "no use-by date"}
+        {unset ? `Picking from ${when(event.opensAt)} · no deadline yet` : <>Picking {when(event.opensAt)} to {closes ? when(closes) : advance} · {event.useBy ? `use by ${when(event.useBy)}${advance ? ` (${advance})` : ""}` : advance ? "unused items expire then too" : "no use-by date"}</>}
         {!live && " · members can't see this yet"}
       </p>
-      {refused && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options are now locked. You can still change the title and dates.</p>}
+      {refused && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options are now locked. You can still change the title and deadline.</p>}
       {editing && mounted
         // keyed on the lock: if it closes while the form is open, the form starts again from the saved event
         ? <EventEditor key={String(locked)} slug={slug} items={items} event={event} locked={locked} onClose={close} onLocked={() => { close(); setRefused(true); }} />
@@ -52,7 +57,7 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
               {event.options.map((o) => <li key={o.id}><strong>{o.label}:</strong> {o.items.map((i) => `${i.qty} × ${i.label}`).join(", ")}</li>)}
             </ul>
             <div className="rd-tools">
-              <button type="button" className="btn btn-quiet store-btn" onClick={() => { setEditing(true); setRefused(false); }}>{locked ? "Edit title or dates" : "Edit"}</button>
+              <button type="button" className="btn btn-quiet store-btn" onClick={() => { setEditing(true); setRefused(false); }}>{locked ? "Edit title or deadline" : "Edit"}</button>
               {!live && picks.length === 0 && <DeleteDraft slug={slug} eventId={event.id} title={event.title} onDeleted={() => router.replace(`/l/${slug}/admin?tab=redemptions`)} />}
               {!live && <PostButton slug={slug} eventId={event.id} title={event.title} />}
               {live && !locked && <PostButton slug={slug} eventId={event.id} title={event.title} hide />}

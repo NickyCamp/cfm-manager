@@ -17,7 +17,7 @@ import { siteDb } from "@/lib/store/siteDb";
 import { siteHeld } from "@/lib/store/siteHeld";
 import { makeUbPort } from "@/lib/store/ub";
 import { loadEvents, loadRedemptions, loadStackableUses } from "@/lib/redemptions/db";
-import { holdings, type HeldGrant } from "@/lib/redemptions/holdings";
+import { hasAdvance, holdings, type HeldGrant } from "@/lib/redemptions/holdings";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { seasonOk, asOfUseBy, type SeasonNow } from "@/lib/redemptions/wheel";
 import { grantViewOf } from "@/lib/redemptions/queue";
@@ -45,7 +45,7 @@ export type GrantItemLine = {
   /** The viewer is an admin and this is expired with some left. */
   canUnlock: boolean;
 };
-export type GrantEventLines = { id: string; title: string; useBy: string | null; superBowl: boolean; /** A wheel's use-by week. */ wheelWeek?: number; option: string; items: GrantItemLine[]; uses: UseLine[] };
+export type GrantEventLines = { id: string; title: string; useBy: string | null; superBowl: boolean; /** The use-by week of a wheel, or of an event with a week deadline. */ wheelWeek?: number; option: string; items: GrantItemLine[]; uses: UseLine[] };
 
 export type Inventory =
   | { state: "cpu" }
@@ -155,12 +155,15 @@ export async function loadInventory(slug: string, leagueId: string, d: LeagueDat
     events = all.flatMap((event) => {
       const pick = picks.find((p) => p.eventId === event.id && p.status === "active");
       // the unlock is migration 0036's, as refunds are: no Unlock button while they can't be read
-      const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn, seasonOk(d.season) ? d.season : null);
+      const season = seasonOk(d.season) ? { ...d.season, pulledAt: d.pulledAt } : null;
+      const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn, season);
       if (!pick || !held) return [];
+      // no Refund button once an advance deadline has come, stamped or not
+      const refundBy = hasAdvance(event) ? asOfUseBy(event, season, now) : event.useBy;
       return [{
-        id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...(event.kind === "wheel" ? { wheelWeek: event.useByWeek } : {}), ...held,
+        id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...(event.useByWeek != null ? { wheelWeek: event.useByWeek } : {}), ...held,
         uses: uses.filter((u) => u.eventId === event.id).map((u) => inventoryLine({
-          kind: "grant", use: u, view: grantViewOf(u.row, { catalog: catalog!, others }), refund: live.get(u.row.messageId), asker, useBy: event.useBy, catalog: catalog!, refundsOn, now,
+          kind: "grant", use: u, view: grantViewOf(u.row, { catalog: catalog!, others }), refund: live.get(u.row.messageId), asker, useBy: refundBy, catalog: catalog!, refundsOn, now,
         })),
       }];
     });
