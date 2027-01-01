@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import type { AdminEvent, AdminItem, AdminPick, AdminStatus } from "@/lib/redemptions/site";
+import { NO_CLOSE } from "@/lib/redemptions/actions";
 import { advanceWords, closeTime } from "@/lib/redemptions/holdings";
 import type { UseBy } from "@/lib/redemptions/status";
 import { DeleteDraft, PostButton } from "./EventActions";
@@ -37,11 +38,13 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
   useEffect(() => dropQuery(window), []);
   const close = () => setEditing(false);
   const closes = closeTime(event), advance = advanceWords(event);
+  // a draft whose deadline was never saved holds the placeholder close time, which is nobody's date
+  const unset = !advance && Date.parse(event.closesAt) >= Date.parse(NO_CLOSE);
   return (
     <section className="panel" aria-labelledby="rd-event">
       <h3 id="rd-event" className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Live" : "Draft"}</span> <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
       <p className="muted small">
-        Picking {when(event.opensAt)} to {closes ? when(closes) : advance} · {event.useBy ? `use by ${when(event.useBy)}${advance ? ` (${advance})` : ""}` : advance ? "unused items expire then too" : "no use-by date"}
+        {unset ? `Picking from ${when(event.opensAt)} · no deadline yet` : <>Picking {when(event.opensAt)} to {closes ? when(closes) : advance} · {event.useBy ? `use by ${when(event.useBy)}${advance ? ` (${advance})` : ""}` : advance ? "unused items expire then too" : "no use-by date"}</>}
         {!live && " · members can't see this yet"}
       </p>
       {refused && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options are now locked. You can still change the title and deadline.</p>}

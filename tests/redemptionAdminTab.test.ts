@@ -11,6 +11,7 @@ import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData } from "../src/lib/league/load";
 import { loadAdminEvent, loadAdminEventForm, loadAdminRedemptions, redemptionSummary, siteRedemptionAdmin, type AdminEvent, type RedemptionSummary } from "../src/lib/redemptions/site";
 import { siteRefunds } from "../src/lib/refunds/site";
+import { NO_CLOSE } from "../src/lib/redemptions/actions";
 import { loadInventory } from "../src/lib/refunds/inventory";
 import { fakeClient } from "./wheelWorld";
 import { dropQuery, EventStatus } from "../src/components/league/redemptions/EventStatus";
@@ -184,6 +185,12 @@ test("editor: a live dated event whose picking has closed offers no deadline, an
   const shut = form("2000-01-01T00:00:00.000Z");
   assert.doesNotMatch(shut, /At the advance after the Super Bowl|On its old calendar dates/);
   assert.match(shut, /would reopen picking/);
+});
+
+test("event page: a draft with no deadline saved says so, never the placeholder date", () => {
+  const page = withRouter(React.createElement(EventStatus, { slug: "x", items: [], row: { event: { ...eventRow(false), closesAt: NO_CLOSE }, phase: "open", locked: false, picks: [] } }));
+  assert.match(page, /no deadline yet/);
+  assert.doesNotMatch(page, /9999|9998|no use-by date/);
 });
 
 test("?edit comes off the address a tick after the page is up, once, and not at all without a query", async () => {
