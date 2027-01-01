@@ -1765,3 +1765,15 @@ test("a unit split is one upsert of every row, on the purchase's own key", async
   console.error = () => {};
   try { assert.equal(await db.splitPurchase!([unit("site:a")]), false); } finally { console.error = real; }
 });
+
+test("a free item with the balance below zero is refused, one or several, as before", async () => {
+  const catalog = siteCatalog({ price: 0 });
+  for (const quantity of [1, 2]) {
+    const ub = new FakeUb(-5, [], []), db = new FakeDb();
+    const r = await buyItem(deps(ub, db, { catalog }), many("c_camp", quantity));
+    assert.ok(!r.ok && r.code === "funds");
+    assert.deepEqual(moves(ub), [], "refused before the charge");
+    assert.equal(db.purchaseRows.length, 0);
+  }
+  assert.ok((await buyItem(deps(new FakeUb(0, [], []), new FakeDb(), { catalog }), many("c_camp", 3))).ok);
+});
