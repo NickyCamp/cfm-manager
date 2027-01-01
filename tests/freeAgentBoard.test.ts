@@ -117,14 +117,14 @@ test("the first-year cap hit is the site's new-deal math: salary and total are o
 
 // ---------- ranking and the board ----------
 
-test("fits are ranked by the size of the upgrade, a starting job first at the same size", () => {
+test("every starting job is ranked before every backup one, each by the size of the upgrade", () => {
   const teams = [team(1), team(2), team(3), team(4)];
   const roster = (t: number, ...ovrs: number[]) => ovrs.map((v) => player("QB", v, { team: t }));
   const depth = rosterDepth([...roster(1, 78, 60), ...roster(2, 90, 70), ...roster(3, 70, 60), ...roster(4, 90)]);
   assert.deepEqual(teamFits({ pos: "QB", ovr: 80 }, depth, teams, null), [
-    { team: 3, starter: true, upgrade: 10 }, // tied at 10 with team 2: the starting job is first
+    { team: 3, starter: true, upgrade: 10 },
+    { team: 1, starter: true, upgrade: 2 }, // a small starting upgrade is still ahead of a big backup one
     { team: 2, starter: false, upgrade: 10 },
-    { team: 1, starter: true, upgrade: 2 },
     { team: 4, starter: false, upgrade: 0 },
   ]);
 });

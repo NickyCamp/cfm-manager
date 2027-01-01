@@ -249,7 +249,7 @@ export function FreeAgentsTable({ slug, teams, rows, initial }: { slug: string; 
       <p className="hint">
         Starter: he beats the weakest starter at his position, or the team is short there. Backup: he beats the first backup by 3 or more OVR, or the team has none.
         Starting spots: WR 3, CB 3, DT 2, every other position 1. The team&apos;s cap space now has to cover the first-year cap hit of his ask (with no ask, need alone counts).
-        Biggest upgrade first. Practice squads aren&apos;t counted.
+        Teams where he&apos;d start come first, then backup spots, each by biggest upgrade. Practice squads aren&apos;t counted.
       </p>
     </div>
   );

@@ -53,7 +53,7 @@ export function needFor(ovr: number, pos: string, depth: number[]): Omit<Fit, "t
   return ovr - backup >= BACKUP_MARGIN ? { starter: false, upgrade: ovr - backup } : null;
 }
 
-/** The teams he fits, biggest upgrade first (a starting job before a backup one at the same size). capHit: his ask's
+/** The teams he fits: every starting job (Nick, 2026-12-31: starters first), then the backup ones, each biggest upgrade first. capHit: his ask's
  *  first year, which the team's cap space has to cover (a team whose space isn't known can't be said to); null: no ask. */
 export function teamFits(p: Pick<Player, "pos" | "ovr">, depth: ReturnType<typeof rosterDepth>, teams: Pick<Team, "id" | "abbr" | "cap">[], capHit: number | null): Fit[] {
   const out: (Fit & { abbr: string })[] = [];
@@ -64,7 +64,7 @@ export function teamFits(p: Pick<Player, "pos" | "ovr">, depth: ReturnType<typeo
     if (need) out.push({ team: t.id, abbr: t.abbr, ...need });
   }
   return out
-    .sort((a, b) => b.upgrade - a.upgrade || Number(b.starter) - Number(a.starter) || a.abbr.localeCompare(b.abbr))
+    .sort((a, b) => Number(b.starter) - Number(a.starter) || b.upgrade - a.upgrade || a.abbr.localeCompare(b.abbr))
     .map(({ team, starter, upgrade }) => ({ team, starter, upgrade }));
 }
 
