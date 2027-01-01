@@ -254,7 +254,7 @@ test("an event can go back to draft only while nobody has redeemed", async () =>
   // one on the old calendar dates has to be given a deadline before it can be posted again
   const dated = await publishEvent(f.db, NOW, { eventId: f.id, by: ADMIN });
   assert.ok(!dated.ok && /no deadline yet/.test(dated.error));
-  assert.ok((await updateEvent(f.db, f.id, EXAMPLE, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, EXAMPLE, ADMIN, undefined, { now: NOW })).ok);
   assert.ok((await publishEvent(f.db, NOW, { eventId: f.id, by: ADMIN })).ok);
   assert.ok((await f.pick()).ok);
   const refused = await unpublishEvent(f.db, { eventId: f.id });
@@ -423,11 +423,11 @@ test("options can change until someone picks; unchanged options aren't rewritten
   const f = await withEvent();
   const ids = () => f.event().options.map((o) => o.id);
   const before = ids();
-  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Winter redemption" }, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Winter redemption" }, ADMIN, undefined, { now: NOW })).ok);
   assert.deepEqual(ids(), before);
   assert.equal(f.rewrites.count, 0);
   const changed = { ...EXAMPLE, options: [{ label: "Option A", items: [{ grantKey: "ota", qty: 1 }] }] };
-  assert.ok((await updateEvent(f.db, f.id, changed, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, changed, ADMIN, undefined, { now: NOW })).ok);
   assert.equal(f.event().options.length, 1);
 });
 
@@ -437,19 +437,19 @@ test("after a pick the options are refused, but title and dates still save", asy
   assert.ok((await f.pick()).ok);
   assert.equal(isLocked(f.picks), true);
   const refused = async (change: Record<string, unknown>) => {
-    const r = await updateEvent(f.db, f.id, { ...EXAMPLE, ...change }, ADMIN);
+    const r = await updateEvent(f.db, f.id, { ...EXAMPLE, ...change }, ADMIN, undefined, { now: NOW });
     assert.ok(!r.ok && r.code === "locked", JSON.stringify(change));
   };
   await refused({ options: [EXAMPLE.options[0]] });
   await refused({ options: [EXAMPLE.options[0], { ...EXAMPLE.options[1], items: [{ grantKey: "ota_xl", qty: 6 }] }] });
   // the editor of a locked event sends no options; sending the same ones is fine too
   const header = { title: "New title", opensAt: EXAMPLE.opensAt };
-  assert.ok((await updateEvent(f.db, f.id, header, ADMIN)).ok);
-  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Again" }, ADMIN)).ok);
+  assert.ok((await updateEvent(f.db, f.id, header, ADMIN, undefined, { now: NOW })).ok);
+  assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Again" }, ADMIN, undefined, { now: NOW })).ok);
   assert.equal(f.event().title, "Again");
   // the database refuses too, for a pick made between the check and the save
   const blind: RedemptionDb = { ...f.db, hasRedemption: async () => false };
-  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, options: [EXAMPLE.options[0]] }, ADMIN);
+  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, options: [EXAMPLE.options[0]] }, ADMIN, undefined, { now: NOW });
   assert.ok(!raced.ok && raced.code === "locked");
 });
 
