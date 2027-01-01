@@ -10,6 +10,7 @@ const TABS = [
   ["scores", "Scores"],
   ["teams", "Teams"],
   ["players", "Players"],
+  ["free-agents", "Free Agents"],
   ["cap", "Cap"],
   ["transactions", "Transactions"],
   ["leaders", "Leaders"],
