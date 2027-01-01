@@ -3,7 +3,7 @@ import type React from "react";
 // cards in the team binder and top-players stack. No hooks: works on the server.
 import type { CardStat, SeasonItem } from "@/lib/league/cardStats";
 import { logoVar } from "@/lib/league/logos";
-import { layoutClasses, layoutStyle, wideRoom, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
+import { backRoom, layoutClasses, layoutStyle, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 
 export type PlayerCardProps = {
   first: string;
@@ -113,7 +113,7 @@ export function backScale(p: Pick<PlayerCardProps, "stats" | "abilities" | "layo
   const chipChars = p.abilities.reduce((a, x) => a + x.title.length + 4, 0);
   const abilLines = p.abilities.length ? Math.ceil(chipChars / (horizontal ? 60 : 44)) : 0;
   const load = rows + abilLines; // 4 rows + 1 line of chips fits a tall card at full size
-  if (horizontal) return Math.round((load <= 3 ? 0.92 : load === 4 ? 0.85 : 0.77) * wideRoom(p.layout) * 1000) / 1000;
+  if (horizontal) return Math.round((load <= 3 ? 0.9 : load === 4 ? 0.85 : 0.77) * backRoom(p.layout) * 1000) / 1000;
   return load <= 5 ? 1 : load === 6 ? 0.94 : load === 7 ? 0.88 : 0.8;
 }
 
@@ -124,7 +124,7 @@ export function CardBackInner(p: PlayerCardProps) {
   const k = wide ? Math.round(backScale(p, true) * 5000 / 7) / 1000 : backScale(p);
   return (
     <div className="pcard-inner pcard-inner-back">
-      <div className="kb-head">
+      <div className="kb-head" style={wide ? ({ "--hk": backRoom(p.layout) } as React.CSSProperties) : undefined}>
         <div className={`kb-name ${p.ovr >= 99 ? "gold" : ""}`}>
           <span className="first">{p.first}</span>
           <span className="last">{p.last}</span>

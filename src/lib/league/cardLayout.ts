@@ -106,6 +106,11 @@ export const frameTurned = (l?: CardLayout, frameArt?: string) =>
 export const wideRoom = (l?: CardLayout) =>
   !l || !l.frame || !(l.stockFrame || l.customFrame) ? 1 : 1 - Math.max(0, l.frameInset - 5) * 0.025;
 
+/** The size of everything on a horizontal back (header and body), as a share of the built-in border's: the height
+ *  left inside this border (100 - 2 insets, of the short side) over the built-in's 93.2. What fits there then fits here. */
+export const backRoom = (l?: CardLayout) =>
+  !l || !l.frame || !(l.stockFrame || l.customFrame) ? 1 : Math.round(Math.min(1, (100 - 2 * l.frameInset) / 93.2) * 1000) / 1000;
+
 /** Size of the front's right column (rating, team, badges): 78% (Nick, 2026-11-13), a little less on a horizontal card. */
 export const hudScale = (l?: CardLayout) => (l?.horizontal ? Math.round(0.73 * wideRoom(l) * 1000) / 1000 : 0.78);
 

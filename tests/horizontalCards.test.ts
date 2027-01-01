@@ -3,18 +3,19 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inflateSync } from "node:zlib";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
-  DEFAULT_LAYOUT, artSize, cardSize, frameTurned, hudScale, isDefaultLayout, layoutClasses, layoutDiff, layoutStyle, normalizeLayout,
+  DEFAULT_LAYOUT, STOCK_FRAMES, artSize, backRoom, cardSize, frameTurned, hudScale, isDefaultLayout, layoutClasses, layoutDiff, layoutStyle, normalizeLayout,
   type CardLayout,
 } from "../src/lib/league/cardLayout";
 import { CardBackInner, CardFrontInner, StaticCard, backScale, type PlayerCardProps } from "../src/components/league/CardFront";
 import { CardStack } from "../src/components/league/CardStack";
 import { ArtFrame, renderCrop } from "../src/components/league/CardArtEditor";
 import { fitBorder } from "../src/components/league/CardBuilder";
-import { cardBackNode, cardNode, og, orUpright, renderCard, xfGems } from "../src/lib/discord/cardImage";
+import { cardBackNode, cardFonts, cardNode, og, orUpright, renderCard, xfGems } from "../src/lib/discord/cardImage";
 import { packPicture, sources } from "../src/lib/discord/pictures";
 import { PUT as saveLayout } from "../src/app/api/leagues/[slug]/card-art/[playerId]/layout/route";
 import { POST as addFrame } from "../src/app/api/leagues/[slug]/card-art/[playerId]/frame/route";
@@ -142,20 +143,28 @@ test("the binder and showcase stack give a horizontal card a wide slot among tal
 test("the back keeps its order with wider rows and shrinks to fit", () => {
   const p = card();
   assert.equal(backScale(p), 0.94);
-  assert.equal(backScale(p, true), 0.92);
+  assert.equal(backScale(p, true), 0.9);
   const many = Array.from({ length: 4 }, (_, i) => ({ title: `Route Technician ${i}`, tier: "Gold" }));
   assert.equal(backScale(card({ abilities: many }), true), 0.85);
   // a deep border leaves less room; no frame, or a shallow border, doesn't
   assert.ok(backScale(card({ layout: wide({ stockFrame: "golden-amber", frameInset: 10 }) }), true) < 0.81);
-  assert.equal(backScale(card({ layout: wide({ stockFrame: "golden-amber", frameInset: 10, frame: false }) }), true), 0.92);
-  assert.equal(backScale(card({ layout: wide({ stockFrame: "gold-metal", frameInset: 4.7 }) }), true), 0.92);
+  assert.equal(backScale(card({ layout: wide({ stockFrame: "golden-amber", frameInset: 10, frame: false }) }), true), 0.9);
+  // every stock border is deeper than the built-in one: header and body shrink by the height it takes
+  assert.equal(backRoom(wide({ stockFrame: "gold-metal", frameInset: 4.7 })), 0.972);
+  assert.equal(backScale(card({ layout: wide({ stockFrame: "gold-metal", frameInset: 4.7 }) }), true), 0.875);
+  assert.equal(backRoom(wide({ customFrame: true, frameInset: 2 })), 1);
+  assert.equal(backRoom(wide()), 1);
+  const head = (layout: CardLayout) => html(React.createElement(CardBackInner, { ...p, layout }));
+  assert.match(head(wide({ stockFrame: "golden-amber", frameInset: 9.6 })), /class="kb-head" style="--hk:0\.867"/);
+  assert.doesNotMatch(head(DEFAULT_LAYOUT), /--hk/);
+  for (const rule of [".kb-name .last", ".kb-sub .team", ".kb-ovr b"]) assert.match(css, new RegExp(`\\.pcard\\.wide \\${rule} \\{[^}]*var\\(--hk, 1\\)`));
   assert.equal(hudScale(DEFAULT_LAYOUT), 0.78);
   assert.equal(hudScale(wide()), 0.73);
   assert.ok(hudScale(wide({ stockFrame: "golden-amber", frameInset: 10 })) < 0.65);
 
   const k = (layout?: CardLayout) => Number(/class="kb-body" style="--k:([\d.]+)"/.exec(html(React.createElement(CardBackInner, { ...p, layout })))![1]);
   assert.equal(k(), 0.94);
-  assert.ok(Math.abs(k(wide()) - 0.92 * 5 / 7) < 0.001);
+  assert.ok(Math.abs(k(wide()) - 0.9 * 5 / 7) < 0.001);
   const order = (s: string) => [...s.matchAll(/class="(kb-head|kgrid|kb-label|kabil|kbio)"/g)].map((m) => m[1]);
   assert.deepEqual(order(html(React.createElement(CardBackInner, { ...p, layout: wide() }))), order(html(React.createElement(CardBackInner, p))));
   assert.match(css, /\.pcard\.wide \.kb-body \.kgrid \{ grid-template-columns: repeat\(7,/);
@@ -321,4 +330,60 @@ test("an uploaded border's shape is recorded from the file", async () => {
   assert.equal(w.saved()["101"].frameWide, undefined);
   assert.equal((await w.upload(new Uint8Array([1, 2, 3])))!.status, 200);
   assert.equal(w.saved()["101"].frameWide, undefined);
+});
+
+// ---------- the horizontal back fits inside its border (measured, not just scale numbers) ----------
+
+/** The pixels of a PNG (8-bit RGB or RGBA, as the picture library writes it). */
+function pixels(png: Buffer) {
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20), n = png[25] === 6 ? 4 : 3;
+  const idat: Buffer[] = [];
+  for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) if (png.toString("latin1", at + 4, at + 8) === "IDAT") idat.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  const raw = inflateSync(Buffer.concat(idat)), line = width * n, data = Buffer.alloc(line * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (line + 1)];
+    for (let x = 0; x < line; x++) {
+      const a = x >= n ? data[y * line + x - n] : 0, b = y ? data[(y - 1) * line + x] : 0, c = y && x >= n ? data[(y - 1) * line + x - n] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const add = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      data[y * line + x] = (raw[y * (line + 1) + 1 + x] + add) & 255;
+    }
+  }
+  return { width, height, line, data };
+}
+
+/** How tall Discord's back wants to be, and the room its border leaves, in pixels. The back is drawn on a canvas twice
+ *  as tall with the college line moved up under what's above it, so nothing is squeezed or cut; the college line is then
+ *  found by drawing it with and without text. */
+async function backHeight(p: PlayerCardProps) {
+  const W = 840, { height: H } = cardSize(W, true), fonts = await cardFonts();
+  const draw = async (college: string) => {
+    const root = cardBackNode({ ...p, college, draft: college }, W) as El;
+    const inner = React.Children.toArray(root.props.children)[0] as El;
+    const [head, body] = React.Children.toArray(inner.props.children) as El[];
+    const rows = React.Children.toArray(body.props.children) as El[];
+    const bio = rows[rows.length - 1];
+    const tall = React.cloneElement(root, { style: { ...styleOf(root), height: 2 * H } },
+      React.cloneElement(inner, {}, head, React.cloneElement(body, {}, ...rows.slice(0, -1), React.cloneElement(bio, { style: { ...styleOf(bio), marginTop: 0 } }))));
+    const r = await og.image(tall, { width: W, height: 2 * H, fonts });
+    return { png: pixels(Buffer.from(await r.arrayBuffer())), top: Number(styleOf(root).paddingTop ?? styleOf(root).padding), bottom: Number(styleOf(root).paddingBottom ?? styleOf(root).padding), pad: String(styleOf(body).padding) };
+  };
+  const a = await draw(""), b = await draw("MMMMMMMM");
+  let last = 0;
+  for (let y = 0; y < a.png.height; y++) if (a.png.data.compare(b.png.data, y * b.png.line, (y + 1) * b.png.line, y * a.png.line, (y + 1) * a.png.line) !== 0) last = y + 1;
+  const padBottom = parseFloat(b.pad.split(" ")[2]);
+  return { need: last + padBottom - b.top, room: H - b.top - b.bottom };
+}
+
+test("Discord's horizontal back fits inside every border, header and body", async () => {
+  await xfGems();
+  // an in-season receiver with ranked numbers and two abilities: the most rows at the largest type
+  const wr = (layout: CardLayout) => card({ layout, ...(layout.stockFrame ? { frameArt: ART } : {}),
+    season: { year: 2027, items: [{ label: "GP", value: "14" }, { label: "Rec", value: "88", rank: "2nd" }, { label: "Rec yds", value: "1,342", rank: "T-1st" }, { label: "TD", value: "11", rank: "4th" }] } });
+  const borders: Partial<CardLayout>[] = [{}, { frame: false }, ...STOCK_FRAMES.map((f) => ({ stockFrame: f.key, frameInset: f.inset })), { stockFrame: "golden-amber", frameInset: 10 }];
+  for (const b of borders) {
+    const { need, room } = await backHeight(wr(wide(b)));
+    assert.ok(need > room / 2, `measured something (${need} of ${room})`);
+    assert.ok(need <= room, `${b.stockFrame ?? (b.frame === false ? "no frame" : "built-in")} at ${b.frameInset ?? 3.4}: needs ${need}px, has ${room}px`);
+  }
 });

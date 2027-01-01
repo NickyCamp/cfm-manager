@@ -7,7 +7,7 @@ import { ImageResponse } from "next/og";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PlayerCardProps } from "@/components/league/CardFront";
-import { cardFont, cardSize, frameTurned, hudScale, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
+import { backRoom, cardFont, cardSize, frameTurned, hudScale, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 import { abilityInitials, abScale, backScale, ovrArt, posArt, initialsSize, sortAbilities, tierClass, TILE_ART, xfLetter } from "@/components/league/CardFront";
 
 const CARD_W = 750;
@@ -273,7 +273,9 @@ const ABIL_CHIP: Record<string, { bg: string; color: string }> = {
 export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
   const wide = !!p.layout?.horizontal;
   const { height: H } = cardSize(W, wide), U0 = Math.min(W, H) / 100;
-  const U = U0 * backScale(p, wide); // body sizes shrink when there's more to fit; the frame and header keep U0
+  const U = U0 * backScale(p, wide); // body sizes shrink when there's more to fit; the frame keeps U0
+  const h = wide ? U0 * backRoom(p.layout) : U0; // header sizes: a horizontal back's shrink with a deep border too
+  const badge = (wide ? 6.4 : 8.4) * h; // the team badge: smaller on a horizontal back, as on the site
   const custom = hasFrameArt(p) ? p.frameArt : undefined;
   const turn = frameTurned(p.layout, custom);
   const tier = p.dev ?? 0;
@@ -313,21 +315,21 @@ export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
       <div style={{ position: "relative", display: "flex", flexDirection: "column", width: "100%", height: "100%", borderRadius: 0.8 * U0, overflow: "hidden", color: "#fff", fontFamily: "Barlow Condensed",
         backgroundImage: `linear-gradient(180deg, ${mix(p.primary, "#0a0f18", 0.55)} 0%, #0a0f18 32%, #0a0f18 100%)` }}>
         {/* header: name, team line, overall */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: wide ? `${2.2 * U0}px ${4 * U0}px ${2 * U0}px` : `${3.2 * U0}px ${4 * U0}px ${2.6 * U0}px`, borderBottom: `${0.6 * U0}px solid ${p.secondary}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: wide ? `${2.2 * h}px ${4 * U0}px ${2 * h}px` : `${3.2 * U0}px ${4 * U0}px ${2.6 * U0}px`, borderBottom: `${0.6 * h}px solid ${p.secondary}` }}>
           <div style={{ display: "flex", flexDirection: "column", lineHeight: 1 }}>
-            <span style={{ fontSize: 4.4 * U0, fontFamily: nameF.family, fontWeight: nameF.key === "barlow" ? 700 : nameF.weight, color: p.ovr >= 99 ? "#f7d978" : "#d7deea", textTransform: "uppercase", letterSpacing: 0.8 }}>{p.first}</span>
-            <span style={{ fontSize: (p.last.length > 13 ? 9.4 * 13 / p.last.length : 9.4) * U0, fontFamily: nameF.family, fontWeight: nameF.weight, textTransform: "uppercase", lineHeight: 0.95, color: p.ovr >= 99 ? "#ffcf3a" : "#fff" }}>{p.last}</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 1.6 * U0, marginTop: 1.8 * U0, fontSize: 4 * U0, fontWeight: 700, color: "#c3cde0" }}>
+            <span style={{ fontSize: 4.4 * h, fontFamily: nameF.family, fontWeight: nameF.key === "barlow" ? 700 : nameF.weight, color: p.ovr >= 99 ? "#f7d978" : "#d7deea", textTransform: "uppercase", letterSpacing: 0.8 }}>{p.first}</span>
+            <span style={{ fontSize: (p.last.length > 13 ? 9.4 * 13 / p.last.length : 9.4) * h, fontFamily: nameF.family, fontWeight: nameF.weight, textTransform: "uppercase", lineHeight: 0.95, color: p.ovr >= 99 ? "#ffcf3a" : "#fff" }}>{p.last}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 1.6 * U0, marginTop: (wide ? 1.26 : 1.8) * h, fontSize: 4 * h, fontWeight: 700, color: "#c3cde0" }}>
               {p.teamLogo?.startsWith("data:")
                 // eslint-disable-next-line @next/next/no-img-element
-                ? <img src={p.teamLogo} alt="" width={8.4 * U0} height={8.4 * U0} style={{ width: 8.4 * U0, height: 8.4 * U0, objectFit: "contain" }} />
-                : <div style={{ width: 8.4 * U0, height: 8.4 * U0, borderRadius: 8.4 * U0, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: p.primary, border: `${0.7 * U0}px solid ${p.secondary}`, color: "#fff", fontSize: 2.9 * U0, fontWeight: 800 }}>{p.teamAbbr}</div>}
+                ? <img src={p.teamLogo} alt="" width={badge} height={badge} style={{ width: badge, height: badge, objectFit: "contain" }} />
+                : <div style={{ width: badge, height: badge, borderRadius: badge, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: p.primary, border: `${(wide ? 0.56 : 0.7) * h}px solid ${p.secondary}`, color: "#fff", fontSize: (wide ? 2.24 : 2.9) * h, fontWeight: 800 }}>{p.teamAbbr}</div>}
               <span>{`${p.pos} · #${p.jersey} · ${p.exp}`}</span>
             </div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-            <span style={{ fontSize: 14 * U0, fontFamily: numF?.family ?? "Barlow Condensed", fontWeight: numF?.weight ?? 800, lineHeight: 0.9, color: p.ovr >= 99 ? "#ffd54a" : "#fff" }}>{p.ovr}</span>
-            <span style={{ fontSize: 3.6 * U0, fontWeight: 800, letterSpacing: 1.2, color: "#c3cde0" }}>OVR</span>
+            <span style={{ fontSize: 14 * h, fontFamily: numF?.family ?? "Barlow Condensed", fontWeight: numF?.weight ?? 800, lineHeight: 0.9, color: p.ovr >= 99 ? "#ffd54a" : "#fff" }}>{p.ovr}</span>
+            <span style={{ fontSize: 3.6 * h, fontWeight: 800, letterSpacing: 1.2, color: "#c3cde0" }}>OVR</span>
           </div>
         </div>
         {/* body */}

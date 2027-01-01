@@ -1272,14 +1272,15 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .kb-row em { font: 800 calc(3.1cqw * var(--k, 1))/1 var(--card-display); font-style: normal; margin-top: calc(0.8cqw * var(--k, 1)); padding: calc(0.4cqw * var(--k, 1)) calc(1.4cqw * var(--k, 1)); border-radius: calc(1cqw * var(--k, 1)); background: rgba(255,255,255,.08); color: #c3cde0; white-space: nowrap; }
 .kb-row em.top { background: linear-gradient(135deg, #a77a00, #ffe27a 45%, #c99a10); color: #3a2a00; }
 /* Horizontal back: the same order top to bottom, with wider rows (7 ratings each, box labels beside their
-   numbers) and a header sized from the short side. The body's sizes come from --k (CardBackInner). */
-.pcard.wide .kb-head { padding: 1.6cqw 2.9cqw 1.4cqw; border-bottom-width: 0.43cqw; }
-.pcard.wide .kb-name .first { font-size: 3.14cqw; }
-.pcard.wide .kb-name .last { font-size: 6.7cqw; }
-.pcard.wide .kb-sub { font-size: 2.86cqw; margin-top: 0.9cqw; gap: 1.14cqw; }
-.pcard.wide .kb-sub .team { width: 4.6cqw; height: 4.6cqw; font-size: 1.6cqw; border-width: 0.4cqw; }
-.pcard.wide .kb-ovr b { font-size: 10cqw; }
-.pcard.wide .kb-ovr span { font-size: 2.57cqw; }
+   numbers) and a header sized from the short side. The body's sizes come from --k and the header's from --hk
+   (CardBackInner): both shrink with a deep border, so nothing is cut. */
+.pcard.wide .kb-head { padding: calc(1.6cqw * var(--hk, 1)) 2.9cqw calc(1.4cqw * var(--hk, 1)); border-bottom-width: calc(0.43cqw * var(--hk, 1)); }
+.pcard.wide .kb-name .first { font-size: calc(3.14cqw * var(--hk, 1)); }
+.pcard.wide .kb-name .last { font-size: calc(6.7cqw * var(--hk, 1)); }
+.pcard.wide .kb-sub { font-size: calc(2.86cqw * var(--hk, 1)); margin-top: calc(0.9cqw * var(--hk, 1)); gap: 1.14cqw; }
+.pcard.wide .kb-sub .team { width: calc(4.6cqw * var(--hk, 1)); height: calc(4.6cqw * var(--hk, 1)); font-size: calc(1.6cqw * var(--hk, 1)); border-width: calc(0.4cqw * var(--hk, 1)); }
+.pcard.wide .kb-ovr b { font-size: calc(10cqw * var(--hk, 1)); }
+.pcard.wide .kb-ovr span { font-size: calc(2.57cqw * var(--hk, 1)); }
 .pcard.wide .kb-body .kgrid { grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: calc(2.4cqw * var(--k, 1)); }
 .pcard.wide .kb-box { display: flex; align-items: center; gap: calc(2.4cqw * var(--k, 1)); }
 .pcard.wide .kb-label { flex: none; width: calc(17cqw * var(--k, 1)); margin: 0; }
