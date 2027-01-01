@@ -335,6 +335,25 @@ test("a season the cron hasn't recorded yet still closes picking at the advance,
   assert.ok(!late.ok && late.code === "not_open", JSON.stringify(late));
 });
 
+test("a posted week deadline with no season recorded takes no pick: it can't be told whether the week has gone", async () => {
+  const w = world("week", { use_by_season: null });
+  const no = await w.pick();
+  assert.ok(!no.ok && no.code === "unavailable", JSON.stringify(no));
+  assert.equal(w.picks(), 0);
+});
+
+test("an unlock works between the advance and the stamp when the cron never recorded the season", async () => {
+  const w = world("superBowl", { opens_at: "2026-12-11T00:00:00.000Z", use_by_season: null, use_by_seen: { year: 2027, pulledAt: "2026-12-10T06:00:00.000Z" } });
+  w.clock.at = new Date("2026-12-11T12:00:00.000Z");
+  w.sync(1, 3);
+  assert.equal((await w.pick()).ok, true);
+  w.advance();
+  assert.equal((await w.use()).ok, false);
+  const unlocked = await w.unlock();
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+  assert.equal((await w.use()).ok, true);
+});
+
 test("a draft with only calendar dates can't be posted", async () => {
   const w = world("superBowl", { published_at: null, use_by_super_bowl: false, use_by_season: null, closes_at: "2027-01-08T00:00:00.000Z" });
   const refused = await publish(w);
