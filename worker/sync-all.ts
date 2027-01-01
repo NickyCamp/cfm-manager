@@ -74,7 +74,7 @@ const CONNECTIONS = (process.env.CONNECTIONS || "").split(",").map((x) => x.trim
 type League = {
   id: string; slug: string; name: string; ea_league_id: number; console: string;
   ea_connection_id: string | null; last_sync_key: string | null; last_synced_at: string | null; last_sync_status: string | null;
-  settings: { discord?: { guildId?: string; channelId?: string | null; videos?: Partial<Record<AlertEvent, AlertVideo>> }; marketChannels?: unknown; gameChannels?: unknown; cpuGames?: unknown; activity?: unknown; draft?: unknown; tradeChannels?: TradeChannels; tradeBlock?: TradeBlockState; txChannels?: TxChannelsState; tradePicks?: TradePicks } | null;
+  settings: { discord?: { guildId?: string; channelId?: string | null; videos?: Partial<Record<AlertEvent, AlertVideo>> }; marketChannels?: unknown; gameChannels?: unknown; cpuGames?: unknown; activity?: unknown; draft?: unknown; frenzy?: { closed?: string; more?: boolean }; tradeChannels?: TradeChannels; tradeBlock?: TradeBlockState; txChannels?: TxChannelsState; tradePicks?: TradePicks } | null;
 };
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
@@ -236,6 +236,21 @@ async function refreshDraft(lg: League, log: (s: string) => void, clock: Clock) 
     log(`- Discord draft channels: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
     log(`- Discord draft channels refresh failed: ${logError(e)}`);
+  }
+}
+
+/** Asks the site to bring the Free Agency Frenzy channels up to date (only if /frenzysync was run and it isn't over).
+ *  `onlyLeft`: only when the last run left something to do (the league hasn't moved). Never fails the sync. */
+async function refreshFrenzy(lg: League, log: (s: string) => void, clock: Clock, onlyLeft = false) {
+  try {
+    const st = lg.settings?.frenzy;
+    if (!st || st.closed || (onlyLeft && !st.more) || !process.env.EA_TOKEN_KEY) return;
+    const { ts, sig } = signWorkerCall(lg.slug);
+    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/frenzy`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig }, signal: siteWait(clock) });
+    const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
+    log(`- Discord Frenzy channels: ${j.result || j.error || `HTTP ${res.status}`}`);
+  } catch (e) {
+    log(`- Discord Frenzy channels refresh failed: ${logError(e)}`);
   }
 }
 
@@ -402,6 +417,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     log("- No change since the last sync.");
     await refreshGameChannels(lg, log, clock); // box scores still owed from an earlier sync (a manual /sync should always post them)
     await refreshDraft(lg, log, clock); // a pick traded on the site since the last pull, or a post to try again
+    await refreshFrenzy(lg, log, clock, true); // a board that ran out of time
     return finish("unchanged", syncKey);
   }
 
@@ -450,7 +466,8 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   if (built) await refreshActivity(lg, log, clock);
   if (built) await refreshGameChannels(lg, log, clock);
   if (built) await postAuditFindings(lg, built.data, built.history, log, clock); // after everything a league already counts on
-  if (built) await refreshDraft(lg, log, clock); // last, so it holds nothing else up
+  if (built) await refreshDraft(lg, log, clock);
+  if (built) await refreshFrenzy(lg, log, clock); // last: drawing its cards is the slowest, so it holds nothing else up
   return finish(built ? "synced" : "failed", built ? syncKey : undefined);
 }
 

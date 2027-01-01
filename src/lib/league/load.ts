@@ -132,6 +132,17 @@ export const getLeagueHistory = cache(async (slug: string): Promise<LeagueHistor
   }
 });
 
+/** The transaction log as storage has it now, for work that posts what is new in it. null: it couldn't be read. */
+export async function freshLeagueHistory(slug: string): Promise<LeagueHistory | null> {
+  try {
+    if (!process.env.LOCAL_LEAGUE_DATA && !(await storageObject("league-data", `${slug}/history.json.gz`, { public: true, now: true }))) return null;
+    return await fetchJson<LeagueHistory>(slug, "history");
+  } catch (e) {
+    console.error("league history couldn't be read", slug, (e as Error).message);
+    return null;
+  }
+}
+
 export const getLeagueData = cache(async (slug: string): Promise<LeagueData | null> => {
   const hit = memo.get(slug);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.data;

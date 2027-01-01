@@ -50,6 +50,7 @@ import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, ty
 import { rookiesEmbed } from "./rookies";
 import { draftChannelsCmd, setDraftDate } from "./draft";
 import { draftSyncCmd } from "./draftSync";
+import { frenzySyncCmd } from "./frenzySync";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
@@ -676,6 +677,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   if (name === "draftsync") {
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
     return draftSyncCmd(i, lg, base); // checks the admin role itself
+  }
+  if (name === "frenzysync") {
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    return frenzySyncCmd(i, lg, base, opt(i, "action") === "remove"); // checks the admin role itself
   }
   if (isWheelCommand(name)) { // no league data needed
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
