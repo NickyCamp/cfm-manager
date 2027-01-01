@@ -9,7 +9,7 @@ import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredRefund, un
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
-import { MAX_UNITS, unitsOf } from "@/lib/store/quantity";
+import { clampQty, MAX_UNITS, unitsOf } from "@/lib/store/quantity";
 import { otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 import type { RefundView } from "@/lib/store/refund";
@@ -165,9 +165,8 @@ function BuyDialog({ slug, viewer, item: row, balance, onClose, onStuckClose, on
   // how many: the picker stops at what fits the limits and the Tickets as the page read them (the server checks again)
   const most = Math.max(1, row.most ?? MAX_UNITS);
   const [typed, setTyped] = useState("1");
-  const within = (v: string | number) => Math.min(most, Math.max(1, Math.floor(Number(v)) || 1));
-  const qty = within(typed);
-  const pick = (v: string | number) => { setErr(""); setTyped(v === "" ? "" : String(within(v))); };
+  const qty = clampQty(typed, most);
+  const pick = (v: string | number) => { setErr(""); setTyped(v === "" ? "" : String(clampQty(v, most))); };
   const item = { ...row, quantity: qty };
   const total = item.price * qty, name = unitsOf(item.label, qty);
   // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page

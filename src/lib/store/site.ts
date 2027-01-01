@@ -596,9 +596,8 @@ export async function siteBuy(slug: string, input: { itemKey?: unknown; requestI
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
   // a page opened before the price was sent along
   if (typeof input.price !== "number" || !Number.isInteger(input.price) || input.price < 0) return { status: 400, body: { ok: false, error: "Reload the page and try again." } };
-  const quantity = input.quantity ?? 1;
-  if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
-  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect), quantity);
+  // buyItem refuses anything but a whole number of 1 or more
+  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect), (input.quantity ?? 1) as number);
 }
 
 /** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */

@@ -6,6 +6,9 @@ export const MAX_UNITS = 1000;
 
 const num = (n: number) => n.toLocaleString("en-US");
 
+/** What the store page's picker holds for `v` typed or tapped: a whole number from 1 to `most`. */
+export const clampQty = (v: string | number, most: number): number => Math.min(most, Math.max(1, Math.floor(Number(v)) || 1));
+
 /** "3 x OTA" (the label alone for one). */
 export const unitsOf = (label: string, qty: number): string => (qty > 1 ? `${qty} x ${label}` : label);
 

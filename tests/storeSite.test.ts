@@ -4,9 +4,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { applyPending, checkUse, effectSnapshot, eligiblePlayers, kindOfUse, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
-import { buyBlock, limitRows, limitErrorForUse } from "../src/lib/store/limits";
+import { buyBlock, buyRoom, limitRows, limitErrorForUse } from "../src/lib/store/limits";
+import { clampQty, MAX_UNITS } from "../src/lib/store/quantity";
+import { siteHeld } from "../src/lib/store/siteHeld";
+import { siteDb } from "../src/lib/store/siteDb";
+import { catalogFor, loadReview, type Setup } from "../src/lib/store/site";
+import { purchaseForUse } from "../src/lib/refunds/rules";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
+import type { Catalog, CatalogItem, CatalogLimit } from "../src/lib/store/catalogDoc/types";
 import { heldRows, isCarriedName, storeItemFor, type UbHeld, type UbItem } from "../src/lib/store/catalog";
-import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, refundItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
+import { buyItem, httpStatus, isRequestId, oneAtATime, StoreUnavailable, consumeItem, refundItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
 import { refundableOf, refundViews, REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
 import { purchasesFromRows } from "../src/lib/store/db";
 import { buildReport } from "../src/lib/store/report";
@@ -281,7 +288,9 @@ class FakeUb implements UbPort {
   async adjust(_id: string, delta: number, reason: string) { this.log.push(`reason:${reason}`); this.step(`adjust${delta < 0 ? "-" : "+"}`); this.cash += delta; return this.cash; }
   async storeItems() { this.step("storeItems"); return this.items; }
   async inventory() { this.step("inventory"); return this.inv.map((i) => ({ ...i })); }
-  async addItem(_id: string, itemId: string) { this.step("addItem"); const h = this.inv.find((i) => i.itemId === itemId); if (h) h.quantity++; else this.inv.push({ itemId, name: this.items.find((i) => i.id === itemId)!.name, quantity: 1 }); }
+  /** How many an add really puts in (left out: as many as asked for). */
+  adds: number | undefined;
+  async addItem(_id: string, itemId: string, qty = 1) { this.step("addItem"); this.log.push(`add:${qty}`); const n = this.adds ?? qty; const h = this.inv.find((i) => i.itemId === itemId); if (h) h.quantity += n; else if (n) this.inv.push({ itemId, name: this.items.find((i) => i.id === itemId)!.name, quantity: n }); }
   async removeItem(_id: string, itemId: string, qty: number) { this.step("removeItem"); const h = this.inv.find((i) => i.itemId === itemId); if (h) h.quantity -= qty; }
 }
 /** An in-memory lock table with the same rules as store_locks: one row per member, taken over once it has expired. */
@@ -325,6 +334,15 @@ class FakeDb implements StoreDb {
     return true;
   }
   async clearFlag(kind: "purchase" | "use", id: string) { const r = this.rowOf(kind, id); if (r) { r.needsReview = false; r.reviewNote = null; } return true; }
+  /** One write, like siteDb's upsert: every row, or none. */
+  splits: PurchaseRow[][] = [];
+  splitFails = false;
+  async splitPurchase(rows: PurchaseRow[]) {
+    if (this.splitFails) return false;
+    this.splits.push(rows.map((r) => ({ ...r })));
+    for (const row of rows) { const i = this.purchaseRows.findIndex((r) => r.messageId === row.messageId); if (i < 0) this.purchaseRows.push({ ...row }); else this.purchaseRows[i] = { ...row }; }
+    return true;
+  }
   // ---- refunds (migration 0020): the refund state of a purchase row lives beside it, like its columns ----
   refunds = new Map<string, { state: "refunding" | "refunded"; ref: string; amount?: number; at?: string }>();
   noRefundColumns = false;
@@ -1396,4 +1414,354 @@ test("refund: the member lock outlasts the longest route, and the member's other
   assert.ok(!r2.ok && r2.needsAdmin);
   assert.match(db2.flags[0].note, /another request of the member's is waiting/);
   assert.ok(!ub2.log.includes("removeItem"));
+});
+
+// ---------- buying several at once ----------
+
+const many = (itemKey: string, quantity: number, requestId = RID) => ({ ...buyReq(itemKey, requestId), quantity });
+const NO_ADMIN = (db: FakeDb) => db.purchaseRows.every((r) => !r.needsReview && r.reviewNote === null);
+const moves = (ub: FakeUb) => ub.log.filter((l) => l === "adjust-" || l === "adjust+" || l === "addItem");
+/** A league's catalog with a limit of its own on OTAs bought. */
+const limited = (limit: number, o: Partial<CatalogLimit> = {}): Catalog => ({ ...DEFAULT_CATALOG, limits: [...DEFAULT_CATALOG.limits, { id: "l_ota", label: "OTA", keys: ["ota"], scope: "season", counts: "purchases", limit, ...o }] });
+const siteCatalog = (o: Partial<CatalogItem> = {}): Catalog => ({ ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, { key: "c_camp", label: "Camp", group: DEFAULT_CATALOG.groups[0].key, price: 1_000, enabled: true, archived: false, order: 99, holding: "site", builtin: false, refundable: true, effect: { kind: "manual", text: "Camp", note: false }, ...o }] });
+
+test("several: one charge of all, one add of all, one row until confirmed, then one row each", async () => {
+  const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
+  let pending: PurchaseRow[] = [];
+  const add = ub.addItem.bind(ub);
+  ub.addItem = async (id, itemId, qty) => { pending = db.purchaseRows.map((r) => ({ ...r })); await add(id, itemId, qty); };
+  const marks: string[] = [];
+  const r = await buyItem(deps(ub, db, { recorded: (k) => { marks.push(k); } }), many("ota", 3));
+  assert.ok(r.ok && r.price === 45_000 && r.qty === 3 && r.balance === 5_000);
+  assert.deepEqual(moves(ub), ["adjust-", "addItem"], "no per-unit calls");
+  assert.ok(ub.log.includes("add:3") && ub.log.includes("reason:CFM store: 3 x OTA"));
+  assert.deepEqual(ub.inv.map((i) => i.quantity), [3]);
+  assert.deepEqual(pending.map((p) => [p.messageId, p.qty, p.amount, p.needsReview]), [[`site:${RID}`, 3, 45_000, true]], "while it is going through: one flagged row");
+  assert.equal(db.splits.length, 1, "split in one write");
+  assert.deepEqual(db.purchaseRows.map((p) => [p.messageId, p.qty, p.amount]), [[`site:${RID}`, 1, 15_000], [`site:${RID}--2`, 1, 15_000], [`site:${RID}--3`, 1, 15_000]]);
+  assert.ok(NO_ADMIN(db));
+  assert.ok(db.purchaseRows.every((p) => isRequestId(p.messageId.slice("site:".length))), "each row's id is one the admins' list can resolve");
+  assert.deepEqual(marks, ["purchase"], "recorded once");
+});
+
+test("several: one is bought exactly as before", async () => {
+  const ub = new FakeUb(20_000, STORE, []), db = new FakeDb();
+  const r = await buyItem(deps(ub, db), many("ota", 1));
+  assert.deepEqual(r, { ok: true, item: "OTA", price: 15_000, balance: 5_000 });
+  assert.equal(db.splits.length, 0);
+  assert.equal(ub.counts.get("inventory"), 1, "a successful add of one isn't read back");
+  assert.ok(ub.log.includes("reason:CFM store: OTA"));
+});
+
+test("several: the same request sent twice buys once, whatever the second one asks for", async () => {
+  const ub = new FakeUb(100_000, STORE, []), db = new FakeDb();
+  const [a, b] = await Promise.all([buyItem(deps(ub, db), many("ota", 3)), buyItem(deps(ub, db), many("ota", 3))]);
+  assert.equal([a, b].filter((x) => x.ok).length, 1);
+  for (const quantity of [1, 2]) {
+    const again = await buyItem(deps(ub, db), many("ota", quantity));
+    assert.ok(!again.ok && again.code === "duplicate");
+  }
+  assert.equal(ub.cash, 55_000);
+  assert.equal(db.purchaseRows.length, 3);
+  // no request can name a later unit's row, so none can write over it
+  const named = await buyItem(deps(ub, db), many("ota", 1, `${RID}--2`));
+  assert.ok(!named.ok && named.code === "bad");
+  assert.equal(db.purchaseRows.length, 3);
+});
+
+test("several: a quantity that isn't a whole number of 1 or more, too big, on a planned upgrade, or with no way to split", async () => {
+  const ub = new FakeUb(10_000_000, STORE, []), db = new FakeDb();
+  for (const quantity of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "2" as unknown as number]) {
+    const r = await buyItem(deps(ub, db), many("ota", quantity));
+    assert.ok(!r.ok && r.code === "bad", String(quantity));
+  }
+  const big = await buyItem(deps(ub, db), many("ota", MAX_UNITS + 1));
+  assert.ok(!big.ok && big.code === "limit" && /1,000/.test(big.error));
+  const planned = await buyItem(deps(ub, db), { ...many("ota", 2), expect: { add: {}, weight: 0 } });
+  assert.ok(!planned.ok && planned.code === "bad");
+  const long = await buyItem(deps(ub, db), many("ota", 2, "a".repeat(55)));
+  assert.ok(!long.ok && long.code === "bad", "its later rows' ids would be too long");
+  const old = new FakeDb() as StoreDb & FakeDb;
+  old.splitPurchase = undefined as never;
+  const none = await buyItem(deps(ub, old), many("ota", 2));
+  assert.ok(!none.ok && none.code === "unavailable");
+  assert.deepEqual(moves(ub), []);
+  assert.equal(db.purchaseRows.length + old.purchaseRows.length, 0);
+});
+
+test("several: the price, the sale or the room changed since the picker was shown", async () => {
+  const ub = new FakeUb(100_000, STORE, []), db = new FakeDb();
+  const price = await buyItem(deps(ub, db), { ...many("ota", 3), expectPrice: 12_000 });
+  assert.ok(!price.ok && price.code === "price_changed");
+  const offSale: Catalog = { ...DEFAULT_CATALOG, items: DEFAULT_CATALOG.items.map((i) => (i.key === "ota" ? { ...i, enabled: false } : i)) };
+  const off = await buyItem(deps(ub, db, { catalog: offSale }), many("ota", 3));
+  assert.ok(!off.ok && /no longer sold/.test(off.error));
+  // room for 4 when the picker was shown; two were bought since
+  const since = new FakeDb({ purchases: [bought("ota", "2026-11-20T12:00:00Z"), bought("ota", "2026-11-21T12:00:00Z")] });
+  const room = await buyItem(deps(ub, since, { catalog: limited(4) }), many("ota", 4));
+  assert.ok(!room.ok && room.code === "limit");
+  assert.equal(room.error, "You can buy 2 more this season (the ota limit is 4 per season). Nothing was bought.");
+  assert.deepEqual(moves(ub), []);
+  assert.equal(db.purchaseRows.length + since.purchaseRows.length, 0);
+  assert.ok((await buyItem(deps(ub, since, { catalog: limited(4) }), many("ota", 2))).ok, "what fits is bought");
+});
+
+test("several: more than the limit, more than the Tickets, or both: nothing is bought, and it says how many fit", async () => {
+  const cases: [number, number, number, string, string][] = [
+    // Tickets, limit, asked, code, message
+    [100_000, 2, 3, "limit", "You can buy 2 more this season (the ota limit is 2 per season). Nothing was bought."],
+    [32_000, 9, 3, "funds", "3 x OTA cost 45,000 Tickets and you have 32,000: you can buy 2. Nothing was bought."],
+    [32_000, 1, 3, "limit", "You can buy 1 more this season (the ota limit is 1 per season). Nothing was bought."],
+    [16_000, 2, 3, "funds", "3 x OTA cost 45,000 Tickets and you have 16,000: you can buy 1. Nothing was bought."],
+    [10_000, 2, 3, "funds", "OTA costs 15,000 Tickets and you have 10,000."],
+    [100_000, 0, 3, "limit", "Only one ota per season, and you've already bought one."],
+  ];
+  for (const [cash, limit, asked, code, message] of cases) {
+    const ub = new FakeUb(cash, STORE, []);
+    const db = new FakeDb(limit ? {} : { purchases: [bought("ota", "2026-11-20T12:00:00Z")] });
+    const r = await buyItem(deps(ub, db, { catalog: limited(limit || 1) }), many("ota", asked));
+    assert.ok(!r.ok, message);
+    assert.deepEqual([r.code, r.error], [code, message]);
+    assert.deepEqual(moves(ub), []);
+    assert.equal(db.purchaseRows.length, 0);
+    assert.equal(ub.cash, cash);
+  }
+});
+
+test("several: a limit counting both counts what is held, and each one bought counts for the next", async () => {
+  const both = limited(4, { counts: "both" });
+  const ub = new FakeUb(200_000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }]), db = new FakeDb();
+  const r = await buyItem(deps(ub, db, { catalog: both }), many("ota", 3));
+  assert.ok(!r.ok && r.error.startsWith("You can buy 2 more this season"), !r.ok ? r.error : "");
+  assert.deepEqual(moves(ub), []);
+  assert.ok((await buyItem(deps(ub, db, { catalog: both }), many("ota", 2))).ok);
+  // 1 held and 2 used before: used and held count together, and so does each new one
+  const used = new FakeDb({ uses: [use("ota", "2026-11-20T12:00:00Z", 2)] });
+  assert.equal(buyRoom("ota", [], used.history.uses!, { ota: 1 }, both, { starts: STARTS, now: NOW }, 5).room, 1);
+  // the built-in amnesty: one a cycle, so never two
+  const am = await buyItem(deps(new FakeUb(500_000, STORE, []), new FakeDb()), many("amnesty", 2));
+  assert.ok(!am.ok && am.error === "You can buy 1 more this Madden cycle (the amnesty limit is 1 per Madden cycle). Nothing was bought.", !am.ok ? am.error : "");
+});
+
+test("several: a buy near a season's start has both seasons' room, as single buys in a row would", () => {
+  const when = { starts: STARTS, now: new Date("2026-11-15T14:00:00.000Z") }; // season 3's start day
+  assert.equal(buyRoom("ota", [], [], 0, limited(2), when, 10).room, 4, "two for season 2, two for season 3");
+  assert.equal(buyRoom("ota", [bought("ota", "2026-10-01T12:00:00Z")], [], 0, limited(2), when, 10).room, 3);
+  assert.equal(buyRoom("ota", [], [], 0, limited(2), { starts: STARTS, now: new Date("2026-11-20T12:00:00.000Z") }, 10).room, 2, "the start day is over");
+  assert.equal(buyBlock("ota", [], [], 0, limited(2), when, 4), null);
+  assert.ok(buyBlock("ota", [], [], 0, limited(2), when, 5));
+});
+
+test("several: the balance changed between the check and the charge: all of it is given back, or flagged", async () => {
+  const ub = new FakeUb(20_000, STORE, []), db = new FakeDb();
+  ub.staleBalance = 50_000;
+  const r = await buyItem(deps(ub, db), many("ota", 3));
+  assert.ok(!r.ok && r.code === "funds" && /your 45,000 Tickets were given back/.test(r.error));
+  assert.equal(ub.cash, 20_000);
+  assert.equal(db.purchaseRows.length, 0);
+  assert.ok(!ub.log.includes("addItem"));
+  const bad = new FakeUb(20_000, STORE, [], (op) => (op === "adjust+" ? new UbError(500, "server", "x") : undefined)), db2 = new FakeDb();
+  bad.staleBalance = 50_000;
+  const r2 = await buyItem(deps(bad, db2), many("ota", 3));
+  assert.ok(!r2.ok && r2.needsAdmin);
+  assert.deepEqual(db2.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview]), [[3, 45_000, true]]);
+});
+
+test("several: a refused charge moves nothing; a lost one counts only at exactly the balance less all of them", async () => {
+  const refused = new FakeUb(50_000, STORE, [], (op) => (op === "adjust-" ? new UbError(400, "client", "no") : undefined)), db = new FakeDb();
+  const r = await buyItem(deps(refused, db), many("ota", 3));
+  assert.ok(!r.ok && !r.needsAdmin);
+  assert.equal(db.purchaseRows.length, 0);
+  // what the balance reads after the lost answer: 50,000 before, 45,000 to pay
+  for (const [after, ok] of [[5_000, true], [35_000, false], [50_000, false], [null, false]] as const) {
+    const ub = new FakeUb(50_000, STORE, []), d = new FakeDb();
+    let lost = false;
+    ub.adjust = async () => { lost = true; if (after != null) ub.cash = after; throw new UbError(0, "network", "timeout"); };
+    const balance = ub.balance.bind(ub);
+    ub.balance = async () => { if (lost && after == null) throw new UbError(0, "network", "down"); return balance(); };
+    const got = await buyItem(deps(ub, d), many("ota", 3));
+    assert.equal(got.ok, ok, String(after));
+    if (ok) assert.equal(d.purchaseRows.length, 3);
+    else {
+      assert.ok(!got.ok && got.code === "unconfirmed" && got.needsAdmin);
+      assert.deepEqual(d.purchaseRows.map((p) => [p.qty, p.needsReview]), [[3, true]]);
+      assert.match(d.flags[0].note, /charge of 45000/);
+      assert.ok(!ub.log.includes("addItem"));
+    }
+  }
+});
+
+test("several: a refused add gives all the Tickets back, or flags", async () => {
+  const ub = new FakeUb(50_000, STORE, [], (op) => (op === "addItem" ? new UbError(400, "client", "bad item") : undefined)), db = new FakeDb();
+  const r = await buyItem(deps(ub, db), many("ota", 3));
+  assert.ok(!r.ok && /given back/.test(r.error));
+  assert.equal(ub.cash, 50_000);
+  assert.equal(db.purchaseRows.length, 0);
+  assert.ok(ub.log.includes("reason:CFM store: refund, 3 x OTA wasn't added"));
+  const no = new FakeUb(50_000, STORE, [], (op) => (op === "addItem" || op === "adjust+" ? new UbError(400, "client", "no") : undefined)), db2 = new FakeDb();
+  const r2 = await buyItem(deps(no, db2), many("ota", 3));
+  assert.ok(!r2.ok && r2.code === "refund_failed" && r2.needsAdmin);
+  assert.deepEqual(db2.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview]), [[3, 45_000, true]]);
+  assert.match(db2.flags[0].note, /45000 Tickets were taken, adding 3 x OTA was refused/);
+});
+
+test("several: only an inventory with exactly that many more counts the add, after a lost answer and after a success", async () => {
+  for (const lost of [true, false]) {
+    // how many really arrive; null: the inventory can't be read
+    for (const arrive of [3, 0, 1, 2, 4, null]) {
+      const ub = new FakeUb(50_000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }], (op, n) => (arrive == null && op === "inventory" && n > 1 ? new UbError(0, "network", "down") : undefined));
+      ub.adds = arrive ?? 3;
+      const add = ub.addItem.bind(ub);
+      if (lost) ub.addItem = async (id, itemId, qty) => { await add(id, itemId, qty); throw new UbError(0, "network", "timeout"); };
+      const db = new FakeDb(), what = `${lost ? "lost" : "success"} ${arrive}`;
+      const r = await buyItem(deps(ub, db), many("ota", 3));
+      assert.equal(r.ok, arrive === 3, what);
+      assert.equal(ub.cash, 5_000, "never credited on a guess: " + what);
+      assert.ok(!ub.log.includes("adjust+"), what);
+      if (arrive === 3) { assert.equal(db.purchaseRows.length, 3); continue; }
+      assert.ok(!r.ok && r.code === "unconfirmed" && r.needsAdmin, what);
+      assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.needsReview]), [[3, true]], what);
+      assert.match(db.flags[0].note, new RegExp(`adding 3 x OTA wasn't confirmed: held 2 before, ${arrive == null ? "unreadable" : 2 + arrive} after`), what);
+      // the flag stops everything of theirs, refunds included
+      const next = await buyItem(deps(ub, db), many("ota", 1, "99999999-2222-3333-4444-555555555555"));
+      assert.ok(!next.ok && next.code === "needs_admin", what);
+    }
+  }
+});
+
+test("several: a split that can't be saved leaves the one row for an admin, and it is never the member's to refund", async () => {
+  const logs: string[] = [];
+  const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
+  db.splitFails = true;
+  const r = await buyItem(deps(ub, db, { log: (m) => logs.push(m) }), many("ota", 3));
+  assert.ok(r.ok, "the items are theirs");
+  assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview]), [[3, 45_000, true]]);
+  assert.ok(logs.some((l) => /stays listed for an admin/.test(l)));
+  const blocked = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!blocked.ok && blocked.code === "needs_admin");
+  // an admin marks it resolved: still counted as three bought, still not refundable by the member
+  await db.clearFlag("purchase", `site:${RID}`);
+  db.purchaseRows[0].reviewNote = "resolved by admin";
+  const after = await refundItem(deps(ub, db), rReq("ota", REF2));
+  assert.ok(!after.ok && after.code === "not_refundable");
+  assert.equal(ub.cash, 5_000);
+});
+
+test("several, held on the site: one charge, one row each, each held and counted", async () => {
+  const catalog = siteCatalog();
+  const ub = new FakeUb(10_000, [], []), db = new FakeDb();
+  const r = await buyItem(deps(ub, db, { catalog }), many("c_camp", 4));
+  assert.ok(r.ok && r.price === 4_000 && r.qty === 4);
+  assert.deepEqual(moves(ub), ["adjust-"]);
+  assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.amount]), [[1, 1_000], [1, 1_000], [1, 1_000], [1, 1_000]]);
+  assert.ok(NO_ADMIN(db));
+  assert.equal(siteHeld(await db.sitePurchases(), [], catalog)[0].qty, 4);
+  // refunded one at a time
+  for (let i = 0; i < 4; i++) {
+    const back = await refundItem(deps(ub, db, { catalog }), { discordId: ME, itemKey: "c_camp", requestId: `bbbbbbbb-2222-3333-4444-00000000000${i}`, expectAmount: 1_000 });
+    assert.ok(back.ok, back.ok ? "" : back.error);
+  }
+  assert.equal(ub.cash, 10_000);
+  assert.deepEqual(siteHeld(await db.sitePurchases(), [], catalog), []);
+  // too few Tickets, and a price that changes after the row is written: nothing is charged
+  const poor = await buyItem(deps(new FakeUb(2_500, [], []), new FakeDb(), { catalog }), many("c_camp", 3));
+  assert.ok(!poor.ok && poor.error === "3 x Camp cost 3,000 Tickets and you have 2,500: you can buy 2. Nothing was bought.", !poor.ok ? poor.error : "");
+  for (const [now, code] of [[siteCatalog({ price: 2_000 }), "price_changed"], [siteCatalog({ enabled: false }), "limit"]] as const) {
+    const u = new FakeUb(10_000, [], []), d = new FakeDb();
+    const got = await buyItem(deps(u, d, { catalog, reload: async () => now }), many("c_camp", 3));
+    assert.ok(!got.ok && got.code === code);
+    assert.equal(d.purchaseRows.length, 0);
+    assert.deepEqual(moves(u), []);
+  }
+  // a lost charge: exactly all three less
+  const lostUb = new FakeUb(10_000, [], []), lostDb = new FakeDb();
+  lostUb.adjust = async () => { lostUb.cash = 7_000; throw new UbError(0, "network", "timeout"); };
+  assert.ok((await buyItem(deps(lostUb, lostDb, { catalog }), many("c_camp", 3))).ok);
+  assert.equal(lostDb.purchaseRows.length, 3);
+});
+
+test("several: each unit is refunded on its own, newest purchase first, at what it cost", async () => {
+  const ub = new FakeUb(100_000, STORE, []), db = new FakeDb();
+  assert.ok((await buyItem(deps(ub, db), many("ota", 3))).ok);
+  // a later single buy, at a new price
+  const dearer: Catalog = { ...DEFAULT_CATALOG, items: DEFAULT_CATALOG.items.map((i) => (i.key === "ota" ? { ...i, price: 18_000 } : i)) };
+  const later = new Date(NOW.getTime() + 60_000);
+  assert.ok((await buyItem(deps(ub, db, { catalog: dearer, now: () => later }), buyReq("ota", "99999999-2222-3333-4444-555555555555"))).ok);
+  assert.equal(ub.cash, 37_000);
+  assert.deepEqual(refundViews([held1("ota", 4)], await db.sitePurchases(), []), [{ key: "ota", label: "OTA", count: 4, price: 18_000 }]);
+  const paid: number[] = [];
+  for (const [i, amount] of [18_000, 15_000, 15_000, 15_000].entries()) {
+    const r = await refundItem(deps(ub, db, { catalog: dearer }), rReq("ota", `cccccccc-2222-3333-4444-00000000000${i}`, amount));
+    assert.ok(r.ok, r.ok ? "" : r.error);
+    paid.push(r.price);
+  }
+  assert.deepEqual(paid, [18_000, 15_000, 15_000, 15_000]);
+  assert.equal(ub.cash, 100_000);
+  assert.equal(ub.inv[0].quantity, 0);
+  const none = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!none.ok && none.code === "not_refundable");
+});
+
+test("several: after one is used, the others are refunded and no more; a used one is paid back by its own unit", async () => {
+  const ub = new FakeUb(45_000, STORE, []), db = new FakeDb();
+  assert.ok((await buyItem(deps(ub, db), many("ota", 3))).ok);
+  ub.inv[0].quantity = 2;
+  db.history.uses = [use("ota", "2026-12-01T13:00:00.000Z")];
+  for (let i = 0; i < 2; i++) assert.ok((await refundItem(deps(ub, db), rReq("ota", `dddddddd-2222-3333-4444-00000000000${i}`))).ok);
+  assert.equal(ub.cash, 30_000);
+  ub.inv[0].quantity = 5; // others from UnbelievaBoat's own store
+  const third = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!third.ok && third.code === "not_refundable");
+  // the applied use's refund (lib/refunds) finds the one unit that paid for it
+  const paidBy = purchaseForUse({ itemKey: "ota", usedAt: "2026-12-01T13:00:00.000Z" }, db.history.uses, await db.sitePurchases());
+  assert.equal(paidBy?.amount, 15_000);
+  assert.equal(paidBy?.qty, 1);
+});
+
+test("the store page's rows say how many can be bought, and why when a limit is what stops it", () => {
+  const base = { held: [], items: STORE, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: true, needsAccess: false, blocked: false, starts: STARTS, now: NOW, catalogOk: true };
+  const row = (o: Partial<Parameters<typeof catalogFor>[0]> = {}) => catalogFor({ ...base, ...o }).find((r) => r.key === "ota")!;
+  assert.deepEqual([row().most, row().mostWhy], [6, undefined]);
+  const two = row({ catalog: limited(2) });
+  assert.deepEqual([two.most, two.mostWhy], [2, "You can buy 2 more this season (the ota limit is 2 per season)."]);
+  assert.deepEqual([row({ catalog: limited(9), balance: 31_000 }).most, row({ catalog: limited(9), balance: 31_000 }).mostWhy], [2, undefined]);
+  assert.equal(row({ balance: null }).most, MAX_UNITS);
+  assert.deepEqual([row({ balance: 100 }).blocked, row({ balance: 100 }).most], ["Not enough Tickets", undefined]);
+  assert.equal(row({ catalog: limited(1), purchases: [bought("ota", "2026-11-20T12:00:00Z")] }).blocked, "Only one ota per season, and you've already bought one.");
+});
+
+test("the picker holds a whole number from 1 to what fits", () => {
+  assert.deepEqual(["", "0", "-2", "1", "2.9", "3", "9", "abc"].map((v) => clampQty(v, 3)), [1, 1, 1, 1, 2, 3, 3, 1]);
+});
+
+test("the admins' list says how many a stuck purchase of several is", async () => {
+  let selected = "";
+  const row = (qty: number) => ({ message_id: `site:${RID}`, discord_user_id: ME, item_key: "ota", raw_name: "OTA", qty, bought_at: "2026-11-20T12:00:00Z", review_note: "x", refund_state: null, refund_request_id: null });
+  const client = (data: unknown[]) => (() => ({ from: (table: string) => {
+    const chain: Record<string, unknown> = new Proxy({}, { get: (_t, k) => {
+      if (k === "then") return (ok: (v: unknown) => void) => ok({ data: table === "store_purchases" ? data : [], error: null });
+      return (...args: string[]) => { if (k === "select" && table === "store_purchases") selected = args[0]; return chain; };
+    } });
+    return chain;
+  } })) as unknown as Parameters<typeof loadReview>[2];
+  const setup = { lg: { id: "league-1", slug: "lg", settings: {} }, cfg: {}, starts: [] } as unknown as Setup;
+  assert.equal((await loadReview(setup, null, client([row(3)])))![0].item, "3 x OTA");
+  assert.match(selected, /\bqty\b/);
+  assert.equal((await loadReview(setup, null, client([row(1)])))![0].item, "OTA");
+});
+
+test("a unit split is one upsert of every row, on the purchase's own key", async () => {
+  const calls: { rows: Record<string, unknown>[]; options: unknown }[] = [];
+  let error: { message: string } | null = null;
+  const client = (() => ({ from: (table: string) => ({ upsert: async (rows: Record<string, unknown>[], options: unknown) => { assert.equal(table, "store_purchases"); calls.push({ rows, options }); return { error }; } }) })) as unknown as Parameters<typeof siteDb>[1];
+  const unit = (messageId: string): PurchaseRow => ({ messageId, discordUserId: ME, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15_000, boughtAt: NOW.toISOString(), needsReview: false, reviewNote: null });
+  const db = siteDb("league-1", client);
+  assert.equal(await db.splitPurchase!([unit("site:a"), unit("site:a--2")]), true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].options, { onConflict: "league_id,message_id" });
+  assert.deepEqual(calls[0].rows.map((r) => [r.league_id, r.message_id, r.qty, r.amount, r.needs_review, r.review_note]), [["league-1", "site:a", 1, 15_000, false, null], ["league-1", "site:a--2", 1, 15_000, false, null]]);
+  error = { message: "down" };
+  const real = console.error;
+  console.error = () => {};
+  try { assert.equal(await db.splitPurchase!([unit("site:a")]), false); } finally { console.error = real; }
 });

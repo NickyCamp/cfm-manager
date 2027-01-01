@@ -259,3 +259,18 @@ test("a retry the server itself refused shows its answer, not \"No answer came b
   assert.equal(page.match(/unsure && !refused && /g)?.length, 3);
   assert.match(readFileSync("src/app/l/[slug]/archetypes/StorePlan.tsx", "utf8"), /unsure && !\(stopped && !stopped\.reply\.lost\) && /);
 });
+
+test("a buy of several sends the quantity (one sends none), and a lost one is tried again under the same id", async () => {
+  tab.clear();
+  const bodies: Record<string, unknown>[] = [];
+  const answers = [lost, reply({ code: "duplicate" }), bought];
+  const send: typeof post = async (_slug, _path, body) => { bodies.push(body as Record<string, unknown>); return answers.shift()!; };
+  await sendBuy("q3", { ...item, quantity: 3 }, "id-1", ME, send);
+  assert.equal((await sendBuy("q3", { ...item, quantity: 2 }, "id-2", ME, send)).unsure, false);
+  await sendBuy("q3", { ...item, quantity: 1 }, "id-3", ME, send);
+  assert.deepEqual(bodies, [
+    { itemKey: item.key, requestId: "id-1", price: item.price, quantity: 3 },
+    { itemKey: item.key, requestId: "id-1", price: item.price, quantity: 2 },
+    { itemKey: item.key, requestId: "id-3", price: item.price },
+  ]);
+});
