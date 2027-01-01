@@ -494,7 +494,8 @@ export async function stampWeekEvent(w: WaitingWeek, now: Date, client: Client =
 }
 
 /** Published events with a date that has passed and isn't recorded yet: the close of picking, the use-by date or both. One query: the use-by
- *  date is never before the close (actions.ts cleanHeader), so every event with either has closed. */
+ *  date is never before the close (an advance stamps both together; older calendar dates were saved that way), so every event with either has
+ *  closed. An older advance event still holding a calendar close is picked up when that passes: its posts are redrawn with the advance. */
 export async function loadPassedDates(now: Date, client: Client = supabaseAdmin): Promise<{ leagueId: string; eventId: string; due: PassedDates }[]> {
   const rows = await allRows("the closed events", (from, to) => client().from("redemption_events").select("id, league_id, closes_at, use_by, info_message_ids")
     .not("published_at", "is", null).lte("closes_at", now.toISOString()).order("closes_at").order("id").range(from, to));
