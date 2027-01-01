@@ -13,7 +13,9 @@ import { seasonNow, seasonNowOf } from "../src/lib/redemptions/seasonNow";
 import type { SeasonNow } from "../src/lib/redemptions/wheel";
 import { infoLines, trackerLines } from "../src/lib/discord/redemptionTracker";
 import type { PostDeps } from "../src/lib/discord/redemptionTracker";
-import { refundUseBy } from "../src/lib/refunds/site";
+import { askForRefundWith, eventUseBy, refundUseBy, type RefundEnv } from "../src/lib/refunds/site";
+import { refundDb } from "../src/lib/refunds/db";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { refundWindow } from "../src/lib/refunds/rules";
 import { OFFSEASON_STAGE } from "../src/lib/league/phase";
 import { ADMIN, fakeClient, LEAGUE, ME, roster, SPECIAL, SPECIAL_ITEM, SPECIAL_OPTION, specialRow, uuid, YOU, type DbFault, type Row } from "./wheelWorld";
@@ -323,6 +325,14 @@ for (const kind of KINDS) {
   });
 }
 
+test("a dated event whose use-by has passed can't be given a deadline", async () => {
+  const w = dated("2026-12-05T00:00:00.000Z", "2026-12-08T00:00:00.000Z");
+  const before = structuredClone(w.row());
+  const refused = await updateEvent(w.db, SPECIAL, { title: "Draft Day", opensAt: "2026-12-01T00:00:00.000Z", deadline: { kind: "superBowl" } }, ADMIN, undefined, { now: w.now(), season: w.season });
+  assert.ok(!refused.ok && refused.code === "locked" && /deadline has passed/.test(refused.error), JSON.stringify(refused));
+  assert.deepEqual(w.row(), before);
+});
+
 test("changing a live event to a week the league has already advanced out of is refused", async () => {
   const w = world("superBowl");
   w.sync(1, 8);
@@ -330,6 +340,81 @@ test("changing a live event to a week the league has already advanced out of is 
   assert.ok(!refused.ok && /already advanced out of Week 8/.test(refused.error), JSON.stringify(refused));
   assert.equal(w.row().use_by_super_bowl, true);
 });
+
+// ---------- the refund request's own path ----------
+
+for (const kind of KINDS) {
+  test(`${kind}: a refund request is taken before the advance, and refused with no refund row from the advance on`, async () => {
+    const w = world(kind);
+    assert.equal((await w.pick()).ok, true);
+    assert.equal((await w.use()).ok, true);
+    const used = w.tables.redemption_uses[0];
+    Object.assign(used, { status: "applied", applied_at: w.now().toISOString() });
+    const refunds = () => (w.tables.use_refunds ??= []);
+    const env: RefundEnv = {
+      depsFor: async () => ({ db: refundDb(LEAGUE, w.client), store: {} as never, ub: null, catalog: DEFAULT_CATALOG, now: w.now }),
+      teamPlayers: async () => new Set(["1"]),
+      eventUseBy: (leagueId, messageId) => eventUseBy(leagueId, messageId, { client: w.client, season: w.season, now: w.now }),
+      refund: async () => null, leagueForGuild: async () => null, undo: async () => null, view: async () => null, after: () => undefined,
+    };
+    const ask = () => askForRefundWith({ id: LEAGUE, slug: "test" }, { userId: "user-1", discordId: ME, admin: false }, { kind: "grant", useId: String(used.message_id).replace("grant:", "") }, env);
+
+    const before = await ask();
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    assert.equal(refunds().length, 1);
+    refunds().length = 0;
+
+    const mid = w.league.season;
+    w.league.season = null;
+    assert.equal((await ask()).status, 503);
+    assert.equal(refunds().length, 0);
+    w.league.season = mid;
+
+    w.advance();
+    const late = await ask();
+    assert.equal(late.status, 403, JSON.stringify(late.body));
+    assert.match(String((late.body as { error?: string }).error), /use-by date of that event has passed/);
+    assert.equal(refunds().length, 0);
+  });
+}
+
+// ---------- events already live when this is deployed ----------
+
+test("a live Super Bowl event whose placeholder close date has passed: the deploy changes nothing, and it runs to its own Super Bowl", async () => {
+  const w = world("superBowl", { closes_at: "2026-12-05T00:00:00.000Z", use_by_season: 2028 });
+  assert.equal((await w.pick()).ok, true);
+  assert.equal((await w.use()).ok, true);
+  const snapshot = () => {
+    const { info_message_ids: _posts, ...event } = w.row();
+    return structuredClone({ event, picks: w.tables.redemptions, uses: w.tables.redemption_uses });
+  };
+  const before = snapshot();
+  for (const [stage, week, year] of [[OFFSEASON_STAGE, 0, 2027], [1, 1, 2028]]) {
+    w.sync(stage, week, year);
+    await w.cron();
+    assert.deepEqual(snapshot(), before, `stage ${stage} of ${year}`);
+  }
+  assert.equal((await w.use()).ok, true);
+  assert.equal((await w.pick(YOU)).ok, true);
+
+  w.sync(OFFSEASON_STAGE, 0, 2028);
+  const pick = await w.pick(uuid(5));
+  assert.ok(!pick.ok && pick.code === "not_open", JSON.stringify(pick));
+  const use = await w.use({ discordId: YOU });
+  assert.ok(!use.ok && /expired|use-by/i.test(use.error), JSON.stringify(use));
+  assert.deepEqual([w.picks(), w.uses()], [2, 2]);
+});
+
+for (const [kind, season, seen] of [["superBowl", 2028, { year: 2027, pulledAt: "2026-11-30T06:00:00.000Z" }], ["week", 2029, { week: WEEK }]] as const) {
+  test(`${kind}: saving a new title with the same deadline keeps the season and what was seen`, async () => {
+    const w = world(kind, { use_by_season: season, use_by_seen: seen });
+    w.sync(OFFSEASON_STAGE, 0);
+    const db: RedemptionDb = { ...w.db, setDeadline: async () => assert.fail("the deadline isn't rewritten") };
+    const done = await updateEvent(db, SPECIAL, { title: "Renamed", opensAt: "2026-12-01T00:00:00.000Z", deadline: kind === "week" ? { kind, week: WEEK } : { kind } }, ADMIN, undefined, { now: w.now(), season: w.season });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.deepEqual([w.row().title, w.row().use_by_season, w.row().use_by_seen, w.row().use_by], ["Renamed", season, seen, null]);
+  });
+}
 
 // ---------- a league read that never answers ----------
 
