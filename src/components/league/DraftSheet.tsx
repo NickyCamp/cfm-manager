@@ -18,7 +18,7 @@ export function DraftNight({ phase, at, times, unread }: { phase: Night["phase"]
           {(at || !finished) && <p className="draft-when">{at ? whenET(at) : "Date not set yet"}</p>}
           {finished && <p className="draft-when">The draft is finished.</p>}
           {phase === "started" && <p>The draft has started.</p>}
-          {!times ? <p className="muted">Pick clocks not set yet</p> : (
+          {!times ? (finished ? null : <p className="muted">Pick clocks not set yet</p>) : (
             <>
               <p className="muted small">Time per pick</p>
               <dl className="draft-clocks">

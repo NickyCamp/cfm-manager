@@ -325,3 +325,9 @@ test("pick clocks show only once an admin has saved them", async () => {
   assert.match(nightText(null), /read the draft date right now/);
   assert.doesNotMatch(nightText(null), /Pick clocks|Date not set/);
 });
+
+test("a finished draft with no saved clocks doesn't say they aren't set", () => {
+  const html = renderToStaticMarkup(React.createElement(DraftNight, { phase: "finished", at: null, times: null, unread: false }));
+  assert.match(html, /The draft is finished/);
+  assert.doesNotMatch(html, /Pick clocks not set/);
+});
