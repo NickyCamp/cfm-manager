@@ -1325,6 +1325,23 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .cb-slider { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
 .cb-slider input { flex: 1; }
 .cb-slider span { width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
+/* the back's ratings and season stats (CardBackPicker) */
+.cb-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.cb-chips .chip { padding: 5px 10px; border-radius: var(--radius-chip); border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; font-size: .85rem; cursor: pointer; }
+.cb-chips .chip:disabled { opacity: .4; cursor: default; }
+.cb-picks { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.cb-picks li { display: flex; align-items: center; gap: 8px; }
+.cb-picks li.off { opacity: .5; }
+.cb-picks b { width: 2.8em; flex: none; }
+.cb-picks span { flex: 1; min-width: 0; font-size: .85rem; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cb-picks em { font-style: normal; font-variant-numeric: tabular-nums; }
+.cb-picks button { flex: none; width: 34px; height: 34px; padding: 0; border-radius: var(--radius-control); border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+.cb-picks button:disabled { opacity: .35; cursor: default; }
+.cb-find { width: 100%; box-sizing: border-box; margin: 0 0 6px; }
+.cb-add { max-height: 240px; overflow-y: auto; margin-bottom: 8px; }
+.cb-slot { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.cb-slot span { flex: none; width: 3.6em; }
+.cb-slot select { flex: 1; min-width: 0; }
 
 /* ---- Matchup chart (MatchupChart.tsx): offense vs defense, bars out from the middle by rank ---- */
 .mu h3 { margin: 0 0 12px; }

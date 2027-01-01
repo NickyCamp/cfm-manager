@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PlayerCardProps } from "@/components/league/CardFront";
 import { backRoom, cardFont, cardSize, frameTurned, hudScale, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
+import { shownRatings, shownSeason } from "@/lib/league/cardStats";
 import { abilityInitials, abScale, backScale, ovrArt, posArt, initialsSize, sortAbilities, tierClass, TILE_ART, xfLetter } from "@/components/league/CardFront";
 
 const CARD_W = 750;
@@ -291,8 +292,8 @@ export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
     <div style={{ display: "flex", ...(wide ? { flexDirection: "row" as const, alignItems: "center" as const, gap: 2.4 * U } : { flexDirection: "column" as const }), borderRadius: 1.6 * U, backgroundColor: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.08)", padding: `${1.6 * U}px ${2.4 * U}px ${2 * U}px` }}>
       <span style={{ fontSize: 3.3 * U, fontWeight: 800, letterSpacing: 1.2, color: muted, textTransform: "uppercase", ...(wide ? { width: 17 * U } : { marginBottom: 1.4 * U }) }}>{label}</span>
       <div style={{ display: "flex", gap: 2 * U, ...(wide ? { flex: 1 } : {}) }}>
-        {items.map((it) => (
-          <div key={it.l} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center" }}>
+        {items.map((it, i) => (
+          <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center" }}>
             <span style={{ fontSize: 5.6 * U, fontWeight: 800, lineHeight: 1 }}>{it.v}</span>
             <span style={{ fontSize: 2.9 * U, fontWeight: 700, color: muted, textTransform: "uppercase", letterSpacing: 0.5, marginTop: 0.4 * U }}>{it.l}</span>
             {it.r && (/^(T-)?(1st|2nd|3rd)$/.test(it.r)
@@ -303,7 +304,7 @@ export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
       </div>
     </div>
   );
-  const cells = [cell("HT", p.height || "—"), cell("WT", p.weight || "—"), cell("AGE", p.age), ...p.stats.map((st) => cell(st.abbr, st.value, st.value >= 90, st.abbr + st.label))];
+  const cells = [cell("HT", p.height || "—"), cell("WT", p.weight || "—"), cell("AGE", p.age), ...shownRatings(p).map((st) => cell(st.abbr, st.value, st.value >= 90, st.abbr + st.label))];
   // A horizontal back keeps the same order with wider rows: 7 ratings each (blanks fill the last row so columns line up).
   const ratingRows = Array.from({ length: Math.ceil(cells.length / 7) }, (_, r) => (
     <div key={r} style={{ display: "flex", gap: 2.4 * U }}>
@@ -337,7 +338,7 @@ export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
           {wide
             ? <div style={{ display: "flex", flexDirection: "column", gap: 1.2 * U }}>{ratingRows}</div>
             : <div style={{ display: "flex", flexWrap: "wrap", columnGap: 4 * U, rowGap: 1.2 * U }}>{cells}</div>}
-          {p.season && box(`${p.season.year} season`, p.season.items.map((it) => ({ v: it.value, l: it.label, r: it.rank })))}
+          {p.season && box(`${p.season.year} season`, shownSeason(p.season, p.layout?.backStats).map((it) => ({ v: it.value, l: it.label, r: it.rank })))}
           {p.deal !== undefined && box("Contract", p.deal
             ? [{ v: moneyShort(p.deal.capHit), l: `${p.season?.year ?? ""} cap hit` }, { v: String(p.deal.yearsLeft), l: p.deal.yearsLeft === 1 ? "Year left" : "Years left" }, { v: moneyShort(p.deal.total), l: `${p.deal.length} yr deal` }]
             : [{ v: "FA", l: "Free agent" }])}

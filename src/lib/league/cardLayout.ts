@@ -2,6 +2,8 @@
 // Saved per card by whoever can edit that card's art (team owner or commissioner) and seen by
 // everyone, on the site and in Discord. Default is everything on; a card with nothing saved
 // looks exactly like before. Client-safe (no server imports).
+import { MAX_SEASON_SLOTS, backRatingMax, isSeasonStat } from "./cardStats";
+import { RATING_KEYS, type RatingKey } from "./ratings";
 
 export const CARD_LAYERS = [
   { key: "frame", label: "Frame", hint: "Bronze / silver / gold / ruby border" },
@@ -59,12 +61,37 @@ export type CardLayout = Record<CardLayerKey, boolean> & {
   numFont: FontKey | "art"; // "art" = Nick's rating/position images. Colors never change: white, gold at 99.
   horizontal: boolean;  // a wide (7:5) card, front and back, instead of the tall 5:7 (Nick, 2026-12-31)
   frameWide: boolean;   // the uploaded border is a wide picture (set from its shape when it's uploaded)
+  backRatings: RatingKey[]; // picked ratings for the back, in order; [] = the position's default list
+  backStats: string[];      // a picked season stat per slot (cardStats.ts); "" or missing = that slot's default
 };
 
 export const DEFAULT_LAYOUT: CardLayout = {
   ...(Object.fromEntries(CARD_LAYERS.map((l) => [l.key, true])) as Record<CardLayerKey, boolean>),
   stockFrame: "", customFrame: false, frameInset: 3.4, nameFont: "barlow", numFont: "art", horizontal: false, frameWide: false,
+  backRatings: [], backStats: [],
 };
+
+// The most a horizontal card shows is what's kept: a tall card shows the first 9 and the rest stay saved.
+const MAX_RATINGS = backRatingMax(true);
+const isRating = (k: unknown): k is RatingKey => (RATING_KEYS as readonly unknown[]).includes(k);
+const ratingPicks = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter(isRating))].slice(0, MAX_RATINGS) : []);
+const statPicks = (v: unknown) => {
+  const out = (Array.isArray(v) ? v.slice(0, MAX_SEASON_SLOTS) : []).map((k) => (typeof k === "string" && isSeasonStat(k) ? k : ""));
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out;
+};
+
+/** What's wrong with the back picks someone sent to be saved, or null. (A stored file is only cleaned up: normalizeLayout.) */
+export function backPicksError(raw: unknown): string | null {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const r = o.backRatings, s = o.backStats;
+  if (r !== undefined) {
+    if (!Array.isArray(r) || !r.every(isRating) || new Set(r).size !== r.length) return "Those ratings aren't ones a card can show.";
+    if (r.length > MAX_RATINGS) return `A card can show at most ${MAX_RATINGS} ratings.`;
+  }
+  if (s !== undefined && (!Array.isArray(s) || s.length > MAX_SEASON_SLOTS || !s.every((k) => k === "" || (typeof k === "string" && isSeasonStat(k))))) return "Those season stats aren't ones a card can show.";
+  return null;
+}
 
 /** The size art and borders are cropped to for a card of this shape. */
 export const artSize = (horizontal?: boolean) => (horizontal ? { width: 1050, height: 750 } : { width: 750, height: 1050 });
@@ -84,12 +111,14 @@ export function normalizeLayout(raw: unknown): CardLayout {
     numFont: o.numFont === "art" ? "art" : pick<FontKey | "art">(o.numFont, CARD_FONTS, "art"),
     horizontal: o.horizontal === true,
     frameWide: o.frameWide === true,
+    backRatings: ratingPicks(o.backRatings),
+    backStats: statPicks(o.backStats),
   };
 }
 
 /** Only the settings that differ from the default (what gets stored). */
 export const layoutDiff = (l: CardLayout) =>
-  Object.fromEntries(Object.entries(l).filter(([k, v]) => DEFAULT_LAYOUT[k as keyof CardLayout] !== v && !(k === "frameInset" && !l.customFrame && !l.stockFrame) && !(k === "frameWide" && !l.customFrame)));
+  Object.fromEntries(Object.entries(l).filter(([k, v]) => (Array.isArray(v) ? v.length > 0 : DEFAULT_LAYOUT[k as keyof CardLayout] !== v) && !(k === "frameInset" && !l.customFrame && !l.stockFrame) && !(k === "frameWide" && !l.customFrame)));
 export const isDefaultLayout = (l: CardLayout) => Object.keys(layoutDiff(l)).length === 0;
 
 /** The border image a card uses instead of its dev-trait frame: a stock border, else its upload (frameArt = signed URL), else none. */

@@ -1,7 +1,8 @@
 "use client";
 // Card builder (Nick's requests, 2026-11-13): the player page's card, plus, for whoever can edit
 // this card (team owner or commissioner): switches for each built-in layer, fonts for the name and
-// the overall/position (colors never change: white, gold at 99), and an uploaded custom border.
+// the overall/position (colors never change: white, gold at 99), an uploaded custom border, and what
+// the back lists (CardBackPicker).
 // Changes preview live on the card and are saved for everyone (site and Discord). Default: everything
 // on, Nick's dev-trait borders, the rating art.
 
@@ -9,7 +10,8 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PlayerCard, type PlayerCardProps } from "./PlayerCard";
 import { toast } from "./Toaster";
-import { CARD_FONTS, CARD_LAYERS, DEFAULT_LAYOUT, STOCK_FRAMES, artSize, frameTurned, isDefaultLayout, stockFramePath, type CardLayout } from "@/lib/league/cardLayout";
+import { CardBackPicker } from "./CardBackPicker";
+import { CARD_FONTS, CARD_LAYERS, DEFAULT_LAYOUT, STOCK_FRAMES, artSize, frameTurned, isDefaultLayout, normalizeLayout, stockFramePath, type CardLayout } from "@/lib/league/cardLayout";
 
 /** One border choice's picture, shaped like the card (tall border art is turned on a horizontal card, never stretched). */
 function Thumb({ src, turn, lazy }: { src: string; turn: boolean; lazy?: boolean }) {
@@ -33,6 +35,7 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
   const [dropFrame, setDropFrame] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [backEdits, setBackEdits] = useState(0); // each change to the back turns the preview over to it
   const fileRef = useRef<HTMLInputElement>(null);
   const dirty = JSON.stringify(layout) !== JSON.stringify(saved) || !!frame || dropFrame;
   const set = (patch: Partial<CardLayout>) => setLayout((l) => ({ ...l, ...patch }));
@@ -72,11 +75,13 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
       const r = await fetch(`/api/leagues/${slug}/card-art/${playerId}/frame`, { method: "DELETE" }).catch(() => null);
       if (!r?.ok) return fail((await r?.json().catch(() => ({})))?.error || "Couldn't remove the border.");
     }
+    const sent = reset ? DEFAULT_LAYOUT : { ...next, customFrame: !!(frame || (card.frameArt && !dropFrame)) && next.customFrame };
     const res = await fetch(`/api/leagues/${slug}/card-art/${playerId}/layout`, {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ layout: reset ? DEFAULT_LAYOUT : { ...next, customFrame: !!(frame || (card.frameArt && !dropFrame)) && next.customFrame } }),
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ layout: sent }),
     }).catch(() => null);
     if (!res?.ok) return fail((await res?.json().catch(() => ({})))?.error || "Couldn't save. Try again.");
     setBusy(false); setOpen(false); setFrame(null); setDropFrame(false);
+    setLayout(normalizeLayout(sent)); // what's now saved (after a reset the preview would otherwise keep the old card)
     toast("Card saved");
     router.refresh();
   };
@@ -84,7 +89,7 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
 
   return (
     <>
-      <PlayerCard {...card} layout={layout} frameArt={frameArt} />
+      <PlayerCard {...card} layout={layout} frameArt={frameArt} showBack={backEdits} />
       {canEdit && !open && <button type="button" className="pcard-flip" onClick={() => setOpen(true)}>Customize card</button>}
       {canEdit && open && (
         <div className="card-builder">
@@ -158,6 +163,9 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
                 onClick={() => set({ numFont: f.key })}>{f.label} 87</button>
             ))}
           </div>
+
+          <CardBackPicker layout={layout} pos={card.pos} ratings={card.ratings} played={Object.keys(card.season?.choices ?? {}).length > 0}
+            onChange={(patch) => { set(patch); setBackEdits((n) => n + 1); }} />
 
           <div className="art-editor-actions">
             <button type="button" className="btn-primary" disabled={busy || !dirty} onClick={() => save(layout)}>{busy ? "Saving…" : "Save card"}</button>

@@ -1,7 +1,7 @@
 import type React from "react";
 // Card front, shared by the flippable PlayerCard (player pages) and the static
 // cards in the team binder and top-players stack. No hooks: works on the server.
-import type { CardStat, SeasonItem } from "@/lib/league/cardStats";
+import { shownRatings, shownSeason, type CardStat, type SeasonItem } from "@/lib/league/cardStats";
 import { logoVar } from "@/lib/league/logos";
 import { backRoom, layoutClasses, layoutStyle, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 
@@ -31,7 +31,8 @@ export type PlayerCardProps = {
   frameArt?: string;     // URL of this card's uploaded border (layout.customFrame), when the viewer may see it
   stats: CardStat[];
   // Card back extras (player page and the Discord bot; not needed for front-only cards):
-  season?: { year: number; items: SeasonItem[] };
+  ratings?: number[];    // every rating (RATING_KEYS order), for a back with picked ratings
+  season?: { year: number; items: SeasonItem[]; choices?: Record<string, SeasonItem> }; // choices: stats a slot can be swapped for
   deal?: { capHit: number; yearsLeft: number; length: number; total: number } | null; // null = free agent
 };
 
@@ -108,8 +109,8 @@ const moneyShort = (n: number) => (n >= 1e6 ? `$${(n / 1e6).toFixed(n >= 1e8 ? 0
 /** How much to shrink the back's body so everything fits: more rating rows (WRs have 7 position
  *  ratings) and longer ability lists need smaller type. 1 = normal size (a share of the card's short side).
  *  A horizontal card has half the height, so its rows are wider (7 ratings each, not 3) and it starts a bit smaller. */
-export function backScale(p: Pick<PlayerCardProps, "stats" | "abilities" | "layout">, horizontal = false) {
-  const rows = Math.ceil((3 + p.stats.length) / (horizontal ? 7 : 3));
+export function backScale(p: Pick<PlayerCardProps, "stats" | "abilities" | "layout" | "ratings">, horizontal = false) {
+  const rows = Math.ceil((3 + shownRatings(p).length) / (horizontal ? 7 : 3));
   const chipChars = p.abilities.reduce((a, x) => a + x.title.length + 4, 0);
   const abilLines = p.abilities.length ? Math.ceil(chipChars / (horizontal ? 60 : 44)) : 0;
   const load = rows + abilLines; // 4 rows + 1 line of chips fits a tall card at full size
@@ -122,6 +123,7 @@ export function CardBackInner(p: PlayerCardProps) {
   const wide = !!p.layout?.horizontal;
   // --k is used against cqw (the card's width); on a horizontal card the short side is 5/7 of that.
   const k = wide ? Math.round(backScale(p, true) * 5000 / 7) / 1000 : backScale(p);
+  const stats = shownRatings(p);
   return (
     <div className="pcard-inner pcard-inner-back">
       <div className="kb-head" style={wide ? ({ "--hk": backRoom(p.layout) } as React.CSSProperties) : undefined}>
@@ -137,16 +139,16 @@ export function CardBackInner(p: PlayerCardProps) {
           <div><span>HT</span><b>{p.height || "—"}</b></div>
           <div><span>WT</span><b>{p.weight || "—"}</b></div>
           <div><span>AGE</span><b>{p.age}</b></div>
-          {p.stats.map((s) => (
+          {stats.map((s) => (
             <div key={s.abbr + s.label} title={s.label} className={s.value >= 90 ? "hi" : ""}><span>{s.abbr}</span><b>{s.value}</b></div>
           ))}
         </div>
-        {p.stats.length === 0 && <p className="pcard-none">Ratings arrive with the next sync.</p>}
+        {stats.length === 0 && <p className="pcard-none">Ratings arrive with the next sync.</p>}
         {p.season && (
           <div className="kb-box">
             <div className="kb-label">{p.season.year} season</div>
-            <div className="kb-row">{p.season.items.map((s) => (
-              <div key={s.label}><b>{s.value}</b><span>{s.label}</span>{s.rank && <em className={/^(T-)?(1st|2nd|3rd)$/.test(s.rank) ? "top" : ""}>{s.rank}</em>}</div>
+            <div className="kb-row">{shownSeason(p.season, p.layout?.backStats).map((s, i) => (
+              <div key={i}><b>{s.value}</b><span>{s.label}</span>{s.rank && <em className={/^(T-)?(1st|2nd|3rd)$/.test(s.rank) ? "top" : ""}>{s.rank}</em>}</div>
             ))}</div>
           </div>
         )}
