@@ -293,7 +293,7 @@ async function runLocked(slug: string, endsAt: number, deps: FrenzyDeps): Promis
     const over = st.until ? "draft" : frenzyOver(data, st, readDraft(lg.settings));
     const shutNow = (s: FrenzyState) => { s.closed = new Date(deps.now()).toISOString(); };
     if (over === "season") {
-      const shut = await patchFrenzy(deps, lg.id, (s) => { shutNow(s); delete s.more; });
+      const shut = await patchFrenzy(deps, lg.id, shutNow);
       if (!shut.saved) return stop("Couldn't save that the Frenzy is over.");
       return stop("The offseason is over: the Frenzy channels have stopped updating.", false);
     }

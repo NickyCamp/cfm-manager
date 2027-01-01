@@ -336,11 +336,11 @@ test("closed can't be saved: the next run closes it without posting again", asyn
   await finishedWithinBound(f);
 });
 
-test("the season ends before the closing post is finished: still posted, with the same bound", async () => {
+test("the season ends and the class leaves the export before the closing post is finished: still posted, same bound", async () => {
   const f = await closing();
   f.failMessage("fa-signings", "POST", "500");
   await f.run();
-  f.sync((d) => { d.season.stage = 0; f.sign(202, 1); });
+  f.sync((d) => { d.season.stage = 0; d.players = d.players.filter((p) => p.draft.ea !== 2029); f.sign(202, 1); });
   await f.run();
   assert.deepEqual([f.mentions(201), f.mentions(202)], [1, 0]);
   assert.ok(f.state().closed);
@@ -434,6 +434,15 @@ test("the season has moved on to the next offseason without any sync seeing the 
   f.sync((d) => { d.season.year = 2029; f.sign(201, 1); });
   await f.run();
   assert.ok(f.state().closed);
+  assert.equal(f.signings().length, 0);
+});
+
+test("once the offseason ending has stopped it, Madden rolled back into the offseason doesn't start it again", async () => {
+  const f = await started();
+  f.sync((d) => { d.season.stage = 0; });
+  await f.run();
+  f.sync((d) => { d.season.stage = 2; f.sign(201, 1); });
+  await f.run();
   assert.equal(f.signings().length, 0);
 });
 
