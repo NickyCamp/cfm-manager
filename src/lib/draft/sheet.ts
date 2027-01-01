@@ -79,13 +79,15 @@ export function draftSheet(d: LeagueData, o: { year: number; ledger: PickLedger 
       const open = rows.map((r, at) => ({ r, off: Math.abs(at - (p.draft.pick - 1)) })).filter((x) => !got.has(x.r.key)).sort((a, b) => a.off - b.off)[0];
       if (open) give(open.r.key, p);
     }
-    const taken = new Set(players.map((p) => before + p.draft.pick));
-    const picks = rows.map((r, at) => {
+    // picks with no player (gone from the export) take the numbers Madden gave to nobody
+    const taken = new Set(players.map((p) => p.draft.pick));
+    const free = rows.map((_, at) => at + 1).filter((n) => !taken.has(n));
+    const picks = rows.map((r) => {
       const player = got.get(r.key) ?? null;
-      const pick = player ? before + player.draft.pick : r.pick !== null && taken.has(r.pick) ? null : r.pick;
-      return { place: pick ?? before + at + 1, row: { round, pick, orig: r.orig, owner: r.owner, player } };
+      const n = player ? player.draft.pick : players.length ? free.shift() : undefined;
+      return { round, pick: n !== undefined ? before + n : r.pick, orig: r.orig, owner: r.owner, player };
     });
-    return (players.length ? picks.sort((a, b) => a.place - b.place) : picks).map((x) => x.row);
+    return players.length ? picks.sort((a, b) => a.pick! - b.pick!) : picks;
   });
   return { rounds, saved: Boolean(saved), drafted: rounds.some((r) => r.some((p) => p.player)) };
 }

@@ -125,6 +125,7 @@ test("a rookie cut since keeps his pick, and one not in the export leaves it emp
   const s = sheetOf(w);
   assert.deepEqual([s.rounds[0][2].orig.id, s.rounds[0][2].player!.id, s.rounds[0][2].pick], [order[2], 5103, 3]);
   assert.deepEqual([s.rounds[0][4].orig.id, s.rounds[0][4].player, s.rounds[0][4].pick], [order[4], null, 5]);
+  assert.equal(s.rounds[0].length, 32);
   assert.equal(players(s), 223);
 });
 
@@ -223,12 +224,12 @@ test("settings that were read are handed to the tracker and kept", async () => {
   assert.equal(picks.state?.open, true);
 });
 
-test("an empty pick never shows a number Madden gave to another", async () => {
+test("an empty pick takes the number Madden gave to nobody, never one it gave to another", async () => {
   const w = await ready();
   const order = firstRound(w);
   classInOrder(w, { 1: order[1], 2: order[0] });
   w.data.players.find((p) => p.id === 5101)!.gone = true; // the second team's man, taken first
   const first = sheetOf(w).rounds[0];
   assert.deepEqual(first.filter((p) => p.orig.id === order[0] || p.orig.id === order[1]).map((p) => [p.orig.id, p.pick, p.player?.id ?? null]),
-    [[order[0], 2, 5102], [order[1], null, null]]);
+    [[order[1], 1, null], [order[0], 2, 5102]]);
 });
