@@ -11,6 +11,7 @@ import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/h
 import { COMMANDS } from "../src/lib/discord/commands";
 import { currentManagers, redemptionStatus, type Manager } from "../src/lib/redemptions/status";
 import type { Member } from "../src/lib/activityPayouts/rules";
+import { eventPhase } from "../src/lib/redemptions/holdings";
 import type { GrantUse, Redemption, RedemptionEvent } from "../src/lib/redemptions/types";
 
 const NOW = new Date("2027-09-12T12:00:00.000Z");
@@ -214,6 +215,54 @@ test("a Super Bowl use-by that isn't stamped is said in words", async () => {
   const w = world({ event: { use_by: null, use_by_super_bowl: true } });
   await w.run();
   assert.match(w.bodies()[0].content, /by the advance after the Super Bowl/);
+});
+
+test("an unstamped Super Bowl event, while picking is open: both messages say the advance and no date", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true } });
+  await w.run();
+  assert.equal(w.posts().length, 2);
+  const [unused, missing] = w.bodies();
+  assert.match(unused.content, /Use them by the advance after the Super Bowl\. Anything unused expires then\./);
+  assert.match(missing.content, /Redeem by the advance after the Super Bowl: `\/redeem pick`/);
+  assert.doesNotMatch(unused.content + missing.content, /<t:/);
+});
+
+test("an unstamped Super Bowl event past its stored close date: only the unused items, and the reply says picking has closed", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true } });
+  const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
+  assert.equal(w.posts().length, 1, reply);
+  assert.match(w.bodies()[0].content, /unused redeemed items[\s\S]*Use them by the advance after the Super Bowl\./);
+  assert.match(reply, /picking has closed, so nobody can redeem any more/);
+});
+
+test("the alert asks members to redeem exactly while eventPhase, the pick's own gate, says open", async () => {
+  const closes = Date.parse(CLOSES);
+  for (const over of [{}, { use_by: null, use_by_super_bowl: true }]) {
+    for (const at of [closes - 1, closes, closes + 1]) {
+      const w = world({ event: over });
+      await w.run({ now: () => new Date(at) });
+      const asked = w.bodies().some((b) => b.content.includes("Redeem by"));
+      assert.equal(asked, eventPhase(evt(), new Date(at)) === "open", `${JSON.stringify(over)} at ${new Date(at).toISOString()}`);
+    }
+  }
+});
+
+test("an unstamped Super Bowl event that hasn't opened asks nobody to redeem", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true, opens_at: "2027-09-15T00:00:00.000Z" } });
+  assert.match(await w.run(), /hasn't opened yet/);
+  assert.equal(w.posts().length, 1); // the unused items
+});
+
+test("a stamped Super Bowl event: both messages show that moment, not the stored close date", async () => {
+  const w = world({ event: { use_by_super_bowl: true } });
+  await w.run();
+  const [unused, missing] = w.bodies();
+  assert.ok(unused.content.includes(`Use them by <t:${secs(USE_BY)}:f>`), unused.content);
+  assert.ok(missing.content.includes(`Redeem by <t:${secs(USE_BY)}:f>`), missing.content);
+  assert.ok(!(unused.content + missing.content).includes(String(secs(CLOSES))));
+  assert.doesNotMatch(unused.content + missing.content, /Super Bowl/);
+  // once that moment has passed, nobody is asked
+  assert.match(await w.run({ now: () => new Date("2027-10-02T00:00:00.000Z") }), /picking has closed/);
 });
 
 const WHEEL = { kind: "wheel", use_by_week: 3, use_by_season: 2027, use_by: null, closes_at: "2027-09-01T00:00:00.000Z" };
@@ -556,13 +605,20 @@ test("an unmatched team nothing settles is tagged by its role, with the ignore n
   assert.doesNotMatch(reply, /Couldn't check the roles/);
 });
 
+/** Nothing is left of this pick, so the unused items' message has no reason to look its holder up. */
+const usedUp = (w: ReturnType<typeof world>, redemptionId: string) => {
+  w.db.tables.redemption_uses.push(...[[STEROID, 2], [OTA, 1]].map(([item, qty], n) => ({ ...w.db.tables.redemption_uses[0], redemption_id: redemptionId, option_item_id: item, qty, message_id: `${redemptionId}-${n}` })));
+};
+
 test("no team is unmatched, or none of them has a role: no member is looked up", async () => {
   const w = world();
   giveRoles(w, "LA");
   w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(302), discord_user_id: D3 });
+  usedUp(w, uuid(302));
   await w.run();
   const u = unmatchedWorld();
   giveRoles(u, "LA");
+  usedUp(u, uuid(302));
   await u.run();
   assert.deepEqual([...lookups(w), ...lookups(u)], []);
   assert.match(u.bodies()[1].content, /couldn't be matched to a site account[^\n]*\n• Pittsburgh Steelers$/);
@@ -593,6 +649,7 @@ test("once every open team is settled nobody else is looked up", async () => {
   giveRoles(w, "PIT");
   holdsRoles(w, "PIT");
   w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(304), discord_user_id: "300000000000009999" });
+  usedUp(w, uuid(304));
   await w.run();
   assert.deepEqual(lookups(w), [D3]);
 });
@@ -652,6 +709,150 @@ test("a long team-role list is split with the ignore note on every line, and eac
     seen.push(...tagged);
   }
   assert.equal(new Set(seen).size, 150);
+});
+
+// ---------- the unused items' tags ----------
+
+const holding = "1 × Steroid, 1 × OTA-XL", whole = "2 × Steroid, 1 × OTA-XL";
+const linesOf = (content: string) => content.split("\n").slice(3);
+const closed = () => new Date("2027-09-25T00:00:00.000Z");
+/** D3 redeemed too, and is nobody's manager. */
+function formerWorld(o: Parameters<typeof world>[0] = {}) {
+  const w = world(o);
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(302), discord_user_id: D3 });
+  return w;
+}
+
+test("unused items: a manager's team role is tagged, not the manager, and nobody is looked up", async () => {
+  const w = world();
+  giveRoles(w, "CAR");
+  const reply = await w.run({ now: closed });
+  const [unused] = w.bodies();
+  assert.deepEqual(linesOf(unused.content), [`• ${roleTag("CAR")}: ${holding}`]);
+  assert.ok(unused.content.includes(`Use them by <t:${secs(USE_BY)}:f>`), unused.content);
+  assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [ROLE.CAR.id], users: [] });
+  assert.match(reply, /Unused items: tagged 1 team role$/m);
+  assert.deepEqual(lookups(w), []);
+});
+
+test("unused items: a wheel's rewards tag the holder's team role too", async () => {
+  const w = world({ event: WHEEL });
+  giveRoles(w, "CAR");
+  await w.run();
+  assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [ROLE.CAR.id], users: [] });
+});
+
+test("unused items: a holder who is nobody's manager is placed by the one team role they have", async () => {
+  const w = formerWorld();
+  giveRoles(w, "CAR", "PIT");
+  w.discord.on = (method, path) => (method === "GET" && path.endsWith(`/members/${D3}`) ? json({ roles: ["role-admin", ROLE.PIT.id] }) : undefined);
+  const reply = await w.run({ now: closed });
+  const [unused] = w.bodies();
+  assert.deepEqual(linesOf(unused.content), [`• ${roleTag("CAR")}: ${holding}`, `• ${roleTag("PIT")}: ${whole}`]);
+  assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [ROLE.CAR.id, ROLE.PIT.id], users: [] });
+  assert.match(reply, /Unused items: tagged 2 team roles$/m);
+  assert.deepEqual(lookups(w), [D3]);
+});
+
+test("unused items: a team with no role, or a holder on no team or with two team roles, is tagged as the member", async () => {
+  for (const held of [["role-admin"], [ROLE.PIT.id, ROLE.MIA.id]]) {
+    const w = formerWorld();
+    giveRoles(w, "PIT", "MIA");
+    w.discord.on = (method, path) => (method === "GET" && path.includes("/members/") ? json({ roles: held }) : undefined);
+    const reply = await w.run({ now: closed });
+    const [unused] = w.bodies();
+    assert.deepEqual(linesOf(unused.content), [`• <@${D1}>: ${holding}`, `• <@${D3}>: ${whole}`]);
+    assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [], users: [D1, D3] });
+    assert.match(reply, /Unused items: tagged 2 members$/m);
+    // the manager is placed by the league data, so their own roles aren't asked for
+    assert.deepEqual(lookups(w), [D3]);
+  }
+});
+
+test("unused items: when no team has a role, no member is looked up", async () => {
+  const w = formerWorld();
+  await w.run({ now: closed });
+  assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [], users: [D1, D3] });
+  assert.deepEqual(lookups(w), []);
+});
+
+test("unused items: two holders on one team share one role tag, each holding under it; allowed_mentions are exactly what is tagged", async () => {
+  const w = formerWorld();
+  const D4 = "200000000000000004";
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(303), discord_user_id: D4 });
+  giveRoles(w, "CAR");
+  w.discord.on = (method, path) => (method === "GET" && path.endsWith(`/members/${D3}`) ? json({ roles: [ROLE.CAR.id] }) : undefined);
+  const reply = await w.run({ now: closed });
+  const [unused] = w.bodies();
+  assert.deepEqual(linesOf(unused.content), [`• ${roleTag("CAR")}:`, `   ◦ ${holding}`, `   ◦ ${whole}`, `• <@${D4}>: ${whole}`]);
+  assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [ROLE.CAR.id], users: [D4] });
+  assert.match(reply, /Unused items: tagged 1 team role and 1 member$/m);
+});
+
+test("unused items: a manager of two teams has both roles tagged, and a role is allowed only once", async () => {
+  const data = smallLeague();
+  data.teams[2].user = "user1";
+  data.teams[3].user = "";
+  const w = formerWorld({ data });
+  giveRoles(w, "CAR", "PIT");
+  w.discord.on = (method, path) => (method === "GET" && path.endsWith(`/members/${D3}`) ? json({ roles: [ROLE.PIT.id] }) : undefined);
+  await w.run({ now: closed });
+  const [unused] = w.bodies();
+  assert.deepEqual(linesOf(unused.content), [`• ${roleTag("CAR")} ${roleTag("PIT")}: ${holding}`, `• ${roleTag("PIT")}: ${whole}`]);
+  assert.deepEqual(unused.allowed_mentions, { parse: [], roles: [ROLE.CAR.id, ROLE.PIT.id], users: [] });
+});
+
+for (const [how, answer] of [["404", () => json({ message: "Unknown Member" }, 404)], ["a timeout", () => "throw" as const], ["never answering", () => "hang" as const]] as const) {
+  test(`unused items: a holder whose roles can't be read (${how}) is tagged as the member`, async () => {
+    const w = formerWorld();
+    giveRoles(w, "CAR");
+    w.discord.on = (method, path) => (method === "GET" && path.includes("/members/") ? answer() : undefined);
+    const reply = await w.run({ now: closed, roleMs: 20 });
+    assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [ROLE.CAR.id], users: [D3] });
+    assert.match(reply, /Unused items: tagged 1 team role and 1 member$/m);
+    assert.deepEqual(lookups(w), [D3]);
+  });
+}
+
+test("unused items: the roles call failing tags the members and says so, even with no other message", async () => {
+  const w = formerWorld();
+  giveRoles(w, "CAR");
+  w.discord.on = (method, path) => (method === "GET" && path.endsWith("/roles") ? json({}, 500) : undefined);
+  const reply = await w.run({ now: closed });
+  assert.equal(w.posts().length, 1);
+  assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [], users: [D1, D3] });
+  assert.equal(reply.match(/team roles couldn't be read, so members were tagged instead/g)?.length, 1, reply);
+  assert.deepEqual(lookups(w), []);
+});
+
+test("a holder who couldn't be read for one message isn't asked for again for the other", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  w.discord.on = (method, path) => (method === "GET" && path.includes("/members/") ? json({ message: "Unknown Member" }, 404) : undefined);
+  await w.run();
+  assert.deepEqual(lookups(w), [D3]);
+  assert.deepEqual(w.bodies()[0].allowed_mentions.users, [D1, D3]);
+});
+
+test("the not-redeemed lookups come first within the run's limit", async () => {
+  const w = crowdOfOthers();
+  // the oldest pick holder has nothing left, so only the not-redeemed message has a reason to read them; they settle PIT
+  usedUp(w, uuid(302));
+  holdsRoles(w, "PIT");
+  const reply = await w.run();
+  assert.equal(lookups(w)[0], D3);
+  assert.equal(lookups(w).length, 40);
+  assert.ok(!w.bodies().some((b) => b.content.includes("ignore this")), reply);
+});
+
+test("unused items: no member is looked up once the time for it is gone", async () => {
+  const w = formerWorld();
+  giveRoles(w, "CAR");
+  let t = closed().getTime();
+  w.discord.on = (method, path) => { if (method === "GET" && path.endsWith("/roles")) t += 41_000; return undefined; };
+  await w.run({ now: () => new Date(t) });
+  assert.deepEqual(lookups(w), []);
+  assert.deepEqual(w.bodies()[0].allowed_mentions, { parse: [], roles: [ROLE.CAR.id], users: [D3] });
 });
 
 // ---------- the commissioners' marks ----------
