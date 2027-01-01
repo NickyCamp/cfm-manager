@@ -385,7 +385,9 @@ test("a live Super Bowl event whose placeholder close date has passed: the deplo
   assert.equal((await w.pick()).ok, true);
   assert.equal((await w.use()).ok, true);
   const snapshot = () => {
-    const { info_message_ids: _posts, ...event } = w.row();
+    // the cron marks the passed close date for the posts: that column aside
+    const event: Row = { ...w.row() };
+    delete event.info_message_ids;
     return structuredClone({ event, picks: w.tables.redemptions, uses: w.tables.redemption_uses });
   };
   const before = snapshot();
