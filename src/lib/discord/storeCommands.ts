@@ -20,6 +20,7 @@ import { devWords } from "@/lib/store/queueText";
 import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldList, RefundList } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
 import { RATINGS_EXAMPLE, formatRatings, parseRatings } from "@/lib/store/ratingsText";
+import { MAX_UNITS, shortOf, unitsOf } from "@/lib/store/quantity";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 
 /** What /store needs from the store (src/lib/store/site.ts); a fake stands in for it in the tests. */
@@ -33,7 +34,8 @@ export type StorePort = {
   /** The read-only checks of a use, before Confirm is shown: the reason it can't be done, null when it can, or (for an OTA) the players
    *  as they will be once waiting uses are applied, which is what "from -> to" starts from. */
   check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null>;
-  buy(who: DiscordWho, itemKey: string, requestId: string, price: number): Promise<ActionReply>;
+  /** `price`: one's. `quantity` left out: one. */
+  buy(who: DiscordWho, itemKey: string, requestId: string, price: number, quantity?: number): Promise<ActionReply>;
   use(who: DiscordWho, u: DiscordUse): Promise<ActionReply>;
   /** What the member can refund (items bought in the new store, unused, held), or why nothing can be. Read-only. */
   refundables(slug: string, discordId: string): Promise<RefundList>;
@@ -48,7 +50,7 @@ const realPort: StorePort = {
   snapshot: async (who) => (await import("@/lib/store/site")).discordSnapshot(who),
   held: async (slug, id) => (await import("@/lib/store/site")).discordHeld(slug, id),
   check: async (who, u) => (await import("@/lib/store/site")).discordCheckUse(who, u),
-  buy: async (who, key, rid, price) => (await import("@/lib/store/site")).discordBuy(who, key, rid, price),
+  buy: async (who, key, rid, price, quantity) => (await import("@/lib/store/site")).discordBuy(who, key, rid, price, quantity),
   use: async (who, u) => (await import("@/lib/store/site")).discordUse(who, u),
   refundables: async (slug, id) => (await import("@/lib/store/site")).discordRefundables(slug, id),
   refund: async (who, key, rid, amount) => (await import("@/lib/store/site")).discordRefund(who, key, rid, amount),
@@ -90,7 +92,7 @@ const rulesOf = async (env: StoreEnv, slug: string): Promise<Catalog | null> => 
 const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9 ]/g, "").trim();
 
 // ---------- buttons ----------
-// custom_id: "sb|<discord id>|<request id>|<item key>" (buy), "su|<discord id>|<request id>|<item key>|<player id>|<choice or ->" (use),
+// custom_id: "sb|<discord id>|<request id>|<item key>|<price of one>" (buy; "|<quantity>" after it when more than one), "su|<discord id>|<request id>|<item key>|<player id>|<choice or ->" (use),
 // "sr|<discord id>|<request id>|<item key>|<Tickets shown>" (refund), "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
 // An OTA's button has a 7th part, the second player's id or "-": "su|<discord id>|<request id>|<item key>|<player id>|-|<player 2 id or ->".
 // The points per rating don't fit in a button: they ride on the confirmation's embed (otaEmbed) and are read and checked again on Confirm.
@@ -109,7 +111,7 @@ export async function storeCmd(i: Interaction, slug: string, env: StoreEnv): Pro
   if (!i.guild_id) return say("Run /store in the league's own Discord server.");
   try {
     if (sub === "inventory") return await inventory(slug, me, env);
-    if (sub === "buy") return await buyStart(slug, me, String(optOf(opts, "item") ?? ""), env);
+    if (sub === "buy") return await buyStart(slug, me, String(optOf(opts, "item") ?? ""), Number(optOf(opts, "quantity") ?? 1), env);
     if (sub === "use") return await startUse(slug, me, opts, env);
     if (sub === "refund") return await refundStart(slug, me, String(optOf(opts, "item") ?? ""), env);
     return say("Use `/store inventory`, `/store buy`, `/store use` or `/store refund`.");
@@ -139,12 +141,14 @@ async function inventory(slug: string, me: string, env: StoreEnv): Promise<Messa
   return say(lines.join("\n"));
 }
 
-async function buyStart(slug: string, me: string, key: string, env: StoreEnv): Promise<Message> {
+async function buyStart(slug: string, me: string, key: string, qty: number, env: StoreEnv): Promise<Message> {
   const catalog = await rulesOf(env, slug);
   if (!catalog) return say(CATALOG_UNREAD);
   const item = byKey(catalog, key);
   if (!item) return say("Pick an item from the list as you type.");
   if (!forSale(item)) return say(`**${item.label}** is no longer sold.`);
+  if (!Number.isInteger(qty) || qty < 1) return say("The quantity has to be 1 or more.");
+  if (qty > MAX_UNITS) return say(`The most in one purchase is ${num(MAX_UNITS)}.`);
   const w = await env.port.who(slug, me);
   if (!w.ok) return say(w.error);
   const s = await env.port.snapshot(w.who);
@@ -153,10 +157,14 @@ async function buyStart(slug: string, me: string, key: string, env: StoreEnv): P
   if (row?.blocked) return say(`You can't buy **${item.label}** right now: ${row.blocked.replace(/[.\s]+$/, "")}.${have}`);
   if (s.balance == null) return say("Couldn't read your Tickets from UnbelievaBoat. Try again in a minute.");
   if (s.balance < item.price) return say(`**${item.label}** costs ${tickets(item.price)} and you have ${tickets(s.balance)}.`);
-  const rid = env.newId();
+  // several: refused here when they don't fit, saying how many do (Confirm checks it all again)
+  const short = qty > 1 ? shortOf(item.label, item.price, qty, s.balance, row?.mostWhy ? { room: row.most!, block: row.mostWhy } : { room: qty, block: null }) : null;
+  if (short) return say(short.error);
+  const rid = env.newId(), total = item.price * qty;
   return say(
-    `Buy **${item.label}** for **${tickets(item.price)}**?\nYou have ${tickets(s.balance)}; ${tickets(s.balance - item.price)} would be left.`,
-    buttons(`sb|${me}|${rid}|${key}|${item.price}`, `sx|${me}`),
+    `Buy **${unitsOf(item.label, qty)}** for **${tickets(total)}**?\nYou have ${tickets(s.balance)}; ${tickets(s.balance - total)} would be left.`,
+    // one keeps the button it always had
+    buttons(`sb|${me}|${rid}|${key}|${item.price}${qty > 1 ? `|${qty}` : ""}`, `sx|${me}`),
   );
 }
 
@@ -430,14 +438,15 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
   if (!catalog) return { reply: CATALOG_UNREAD };
 
   if (parts[0] === "sb") {
-    const [, , rid, key, shown] = parts;
-    if (parts.length !== 5 || !isRequestId(rid) || !byKey(catalog, key) || !/^\d{1,9}$/.test(shown)) return done("That button isn't valid any more. Run /store buy again.");
+    const [, , rid, key, shown, many] = parts;
+    const qty = parts.length === 6 && /^[1-9]\d{0,3}$/.test(many) ? Number(many) : parts.length === 5 ? 1 : 0;
+    if (!qty || !isRequestId(rid) || !byKey(catalog, key) || !/^\d{1,9}$/.test(shown)) return done("That button isn't valid any more. Run /store buy again.");
     if (!firstTap(rid)) return { reply: ALREADY };
     const w = await env.port.who(slug, me);
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
     // the price on the button is only compared with the item's price now; it never sets it
-    const r = await env.port.buy(w.who, key, rid, Number(shown));
-    return result(r, rid, (b) => `✅ Bought **${String(b.item)}** for **${tickets(Number(b.price))}**.${b.balance != null ? ` You have ${tickets(Number(b.balance))} left.` : ""}`);
+    const r = await env.port.buy(w.who, key, rid, Number(shown), ...(qty > 1 ? [qty] : []));
+    return result(r, rid, (b) => `✅ Bought **${unitsOf(String(b.item), Number(b.qty ?? 1))}** for **${tickets(Number(b.price))}**.${b.balance != null ? ` You have ${tickets(Number(b.balance))} left.` : ""}`);
   }
 
   if (parts[0] === "sr") {

@@ -7,6 +7,9 @@
 // Buy: checks first (item in UnbelievaBoat's store, inventory readable, amnesty rule, enough Tickets), then the purchase row is
 // written under the request's id (a repeat finds it and does nothing), then Tickets are taken, then the item is added; if adding is
 // refused the Tickets go back. Nothing is charged when the store can't be reached or lacks permission.
+// Several at once (Nick, 2027-01-01) are one row of qty N until they are confirmed (one charge of N x the price, one add of N, one
+// flag for an admin), then N rows of one, so each is held, counted and refunded like a single buy. Their add is proven by an inventory
+// that shows exactly N more, whatever UnbelievaBoat answered.
 // Use: checks first (held, the member's own player, the item's rules, the season's limits), then the use row (status pending, for an
 // admin to apply in Madden), then the item is taken from the inventory; if that is refused the row is removed.
 // Refund (Nick, 2026-12-16): of an item bought in the new store. The purchase row is claimed first (refund_state none -> refunding, one
@@ -24,7 +27,8 @@ import { heldRows, storeItemFor, type UbHeld } from "./catalog";
 import { heldCounts } from "./plan";
 import { refundableOf, type SitePurchase } from "./refund";
 import { BOOST_MOVED_TEXT, boostMoved, applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type BoostExpect, type UseRequest } from "./eligibility";
-import { buyBlock, limitErrorForUse } from "./limits";
+import { buyRoom, limitErrorForUse } from "./limits";
+import { MAX_UNITS, shortOf, unitsOf, type Room } from "./quantity";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
@@ -38,7 +42,7 @@ export type Fail = {
   /** The outcome is unknown or needs fixing by hand: the page locks the dialog and the member must not try again. */
   needsAdmin?: true;
 };
-export type BuyDone = { ok: true; item: string; price: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number };
+export type BuyDone = { ok: true; item: string; /** The Tickets paid, for all of them. */ price: number; /** How many, when more than one. */ qty?: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number };
 export type RefundDone = { ok: true; item: string; key: string; /** The Tickets given back. */ price: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number; /** When the refunded purchase was made (the chart of that season redraws). */ boughtAt: string };
 export type UseDone = { ok: true; item: string; /** The catalog key of the item used. */ key: string; details: UseDetails };
 
@@ -72,6 +76,9 @@ export type StoreDb = {
   drop(kind: "purchase" | "use", messageId: string): Promise<boolean>;
   /** Clears the "in progress" mark once the request is confirmed done. False when it couldn't. */
   clearFlag(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** The same for a purchase of several: its one row becomes `rows` (the first under its own message id, the rest new), all unflagged, in
+   *  ONE write, so it is never half done. False when it couldn't. Without it nothing is bought more than one at a time. */
+  splitPurchase?(rows: PurchaseRow[]): Promise<boolean>;
   /** Does the member have a purchase or use marked needs_review (any of this league's rows, whoever's request it was)? Throws StoreUnavailable
    *  when the needs_review columns aren't there: nothing may move then. */
   blocked(discordId: string, exceptPurchase?: string): Promise<boolean>;
@@ -178,6 +185,18 @@ async function flagRow(deps: Deps, kind: "purchase" | "use", messageId: string, 
 async function confirmed(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string) {
   if (!(await deps.db.clearFlag(kind, messageId).catch(() => false))) deps.log?.(`store: ${kind} request ${requestId} is done but its "in progress" mark couldn't be cleared; it stays listed for an admin`);
 }
+/** What the id of the 2nd and later rows of a purchase of several adds to the first's. No request id may hold it, so no request can ever
+ *  name another's row. */
+const UNIT_MARK = "--";
+
+/** A purchase is confirmed done: its "in progress" mark comes off; one of several is split into its units in the same write. */
+async function boughtDone(deps: Deps, row: PurchaseRow, requestId: string) {
+  if (row.qty === 1) return confirmed(deps, "purchase", row.messageId, requestId);
+  const units = Array.from({ length: row.qty }, (_, i): PurchaseRow => ({
+    ...row, messageId: i ? `${row.messageId}${UNIT_MARK}${i + 1}` : row.messageId, qty: 1, amount: row.amount / row.qty, needsReview: false, reviewNote: null,
+  }));
+  if (!(await deps.db.splitPurchase!(units).catch(() => false))) deps.log?.(`store: purchase request ${requestId} is done but its "in progress" mark couldn't be cleared; it stays listed for an admin`);
+}
 /** Removes a row after a clear refusal, when nothing moved. A row that can't be removed is flagged instead. */
 async function dropRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
   if (!(await deps.db.drop(kind, messageId).catch(() => false))) await flagRow(deps, kind, messageId, requestId, `${note}; the row couldn't be removed`);
@@ -204,13 +223,17 @@ async function refund(deps: Deps, discordId: string, price: number, label: strin
   return "not_refunded";
 }
 
-/** Buys one `itemKey` for `discordId`. */
-export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the site's Buy and /store buy send it): another price now charges nothing. */ expectPrice?: number; /** A planned stat upgrade: what the plan showed it adding. */ expect?: BoostExpect & { choice?: string } }): Promise<BuyDone | Fail> {
+/** Buys `quantity` (left out: one) of `itemKey` for `discordId`: all of them or none. */
+export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; quantity?: number; /** The Tickets the member was shown for one (the site's Buy and /store buy send it): another price now charges nothing. */ expectPrice?: number; /** A planned stat upgrade: what the plan showed it adding. */ expect?: BoostExpect & { choice?: string } }): Promise<BuyDone | Fail> {
   const deps: Deps = { ...deps0, member: req.discordId };
   if (deps.catalog === null) return fail("unavailable", CATALOG_UNREAD);
   const catalog = deps.catalog ?? DEFAULT_CATALOG;
   const item = byKey(catalog, req.itemKey);
-  if (!item || !isRequestId(req.requestId) || !req.discordId) return fail("bad", "That isn't an item in the store.");
+  if (!item || !isRequestId(req.requestId) || req.requestId.includes(UNIT_MARK) || !req.discordId) return fail("bad", "That isn't an item in the store.");
+  const qty = req.quantity ?? 1;
+  // a planned stat upgrade is one; the later rows' ids must still be request ids (resolve.ts)
+  if (!Number.isInteger(qty) || qty < 1 || (qty > 1 && (req.expect || req.requestId.length > 54))) return fail("bad", "That isn't a quantity the store can sell.");
+  if (qty > MAX_UNITS) return fail("limit", `The most in one purchase is ${MAX_UNITS.toLocaleString("en-US")}.`);
   // hidden and deleted items are never sold, whoever asks (held ones can still be used)
   if (!forSale(item)) return fail("limit", `${item.label} is no longer sold.`);
   if (req.expectPrice != null && req.expectPrice !== item.price) return fail("price_changed", `The price changed to ${item.price.toLocaleString("en-US")} Tickets; check and buy again.`);
@@ -221,70 +244,86 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       // under the member's lock no honest request of theirs is still in progress, so a row marked for review is a stuck one: stop before anything moves
       if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
-      if (item.holding === "site") return await buySite(deps, catalog, item, req.discordId, rid, req.expect);
+      if (qty > 1 && !db.splitPurchase) return fail("unavailable", "Only one can be bought at a time right now.");
+      if (item.holding === "site") return await buySite(deps, catalog, item, req.discordId, rid, qty, req.expect);
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
       const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
       const ubItem = storeItemFor(req.itemKey, found, catalog);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
-      const block = buyBlock(req.itemKey, purchases, uses, heldCounts([...heldRows(inv, found, catalog), ...siteHeld(purchases, uses, catalog)]), catalog, { starts: deps.starts, now: deps.now() });
-      if (block) return fail("limit", block);
-      const bal = await ub.balance(req.discordId);
-      if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
+      const room = buyRoom(req.itemKey, purchases, uses, heldCounts([...heldRows(inv, found, catalog), ...siteHeld(purchases, uses, catalog)]), catalog, { starts: deps.starts, now: deps.now() }, qty);
+      const checked = await fits(ub, item, qty, room, req.discordId);
+      if ("ok" in checked) return checked;
+      const { bal } = checked, total = item.price * qty, what = unitsOf(item.label, qty);
       const had = qtyIn(inv, ubItem.id);
 
       // the purchase row first: a second tap with the same request id stops here, before any Tickets move
       const at = deps.now().toISOString();
-      const row: PurchaseRow = { messageId, discordUserId: req.discordId, itemKey: req.itemKey, rawName: ubItem.name, qty: 1, amount: item.price, boughtAt: at, ...inProgress(rid) };
+      const row: PurchaseRow = { messageId, discordUserId: req.discordId, itemKey: req.itemKey, rawName: ubItem.name, qty, amount: total, boughtAt: at, ...inProgress(rid) };
       if ((await db.addPurchase(row)) === "duplicate") return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
-      deps.log?.(`store: buying ${req.itemKey} for ${req.discordId}, request ${rid}: price ${item.price}, balance ${bal}`);
+      deps.log?.(`store: buying ${unitsOf(req.itemKey, qty)} for ${req.discordId}, request ${rid}: price ${total}, balance ${bal}`);
 
-      const charged = await charge(deps, req.discordId, item, messageId, rid, bal);
+      const charged = await charge(deps, req.discordId, what, total, messageId, rid, bal);
       if ("ok" in charged) return charged;
       const after = charged.after;
 
       // give the item
+      const adding = unitsOf(ubItem.name, qty);
+      // several are proven by the inventory even when the add was answered with a success: UnbelievaBoat's quantity isn't verified live
+      let prove = qty > 1;
       try {
-        await ub.addItem(req.discordId, ubItem.id, 1);
+        await ub.addItem(req.discordId, ubItem.id, qty);
       } catch (e) {
-        if (unclear(e)) {
-          // may have been added: only an inventory that shows exactly one more is proof; no refund unless it is clearly refused
-          const q = await ub.inventory(req.discordId).then((i) => qtyIn(i, ubItem.id)).catch(() => null);
-          if (q !== had + 1) {
-            await flagRow(deps, "purchase", messageId, rid, `${item.price} Tickets were taken and adding ${ubItem.name} wasn't confirmed: held ${had} before, ${q ?? "unreadable"} after`);
-            return adminFail("unconfirmed", "Your Tickets were taken but UnbelievaBoat didn't confirm the item was added.", rid);
-          }
-        } else {
-          const r = await refund(deps, req.discordId, item.price, item.label, after);
+        if (unclear(e)) prove = true;
+        else {
+          const r = await refund(deps, req.discordId, total, what, after);
           if (r === "refunded") {
             await dropRow(deps, "purchase", messageId, rid, "refunded after adding the item was refused");
             const why = e instanceof UbError && e.kind === "permission" ? ubMessage(e) : `The item couldn't be added (${ubMessage(e)}).`;
             return fail(e instanceof UbError && e.kind === "permission" ? "permission" : "ub", `${why} Your Tickets were given back.`);
           }
-          await flagRow(deps, "purchase", messageId, rid, `${item.price} Tickets were taken, adding ${ubItem.name} was refused (${ubMessage(e)}) and the refund ${r === "unknown" ? "isn't confirmed" : "failed"}`);
+          await flagRow(deps, "purchase", messageId, rid, `${total} Tickets were taken, adding ${adding} was refused (${ubMessage(e)}) and the refund ${r === "unknown" ? "isn't confirmed" : "failed"}`);
           return adminFail(r === "unknown" ? "unconfirmed" : "refund_failed", "Your Tickets were taken but the item couldn't be added.", rid);
         }
       }
-      await confirmed(deps, "purchase", messageId, rid);
+      if (prove) {
+        // may have been added: only an inventory that shows exactly as many more is proof; no refund unless it is clearly refused
+        const q = await ub.inventory(req.discordId).then((i) => qtyIn(i, ubItem.id)).catch(() => null);
+        if (q !== had + qty) {
+          await flagRow(deps, "purchase", messageId, rid, `${total} Tickets were taken and adding ${adding} wasn't confirmed: held ${had} before, ${q ?? "unreadable"} after`);
+          return adminFail("unconfirmed", "Your Tickets were taken but UnbelievaBoat didn't confirm the item was added.", rid);
+        }
+      }
+      await boughtDone(deps, row, rid);
       await record(deps, "purchase", at);
-      return { ok: true, item: item.label, price: item.price, balance: after ?? (await ub.balance(req.discordId).catch(() => undefined)) };
+      return { ok: true, item: item.label, price: total, ...(qty > 1 ? { qty } : {}), balance: after ?? (await ub.balance(req.discordId).catch(() => undefined)) };
     } catch (e) {
       return failFrom(e);
     }
   }));
 }
 
-/** Takes the price of a purchase whose row is already written. A failure is the answer to give; else the balance after, when it was said. */
-async function charge(deps: Deps, discordId: string, item: CatalogItem, messageId: string, rid: string, bal: number): Promise<Fail | { after: number | undefined }> {
+/** The refusal when `qty` of an item don't fit its limits (`room`) or the member's Tickets, else the balance they were judged by. */
+async function fits(ub: UbPort, item: CatalogItem, qty: number, room: Room, discordId: string): Promise<Fail | { bal: number }> {
+  // a full limit is said without asking for the balance
+  if (room.room < 1) return fail("limit", room.block!);
+  const bal = await ub.balance(discordId);
+  const short = shortOf(item.label, item.price, qty, bal, room);
+  return short ? fail(short.code, short.error) : { bal };
+}
+
+/** Takes the price of a purchase whose row is already written (`price`: all of it; `what`: "OTA", "3 x OTA"). A failure is the answer to
+ *  give; else the balance after, when it was said. */
+async function charge(deps: Deps, discordId: string, what: string, price: number, messageId: string, rid: string, bal: number): Promise<Fail | { after: number | undefined }> {
   const { ub } = deps;
   let after: number | undefined;
   try {
-    after = await ub.adjust(discordId, -item.price, `CFM store: ${item.label}`);
+    after = await ub.adjust(discordId, -price, `CFM store: ${what}`);
   } catch (e) {
     if (!unclear(e)) { await dropRow(deps, "purchase", messageId, rid, `the charge was refused (${ubMessage(e)})`); return failFrom(e); }
     // a timeout or server error: only an exact balance of "before minus the price" shows it went through; anything else is unknown
     const b = await ub.balance(discordId).catch(() => null);
-    if (b !== bal - item.price) {
-      await flagRow(deps, "purchase", messageId, rid, `the charge of ${item.price} wasn't confirmed: balance was ${bal} before and ${b ?? "unreadable"} after`);
+    if (b !== bal - price) {
+      await flagRow(deps, "purchase", messageId, rid, `the charge of ${price} wasn't confirmed: balance was ${bal} before and ${b ?? "unreadable"} after`);
       return adminFail("unconfirmed", "UnbelievaBoat didn't confirm whether your Tickets were taken.", rid);
     }
     after = b;
@@ -292,8 +331,8 @@ async function charge(deps: Deps, discordId: string, item: CatalogItem, messageI
 
   // the balance came back negative: it changed between the check and the charge (a spend outside the site); put it back
   if (after != null && after < 0) {
-    const r = await refund(deps, discordId, item.price, item.label, after);
-    if (r === "refunded") { await dropRow(deps, "purchase", messageId, rid, "refunded after the balance went negative"); return fail("funds", `Your balance changed while buying and you didn't have enough Tickets. Nothing was bought and your ${item.price.toLocaleString("en-US")} Tickets were given back.`); }
+    const r = await refund(deps, discordId, price, what, after);
+    if (r === "refunded") { await dropRow(deps, "purchase", messageId, rid, "refunded after the balance went negative"); return fail("funds", `Your balance changed while buying and you didn't have enough Tickets. Nothing was bought and your ${price.toLocaleString("en-US")} Tickets were given back.`); }
     await flagRow(deps, "purchase", messageId, rid, `the balance went to ${after} after the charge and the refund ${r === "unknown" ? "isn't confirmed" : "failed"}`);
     return adminFail(r === "unknown" ? "unconfirmed" : "refund_failed", "Your balance went negative while buying.", rid);
   }
@@ -302,7 +341,7 @@ async function charge(deps: Deps, discordId: string, item: CatalogItem, messageI
 
 /** Buying an item an admin added: the Tickets are taken and the purchase row is the item (nothing goes into UnbelievaBoat's inventory).
  *  Under the member's lock, after the needs_review and repeat checks. */
-async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordId: string, rid: string, expect?: BoostExpect & { choice?: string }): Promise<BuyDone | Fail> {
+async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordId: string, rid: string, qty: number, expect?: BoostExpect & { choice?: string }): Promise<BuyDone | Fail> {
   const { ub, db } = deps, messageId = `site:${rid}`;
   // what is held comes from these rows, refunds included: without them (migration 0020) the item can't be held, so it isn't sold
   const rows = await db.sitePurchases(discordId);
@@ -312,15 +351,15 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
     const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(discordId)]);
     held = [...held, ...heldRows(inv, found, catalog)];
   }
-  const block = buyBlock(item.key, purchases, uses, heldCounts(held), catalog, { starts: deps.starts, now: deps.now() });
-  if (block) return fail("limit", block);
-  const bal = await ub.balance(discordId);
-  if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
+  const room = buyRoom(item.key, purchases, uses, heldCounts(held), catalog, { starts: deps.starts, now: deps.now() }, qty);
+  const checked = await fits(ub, item, qty, room, discordId);
+  if ("ok" in checked) return checked;
+  const { bal } = checked, total = item.price * qty;
 
   const at = deps.now().toISOString();
-  const row: PurchaseRow = { messageId, discordUserId: discordId, itemKey: item.key, rawName: item.label, qty: 1, amount: item.price, boughtAt: at, ...inProgress(rid) };
+  const row: PurchaseRow = { messageId, discordUserId: discordId, itemKey: item.key, rawName: item.label, qty, amount: total, boughtAt: at, ...inProgress(rid) };
   if ((await db.addPurchase(row)) === "duplicate") return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
-  deps.log?.(`store: buying ${item.key} (held on the site) for ${discordId}, request ${rid}: price ${item.price}, balance ${bal}`);
+  deps.log?.(`store: buying ${unitsOf(item.key, qty)} (held on the site) for ${discordId}, request ${rid}: price ${total}, balance ${bal}`);
 
   // Read again now that the row is written, before any Tickets move: an admin may have taken the item out since this request read the
   // catalog. (A save looks for rows again after it writes, catalogDoc/db.ts: either it sees this row, or this read sees its change.)
@@ -332,12 +371,12 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
     : expect && boostMoved(now, expect.choice, expect) ? fail("changed", BOOST_MOVED_TEXT)
     : null;
   if (changed) { await dropRow(deps, "purchase", messageId, rid, "the item changed in the store before the charge"); return changed; }
-  const charged = await charge(deps, discordId, item, messageId, rid, bal);
+  const charged = await charge(deps, discordId, unitsOf(item.label, qty), total, messageId, rid, bal);
   if ("ok" in charged) return charged;
   // clearing the mark is what makes the item theirs: a mark that can't be cleared leaves it for an admin
-  await confirmed(deps, "purchase", messageId, rid);
+  await boughtDone(deps, row, rid);
   await record(deps, "purchase", at);
-  return { ok: true, item: item.label, price: item.price, balance: charged.after ?? (await ub.balance(discordId).catch(() => undefined)) };
+  return { ok: true, item: item.label, price: total, ...(qty > 1 ? { qty } : {}), balance: charged.after ?? (await ub.balance(discordId).catch(() => undefined)) };
 }
 
 /**

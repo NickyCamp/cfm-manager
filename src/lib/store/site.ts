@@ -14,7 +14,8 @@ import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
 import { refundViews, type RefundView } from "./refund";
-import { buyBlock, limitRows, type LimitRow } from "./limits";
+import { buyRoom, limitRows, type LimitRow } from "./limits";
+import { affordable, MAX_UNITS, unitsOf, type Room } from "./quantity";
 import { loadCalcRedeemed } from "@/lib/redemptions/calcLoad";
 import type { CalcRedeemed } from "@/lib/redemptions/calcPlan";
 import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
@@ -93,7 +94,13 @@ async function whoIsAsking(slug: string, known?: Setup | null): Promise<Who> {
 
 // ---------- the page ----------
 
-export type CatalogRow = { key: string; label: string; group: string; price: number; /** Why it can't be bought right now. */ blocked?: string };
+export type CatalogRow = {
+  key: string; label: string; group: string; price: number; /** Why it can't be bought right now. */ blocked?: string;
+  /** For a row that can be bought: how many at once (its limits and the Tickets). */
+  most?: number;
+  /** The limits' reason when they, not the Tickets, are what stops at `most`. */
+  mostWhy?: string;
+};
 export type HeldView = HeldRow & { label: string; kind: UseKind };
 /** One of the member's own uses, as the "Your uses" list shows it. */
 export type MyUse = { requestId: string; item: string; /** "Alex Example (QB)", one per player. */ players: string[]; usedAt: string; status: UseStatus; /** In the member's own words: "Waiting for an admin", "Applied", "Cancelled: reason". */ text: string };
@@ -156,11 +163,11 @@ async function readReview(setup: Setup, viewerDiscordId: string | null, client: 
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
   const purchases = (cols: string) => db.from("store_purchases").select(cols).eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100);
   const [p0, u] = await Promise.all([
-    purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note, refund_state, refund_request_id"),
+    purchases("message_id, discord_user_id, item_key, raw_name, qty, bought_at, review_note, refund_state, refund_request_id"),
     db.from("store_uses").select("message_id, discord_user_id, item_key, raw_name, used_at, review_note").eq("league_id", setup.lg.id).eq("needs_review", true).order("used_at", { ascending: false }).limit(100),
   ]);
   // before migration 0020 there are no refund columns (and no refunds)
-  const p = p0.error && isMissingColumn(p0.error) ? await purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note") : p0;
+  const p = p0.error && isMissingColumn(p0.error) ? await purchases("message_id, discord_user_id, item_key, raw_name, qty, bought_at, review_note") : p0;
   const failed = p.error ?? u.error;
   if (failed) throw new Error(failed.message || failed.code);
   const label = (key: string, raw: string) => itemLabel(catalog, key, raw);
@@ -172,7 +179,7 @@ async function readReview(setup: Setup, viewerDiscordId: string | null, client: 
     ...((p.data || []) as unknown as Record<string, unknown>[]).map((r) => {
       // a stuck refund is listed under the refund's own request id (the one the member was given); admins settle it with an outcome
       const refund = r.refund_state === "refunding" && r.refund_request_id != null;
-      return { kind: (refund ? "refund" : "purchase") as "refund" | "purchase", onSite: isSiteKey(String(r.item_key)), at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(refund ? r.refund_request_id : r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.bought_at, r.review_note) };
+      return { kind: (refund ? "refund" : "purchase") as "refund" | "purchase", onSite: isSiteKey(String(r.item_key)), at: String(r.bought_at), who: who(String(r.discord_user_id)), item: unitsOf(label(String(r.item_key), String(r.raw_name)), Number(r.qty)), requestId: request(String(refund ? r.refund_request_id : r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.bought_at, r.review_note) };
     }),
     ...(u.data || []).map((r) => ({ kind: "use" as const, onSite: isSiteKey(String(r.item_key)), at: String(r.used_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.used_at, r.review_note) })),
   ];
@@ -297,7 +304,7 @@ export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "pu
   const { held, items, purchases, usesList, balance, buyReady, needsAccess } = m;
   const catalog = m.catalog ?? DEFAULT_CATALOG, when = { starts: m.starts ?? [], now: m.now ?? new Date() };
   return listedItems(catalog).filter(forSale).map((it) => {
-    let blocked: string | undefined;
+    let blocked: string | undefined, fit: Room | undefined, can = 0;
     const onSite = it.holding === "site";
     if (needsAccess && !onSite) blocked = "Needs UnbelievaBoat inventory access";
     else if (m.blocked) blocked = "A previous request needs an admin";
@@ -307,10 +314,14 @@ export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "pu
     else if ((!onSite || needsUbHeld(it.key, catalog)) && (!items || !m.invOk)) blocked = "Not available right now";
     else if (onSite && balance == null) blocked = "Not available right now";
     else {
-      blocked = buyBlock(it.key, purchases, usesList, heldCounts(held), catalog, when) ?? undefined;
-      if (!blocked && balance != null && balance < it.price) blocked = "Not enough Tickets";
+      // an unread balance: only the limits bound the picker (the server checks the Tickets)
+      can = balance == null ? MAX_UNITS : Math.min(affordable(balance, it.price), MAX_UNITS);
+      fit = buyRoom(it.key, purchases, usesList, heldCounts(held), catalog, when, Math.max(1, can));
+      if (fit.room < 1) blocked = fit.block!;
+      else if (balance != null && balance < it.price) blocked = "Not enough Tickets";
     }
-    return { key: it.key, label: it.label, group: it.group, price: it.price, ...(blocked ? { blocked } : {}) };
+    const most = blocked || !fit ? {} : { most: Math.min(fit.room, can), ...(fit.room < can ? { mostWhy: fit.block! } : {}) };
+    return { key: it.key, label: it.label, group: it.group, price: it.price, ...(blocked ? { blocked } : {}), ...most };
   });
 }
 
@@ -557,15 +568,15 @@ const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body:
 /** Who is buying or using: their own linked Discord account and the league's store (from the site's session, or from Discord's interaction). */
 type Actor = { setup: Setup; discordId: string };
 
-/** Buys one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it. */
-async function buyFor(a: Actor, itemKey: string, requestId: string, price: number, expect?: BoostExpect & { choice?: string }): Promise<ActionReply> {
+/** Buys `quantity` of one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it once. */
+async function buyFor(a: Actor, itemKey: string, requestId: string, price: number, expect?: BoostExpect & { choice?: string }, quantity = 1): Promise<ActionReply> {
   const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
-  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, expectPrice: price, expect });
+  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, quantity, expectPrice: price, expect });
   if (!r.ok) return failReply(r);
   // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
-  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: r.qty ?? 1, price: r.price, balance: r.balance, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
   afterResponse(() => announcePurchase(notice));
-  return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
+  return { status: 200, body: { ok: true, item: r.item, price: r.price, ...(r.qty ? { qty: r.qty } : {}), balance: r.balance ?? null } };
 }
 
 /** What a planned stat upgrade was shown to add, as the calculator's run sends it (none sent: nothing to compare). One that can't be
@@ -577,15 +588,17 @@ function parseExpect(v: unknown): (BoostExpect & { choice?: string }) | undefine
   return { add, weight: Number(e.weight), ...(typeof e.choice === "string" ? { choice: e.choice.slice(0, 20) } : {}) };
 }
 
-/** POST .../store/buy  { itemKey, requestId, price, expect? }: `price` is the Tickets the member was shown; another price now charges
- *  nothing, and neither does a stat upgrade that changed since `expect`. */
-export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown; expect?: unknown }): Promise<ActionReply> {
+/** POST .../store/buy  { itemKey, requestId, price, quantity?, expect? }: `price` is the Tickets the member was shown for one; another price
+ *  now charges nothing, and neither does a stat upgrade that changed since `expect`. `quantity` left out: one. */
+export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown; quantity?: unknown; expect?: unknown }): Promise<ActionReply> {
   const who = await whoIsAsking(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
   // a page opened before the price was sent along
   if (typeof input.price !== "number" || !Number.isInteger(input.price) || input.price < 0) return { status: 400, body: { ok: false, error: "Reload the page and try again." } };
-  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect));
+  const quantity = input.quantity ?? 1;
+  if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
+  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect), quantity);
 }
 
 /** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */
@@ -788,7 +801,7 @@ export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requ
   return { players: playersOf(u).map((w) => roster.get(w.id)).filter((p): p is PlayerInfo => Boolean(p)).map((p) => applyPending(p, m.pending, m.catalog)) };
 }
 
-export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string, price: number): Promise<ActionReply> => buyFor(who, itemKey, requestId, price);
+export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string, price: number, quantity = 1): Promise<ActionReply> => buyFor(who, itemKey, requestId, price, undefined, quantity);
 export const discordRefund = (who: DiscordWho, itemKey: string, requestId: string, amount: number): Promise<ActionReply> => refundFor(who, itemKey, requestId, amount);
 
 /** What /store refund offers (and its item box): what the member can refund now, or why nothing can be. Read-only; Confirm checks again under the lock. */

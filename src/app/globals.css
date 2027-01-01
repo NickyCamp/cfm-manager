@@ -2576,6 +2576,10 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 .store-sum > div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .store-sum dt { color: var(--ink-soft); }
 .store-sum dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.store-qty { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 12px; }
+.store-qty-pick { display: flex; align-items: center; gap: 8px; }
+.store-qty-pick .btn { min-width: 48px; padding: 0; font-size: 1.3rem; }
+.store-dlg .store-qty input[type="number"] { text-align: center; }
 .store-player { margin: 0 0 14px; }
 .store-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .store-attr { margin: 8px 0; }

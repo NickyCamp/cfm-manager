@@ -63,9 +63,10 @@ async function sendKept(kind: Kind, k: string, freshId: string, send: (requestId
   return { reply, retry, unsure: kept(k) === requestId };
 }
 
-/** `expect`: a planned stat upgrade's choice and what it was shown to add (the server refuses it if the item changed since). */
-export const sendBuy = (slug: string, item: { key: string; price: number; expect?: Record<string, unknown> }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
-  sendKept("buy", slot("buy", slug, item.key, viewer), freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price, ...(item.expect ? { expect: item.expect } : {}) }));
+/** `quantity`: how many at once (one isn't sent). `expect`: a planned stat upgrade's choice and what it was shown to add (the server
+ *  refuses it if the item changed since). */
+export const sendBuy = (slug: string, item: { key: string; price: number; quantity?: number; expect?: Record<string, unknown> }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
+  sendKept("buy", slot("buy", slug, item.key, viewer), freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price, ...(item.quantity && item.quantity > 1 ? { quantity: item.quantity } : {}), ...(item.expect ? { expect: item.expect } : {}) }));
 
 /** `request`: the use form's players, choice and note. A retry sends what the form says now with the earlier id. */
 export const sendUse = (slug: string, ubItemId: string, request: Record<string, unknown>, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
