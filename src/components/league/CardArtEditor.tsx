@@ -19,7 +19,6 @@ export function ArtFrame({ horizontal, hasImage, canvasRef, onPick }: { horizont
 /** Members-only: pick a photo, line it up in the card's frame (5:7, or 7:5 for a horizontal card), upload the crop. */
 export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: string; playerId: number; hasArt: boolean; horizontal?: boolean }) {
   const router = useRouter();
-  const { width: W, height: H } = artSize(horizontal); // the saved card shape
   const [open, setOpen] = useState(false);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [fit, setFit] = useState({ x: 50, y: 30, zoom: 100 });
@@ -31,7 +30,7 @@ export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: st
   useEffect(() => {
     const c = canvas.current;
     if (!c || !img) return;
-    draw(c, img, fit);
+    renderCrop(c, img, fit, horizontal);
   }, [img, fit, open, horizontal]);
 
   const pick = (f: File | undefined) => {
@@ -48,8 +47,7 @@ export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: st
     if (!img) { setMsg("Choose a photo first."); return; }
     setBusy(true); setMsg("");
     const c = document.createElement("canvas");
-    c.width = W; c.height = H;
-    draw(c, img, fit);
+    renderCrop(c, img, fit, horizontal);
     const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.86));
     if (!blob) { setBusy(false); setMsg("Couldn't prepare the image."); return; }
     const body = new FormData();
@@ -102,8 +100,10 @@ export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: st
   );
 }
 
-/** Cover-fit the image into the canvas, then zoom around the chosen focus point. */
-function draw(c: HTMLCanvasElement, img: HTMLImageElement, fit: { x: number; y: number; zoom: number }) {
+/** Size the canvas to the card's shape, cover-fit the image into it, then zoom around the chosen focus point. */
+export function renderCrop(c: HTMLCanvasElement, img: HTMLImageElement, fit: { x: number; y: number; zoom: number }, horizontal?: boolean) {
+  const { width, height } = artSize(horizontal);
+  if (c.width !== width || c.height !== height) { c.width = width; c.height = height; }
   const ctx = c.getContext("2d");
   if (!ctx) return;
   const s = Math.max(c.width / img.naturalWidth, c.height / img.naturalHeight) * (fit.zoom / 100);

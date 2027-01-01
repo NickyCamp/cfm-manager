@@ -976,6 +976,11 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .pcard-hud { position: absolute; top: 0; bottom: 0; width: 71.4286cqw; z-index: 3; container-type: inline-size; }
 .pcard-hud.left { left: 0; } .pcard-hud.right { right: 0; }
 .pcard.wide .pcard-ph span { font-size: 55.7cqw; }
+/* A wide card has less height, so the column is a little smaller (six badges clear the border) and the name gets
+   more of its box. The global .tile padding would also stop small badges shrinking, so it's cleared here. */
+.pcard.wide .pcard-side { transform: scale(var(--hud, 0.73)); }
+.pcard.wide .pcard-side .abil.tile { padding: 0; border: 0; }
+.pcard.wide .pcard-name { right: 0; }
 /* A headshot stand-in is shown whole on a wide card (filling it would cut the head off). Uploaded art is centre-cropped. */
 .pcard.wide .pcard-art.cutout img { object-fit: contain; }
 /* (No drop-shadow on the frame: iOS Safari drew it as a dark box poking out past the card's right and bottom edges.) */

@@ -7,7 +7,7 @@ import { ImageResponse } from "next/og";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PlayerCardProps } from "@/components/league/CardFront";
-import { cardFont, cardSize, frameTurned, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
+import { cardFont, cardSize, frameTurned, hudScale, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 import { abilityInitials, abScale, backScale, ovrArt, posArt, initialsSize, sortAbilities, tierClass, TILE_ART, xfLetter } from "@/components/league/CardFront";
 
 const CARD_W = 750;
@@ -150,7 +150,7 @@ export function cardNode(p: PlayerCardProps, art?: string, cutout = false, W = C
   const pad = 2.8 * U;
   const tier = p.dev ?? 0;
   const ovr99 = p.ovr >= 99;
-  const UH = U * 0.78; // right-column HUD at 78% (Nick, 2026-11-13), matches the site's scale(0.78)
+  const UH = U * hudScale(p.layout); // right-column HUD at 78% (Nick, 2026-11-13; a little less on a wide card), matches the site's scale()
   const badge = 13.5 * UH;
   const show = (k: CardLayerKey) => !p.layout || p.layout[k]; // card builder layers
   const custom = hasFrameArt(p) ? p.frameArt : undefined; // stock or uploaded border
@@ -253,7 +253,8 @@ export function cardNode(p: PlayerCardProps, art?: string, cutout = false, W = C
               backgroundImage: "linear-gradient(135deg, #a77a00, #ffe27a 40%, #d4a017 60%, #fff3b0 80%, #b8860b)" }}>Rookie edition</span>
           )}
         </div>}
-        {show("name") && <div style={{ position: "absolute", right: 3 * U, bottom: 2.2 * U, display: "flex", fontSize: 3 * U, fontWeight: 700, letterSpacing: 1, color: "rgba(255,255,255,.55)", textTransform: "uppercase" }}>{p.setLabel}</div>}
+        {/* the set name sits in the bottom right corner; top left on a wide card, where the badges reach the bottom */}
+        {show("name") && <div style={{ position: "absolute", ...(wide ? { left: 3 * U, top: 2.2 * U } : { right: 3 * U, bottom: 2.2 * U }), display: "flex", fontSize: 3 * U, fontWeight: 700, letterSpacing: 1, color: "rgba(255,255,255,.55)", textTransform: "uppercase" }}>{p.setLabel}</div>}
       </div>
       {frameOverlay(tier, W, H, show("frame"), custom, turn)}
     </div>

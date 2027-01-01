@@ -101,6 +101,14 @@ const effectiveFrame = (l?: CardLayout, frameArt?: string) =>
 export const frameTurned = (l?: CardLayout, frameArt?: string) =>
   !!l && (!l.stockFrame && l.customFrame && !!frameArt && l.frameWide) !== l.horizontal;
 
+/** How much a horizontal card's contents shrink for a deep stock or uploaded border (some take nearly 10% a side,
+ *  and a wide card has little height to spare). 1 for the built-in borders and shallow ones. */
+export const wideRoom = (l?: CardLayout) =>
+  !l || !l.frame || !(l.stockFrame || l.customFrame) ? 1 : 1 - Math.max(0, l.frameInset - 5) * 0.025;
+
+/** Size of the front's right column (rating, team, badges): 78% (Nick, 2026-11-13), a little less on a horizontal card. */
+export const hudScale = (l?: CardLayout) => (l?.horizontal ? Math.round(0.73 * wideRoom(l) * 1000) / 1000 : 0.78);
+
 /** Classes on the .pcard root: card shape, hidden layers, a stock/uploaded border, text numbers. */
 export const layoutClasses = (l?: CardLayout, frameArt?: string) =>
   !l ? "" : [
@@ -120,6 +128,7 @@ export const layoutStyle = (l?: CardLayout, frameArt?: string): Record<string, s
     // The inset is a share of the card's short side (cqw is of the width, which is the long side when horizontal).
     out["--frame-inset"] = `${l.horizontal ? Math.round(l.frameInset * 500 / 7) / 100 : l.frameInset}cqw`;
   }
+  if (l.horizontal) out["--hud"] = hudScale(l);
   if (l.nameFont !== "barlow") { const f = cardFont(l.nameFont); out["--name-font"] = `"${f.family}"`; out["--name-weight"] = f.weight; }
   if (l.numFont !== "art") { const f = cardFont(l.numFont); out["--num-font"] = `"${f.family}"`; out["--num-weight"] = f.weight; }
   return out;
