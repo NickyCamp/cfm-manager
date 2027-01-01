@@ -386,3 +386,33 @@ test("/redeemalert is registered and answers privately", () => {
   assert.deepEqual(c.options.map((o) => [o.required, o.autocomplete]), [[true, true]]);
   assert.match(fs.readFileSync("src/app/api/discord/interactions/route.ts", "utf8"), /const quiet = \[[^\]]*"redeemalert"/);
 });
+
+test("the event box never offers a draft, and a use-by before the close ends the asking too", async () => {
+  const ok = { isAdmin: async () => true, events: async () => [evt({ publishedAt: null })], now: () => NOW };
+  assert.deepEqual(await alertEventChoices({}, "l", "", ok), []);
+  const w = world({ event: { use_by: "2027-09-05T00:00:00.000Z" } });
+  assert.match(await w.run(), /picking has closed/);
+  assert.equal(w.posts().length, 0);
+});
+
+test("the alert goes by the league data as storage has it now, not the copy the pages hold", async (t: TestContext) => {
+  t.mock.method(console, "error", () => {});
+  const w = world();
+  await w.run();
+  fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${w.slug}.json`), "{");
+  assert.match(await w.run(), /Nothing was posted: couldn't read the league data/);
+  assert.equal(w.posts().length, 2);
+});
+
+test("league data without teams posts nothing", async () => {
+  const data = smallLeague();
+  data.teams = [{ ...data.teams[0], user: "" }];
+  const w = world({ data });
+  assert.match(await w.run({ now: () => NOW }), /no team has a user in the league data/);
+  const none = smallLeague();
+  none.teams = [];
+  fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${w.slug}.json`), JSON.stringify(none));
+  const before = w.posts().length;
+  assert.match(await w.run(), /Nothing was posted: couldn't read the league data/);
+  assert.equal(w.posts().length, before);
+});
