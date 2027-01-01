@@ -9,9 +9,21 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PlayerCard, type PlayerCardProps } from "./PlayerCard";
 import { toast } from "./Toaster";
-import { CARD_FONTS, CARD_LAYERS, DEFAULT_LAYOUT, STOCK_FRAMES, isDefaultLayout, stockFramePath, type CardLayout } from "@/lib/league/cardLayout";
+import { CARD_FONTS, CARD_LAYERS, DEFAULT_LAYOUT, STOCK_FRAMES, artSize, frameTurned, isDefaultLayout, stockFramePath, type CardLayout } from "@/lib/league/cardLayout";
 
-const FW = 750, FH = 1050; // card shape (5:7)
+/** One border choice's picture, shaped like the card (tall border art is turned on a horizontal card, never stretched). */
+function Thumb({ src, turn, lazy }: { src: string; turn: boolean; lazy?: boolean }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <i className={`cb-thumb${turn ? " turn" : ""}`}><img src={src} alt="" loading={lazy ? "lazy" : undefined} /></i>;
+}
+
+/** An uploaded border drawn at the card's size (width × height), turned a quarter when its shape differs from the card's. */
+export function fitBorder(ctx: CanvasRenderingContext2D, img: HTMLImageElement, width: number, height: number) {
+  if ((img.naturalWidth > img.naturalHeight) === (width > height)) { ctx.drawImage(img, 0, 0, width, height); return; }
+  ctx.translate(width, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(img, 0, 0, height, width);
+}
 
 export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCardProps; slug: string; playerId: number; canEdit: boolean }) {
   const router = useRouter();
@@ -25,19 +37,21 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
   const dirty = JSON.stringify(layout) !== JSON.stringify(saved) || !!frame || dropFrame;
   const set = (patch: Partial<CardLayout>) => setLayout((l) => ({ ...l, ...patch }));
   const frameArt = dropFrame ? undefined : frame?.url ?? card.frameArt;
+  const size = artSize(layout.horizontal);
 
   const pickFrame = (f: File | undefined) => {
     if (!f) return;
     if (f.type !== "image/png") { toast("Borders need to be a PNG with a see-through middle.", "error"); return; }
     const img = new Image();
     img.onload = () => {
-      // Stretch to the card's 5:7 shape so it lines up edge to edge, like the built-in frames.
-      const c = document.createElement("canvas"); c.width = FW; c.height = FH;
-      c.getContext("2d")!.drawImage(img, 0, 0, FW, FH);
+      // Fit the card's shape so it lines up edge to edge, like the built-in frames.
+      const wide = layout.horizontal;
+      const c = document.createElement("canvas"); c.width = size.width; c.height = size.height;
+      fitBorder(c.getContext("2d")!, img, size.width, size.height);
       c.toBlob((b) => {
         if (!b) { toast("Couldn't read that image.", "error"); return; }
         setFrame({ url: URL.createObjectURL(b), blob: b }); setDropFrame(false);
-        set({ customFrame: true, stockFrame: "", frame: true });
+        set({ customFrame: true, stockFrame: "", frame: true, frameWide: wide });
       }, "image/png");
     };
     img.onerror = () => toast("Couldn't open that image.", "error");
@@ -76,6 +90,14 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
         <div className="card-builder">
           <p className="muted small">Build this card your way. Everyone sees it, on the site and in Discord.</p>
 
+          <h4 className="cb-h">Card shape</h4>
+          <div className="cb-presets">
+            {([["Tall", false], ["Horizontal", true]] as const).map(([label, h]) => (
+              <button type="button" key={label} className={`chip ${layout.horizontal === h ? "on" : ""}`} aria-pressed={layout.horizontal === h} onClick={() => set({ horizontal: h })}>{label}</button>
+            ))}
+          </div>
+          {layout.horizontal && <p className="muted small">The art is cropped to fit. Save the card, then use Change card art to add a wide picture.</p>}
+
           <h4 className="cb-h">Show on the card</h4>
           <div className="cb-presets">
             <button type="button" className="chip" onClick={() => set(Object.fromEntries(CARD_LAYERS.map((l) => [l.key, true])))}>Everything</button>
@@ -95,29 +117,26 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
 
           <h4 className="cb-h">Border</h4>
           <input ref={fileRef} type="file" accept="image/png" hidden onChange={(e) => { pickFrame(e.target.files?.[0]); e.target.value = ""; }} />
-          <div className="cb-frames">
+          <div className={`cb-frames${layout.horizontal ? " wide" : ""}`}>
             {/* Default: the dev-trait frame (Normal bronze … X-Factor ruby) */}
             <button type="button" className={`cb-frame ${!layout.stockFrame && !(layout.customFrame && frameArt) ? "on" : ""}`} title="Default border for this dev trait"
               onClick={() => { if (card.frameArt || frame) { setFrame(null); setDropFrame(true); } set({ stockFrame: "", customFrame: false }); }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/frames/${["bronze", "silver", "gold", "xf"][card.dev] ?? "bronze"}.webp`} alt="" /><span>Default</span>
+              <Thumb src={`/frames/${["bronze", "silver", "gold", "xf"][card.dev] ?? "bronze"}.webp`} turn={layout.horizontal} /><span>Default</span>
             </button>
             {STOCK_FRAMES.map((f) => (
               <button type="button" key={f.key} className={`cb-frame ${layout.stockFrame === f.key ? "on" : ""}`} title={f.label}
                 onClick={() => set({ stockFrame: f.key, frameInset: f.inset, frame: true })}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={stockFramePath(f.key)} alt="" loading="lazy" /><span>{f.label}</span>
+                <Thumb src={stockFramePath(f.key)} turn={layout.horizontal} lazy /><span>{f.label}</span>
               </button>
             ))}
             {layout.customFrame && frameArt ? (
               <button type="button" className={`cb-frame ${!layout.stockFrame ? "on" : ""}`} title="Your uploaded border" onClick={() => set({ stockFrame: "" })}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={frameArt} alt="" /><span>Yours</span>
+                <Thumb src={frameArt} turn={frameTurned({ ...layout, stockFrame: "" }, frameArt)} /><span>Yours</span>
               </button>
             ) : null}
             <button type="button" className="cb-frame upload" onClick={() => fileRef.current?.click()}><b>+</b><span>{layout.customFrame && frameArt ? "Replace" : "Upload"}</span></button>
           </div>
-          <p className="muted small">Upload your own: a PNG with a see-through middle, ideally 750×1050.</p>
+          <p className="muted small">Upload your own: a PNG with a see-through middle, ideally {size.width}×{size.height}.</p>
           {(layout.stockFrame || (layout.customFrame && frameArt)) && (
             <label className="cb-slider">Card inset<input type="range" min={0} max={10} step={0.1} value={layout.frameInset} onChange={(e) => set({ frameInset: +e.target.value })} /><span>{layout.frameInset.toFixed(1)}</span></label>
           )}

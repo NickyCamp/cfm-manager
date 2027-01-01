@@ -105,7 +105,7 @@ export default async function PlayerPage({ params, searchParams }: Props) {
         <div className="player-hero">
           <div className="pcard-col">
           <CardBuilder card={{ ...cardProps(d, slug, p, team, art), ...cardBackProps(d, p), layout, frameArt }} slug={slug} playerId={p.id} canEdit={canEditArt} />
-          {canEditArt && <CardArtEditor slug={slug} playerId={p.id} hasArt={Boolean(uploaded)} />}
+          {canEditArt && <CardArtEditor slug={slug} playerId={p.id} hasArt={Boolean(uploaded)} horizontal={layout?.horizontal} />}
           {canNick && <NicknameEditor slug={slug} playerId={p.id} current={p.nick} max={NICKNAME_MAX} />}
           {canNick && p.team > 0 && <TradeBlockToggle slug={slug} playerId={p.id} onManual={Boolean(manualBlock)} onMadden={Boolean(p.block)} note={manualBlock?.note} max={BLOCK_NOTE_MAX} />}
           </div>

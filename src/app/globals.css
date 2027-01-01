@@ -832,6 +832,8 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .pcard.flipped .pcard-back { visibility: visible; }
 .pcard-inner { position: relative; width: 100%; height: 100%; border-radius: 4px; overflow: hidden; background: #0a0f18; color: #fff; }
 
+/* Horizontal cards (the card builder's shape setting): 7:5, same width as a tall card, simply shorter. */
+.pcard.wide { aspect-ratio: 7 / 5; }
 .pcard-art { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(160deg, color-mix(in srgb, var(--tc1) 85%, #000) 0%, #0a0f18 75%); }
 .pcard-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .pcard-ph { position: absolute; inset: 0;
@@ -943,6 +945,9 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .t-super { --frame: url("/frames/gold.webp"); } .t-xf { --frame: url("/frames/xf.webp"); }
 .pcard .pcard-face, .pcard.static .pcard-face { background: none; box-shadow: none; padding: 3.4cqw 3.4cqw 3.6cqw; }
 .pcard.t-xf .pcard-face { padding: 2.7cqw 3cqw 3.3cqw; }
+/* Horizontal: the tall border art is turned a quarter (below), so its padding turns with it and is 5/7 as big. */
+.pcard.wide .pcard-face { padding: 2.43cqw 2.43cqw 2.43cqw 2.57cqw; }
+.pcard.t-xf:where(.wide) .pcard-face { padding: 2.14cqw 1.93cqw 2.14cqw 2.36cqw; }
 /* Card builder: an uploaded border (--frame set inline to its URL) with the card inset chosen in the builder. */
 .pcard.fs-custom .pcard-face { padding: var(--frame-inset, 3.4cqw); }
 /* Card builder fonts: names everywhere on the card, and the overall/position when the rating art is swapped for text.
@@ -963,6 +968,21 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .pcard.no-holo .pcard-foil, .pcard.no-holo .pcard-glare { display: none; }
 .pcard-face::after { content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
   background: var(--frame) center / 100% 100% no-repeat; }
+/* A border whose shape differs from the card's is turned a quarter, never stretched: drawn at the card's size
+   with width and height swapped (the percentages are of the card), then rotated into place. */
+.pcard.frame-turn .pcard-face::after { inset: auto; width: 140%; height: 71.4286%; left: -20%; top: 14.2857%; transform: rotate(90deg); }
+.pcard.wide.frame-turn .pcard-face::after { width: 71.4286%; height: 140%; left: 14.2857%; top: -20%; }
+/* Horizontal front: the right column and the name are sized from the short side (a box that wide is their container). */
+.pcard-hud { position: absolute; top: 0; bottom: 0; width: 71.4286cqw; z-index: 3; container-type: inline-size; }
+.pcard-hud.left { left: 0; } .pcard-hud.right { right: 0; }
+.pcard.wide .pcard-ph span { font-size: 55.7cqw; }
+/* A wide card has less height, so the column is a little smaller (six badges clear the border) and the name gets
+   more of its box. The global .tile padding would also stop small badges shrinking, so it's cleared here. */
+.pcard.wide .pcard-side { transform: scale(var(--hud, 0.73)); }
+.pcard.wide .pcard-side .abil.tile { padding: 0; border: 0; }
+.pcard.wide .pcard-name { right: 0; }
+/* A headshot stand-in is shown whole on a wide card (filling it would cut the head off). Uploaded art is centre-cropped. */
+.pcard.wide .pcard-art.cutout img { object-fit: contain; }
 /* (No drop-shadow on the frame: iOS Safari drew it as a dark box poking out past the card's right and bottom edges.) */
 .t-xf .pcard-foil { background: linear-gradient(115deg, transparent 28%, rgba(255,120,160,.32) 44%, rgba(255,220,230,.38) 50%, rgba(255,120,160,.32) 56%, transparent 72%) var(--mx) var(--my) / 230% 230%;
   mix-blend-mode: screen; animation: pcard-shimmer 3.5s ease-in-out infinite; }
@@ -1005,6 +1025,7 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .art-editor p { margin: 0; }
 .art-editor-row { display: flex; flex-direction: column; gap: 10px; }
 .art-editor-frame { width: 100%; aspect-ratio: 5 / 7; border-radius: 8px; overflow: hidden; background: #0a0f18; }
+.art-editor-frame.wide { aspect-ratio: 7 / 5; }
 .art-editor-frame canvas { width: 100%; height: 100%; display: block; }
 .art-editor-empty { width: 100%; height: 100%; background: transparent; border: 2px dashed var(--line); color: #fff; font: 700 1.1rem var(--display); cursor: pointer; border-radius: 8px; }
 .art-editor-controls { display: flex; flex-direction: column; gap: 8px; }
@@ -1022,6 +1043,12 @@ details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a 
 .cstack-cards { position: relative; width: min(240px, 62vw); aspect-ratio: 5 / 7; touch-action: pan-y; cursor: grab; user-select: none; margin-right: 30px; }
 .cstack-cards:active { cursor: grabbing; }
 .cstack-card { position: absolute; inset: 0; will-change: transform; }
+.cstack-card.wide { display: flex; flex-direction: column; justify-content: center; }
+.cstack-cards.all-wide { aspect-ratio: 7 / 5; }
+.sleeve .pcard.wide { margin-block: auto; }
+/* The player page has no neighbours to line up with, so a horizontal card gets more width (same short side as a tall one). */
+.pcard-col:has(.pcard.wide), .pcard-wrap:has(.pcard.wide) { max-width: 392px; }
+@media (min-width: 960px) { .player-hero:has(.pcard.wide) { grid-template-columns: minmax(0, 392px) minmax(0, 1fr); } }
 .cstack-ctrl { display: flex; align-items: center; gap: 12px; }
 .cstack-ctrl .pcard-flip { font-size: 1.3rem; line-height: 1; padding: 4px 14px; }
 
@@ -1244,6 +1271,20 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .kb-body .kbio { margin-top: auto; font: 600 calc(3.6cqw * var(--k, 1))/1.2 var(--card-display); color: #9aa6bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-row em { font: 800 calc(3.1cqw * var(--k, 1))/1 var(--card-display); font-style: normal; margin-top: calc(0.8cqw * var(--k, 1)); padding: calc(0.4cqw * var(--k, 1)) calc(1.4cqw * var(--k, 1)); border-radius: calc(1cqw * var(--k, 1)); background: rgba(255,255,255,.08); color: #c3cde0; white-space: nowrap; }
 .kb-row em.top { background: linear-gradient(135deg, #a77a00, #ffe27a 45%, #c99a10); color: #3a2a00; }
+/* Horizontal back: the same order top to bottom, with wider rows (7 ratings each, box labels beside their
+   numbers) and a header sized from the short side. The body's sizes come from --k and the header's from --hk
+   (CardBackInner): both shrink with a deep border, so nothing is cut. */
+.pcard.wide .kb-head { padding: calc(1.6cqw * var(--hk, 1)) 2.9cqw calc(1.4cqw * var(--hk, 1)); border-bottom-width: calc(0.43cqw * var(--hk, 1)); }
+.pcard.wide .kb-name .first { font-size: calc(3.14cqw * var(--hk, 1)); }
+.pcard.wide .kb-name .last { font-size: calc(6.7cqw * var(--hk, 1)); }
+.pcard.wide .kb-sub { font-size: calc(2.86cqw * var(--hk, 1)); margin-top: calc(0.9cqw * var(--hk, 1)); gap: 1.14cqw; }
+.pcard.wide .kb-sub .team { width: calc(4.6cqw * var(--hk, 1)); height: calc(4.6cqw * var(--hk, 1)); font-size: calc(1.6cqw * var(--hk, 1)); border-width: calc(0.4cqw * var(--hk, 1)); }
+.pcard.wide .kb-ovr b { font-size: calc(10cqw * var(--hk, 1)); }
+.pcard.wide .kb-ovr span { font-size: calc(2.57cqw * var(--hk, 1)); }
+.pcard.wide .kb-body .kgrid { grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: calc(2.4cqw * var(--k, 1)); }
+.pcard.wide .kb-box { display: flex; align-items: center; gap: calc(2.4cqw * var(--k, 1)); }
+.pcard.wide .kb-label { flex: none; width: calc(17cqw * var(--k, 1)); margin: 0; }
+.pcard.wide .kb-box .kb-row { flex: 1; min-width: 0; }
 
 /* ---- Player page tabs (Ratings / Abilities / Game log / Contract) beside the card ---- */
 .player-tabs { min-width: 0; }
@@ -1310,9 +1351,16 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .cb-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 8px; margin: 6px 0; }
 .cb-frame { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; border-radius: 8px; border: 1px solid var(--line); background: #0a0f18; color: inherit; cursor: pointer; font: 600 0.7rem/1.1 var(--display); letter-spacing: .02em; }
 .cb-frame img { width: 100%; aspect-ratio: 5 / 7; object-fit: fill; display: block; }
+.cb-thumb { display: block; width: 100%; }
+.cb-frames.wide .cb-thumb { position: relative; aspect-ratio: 7 / 5; }
+.cb-frames.wide .cb-thumb img { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; }
+.cb-frames.wide .cb-thumb.turn img { inset: auto; width: 71.4286%; height: 140%; left: 14.2857%; top: -20%; transform: rotate(90deg); }
+.cb-frames:not(.wide) .cb-thumb.turn { position: relative; aspect-ratio: 5 / 7; }
+.cb-frames:not(.wide) .cb-thumb.turn img { position: absolute; width: 140%; height: 71.4286%; left: -20%; top: 14.2857%; aspect-ratio: auto; transform: rotate(90deg); }
 .cb-frame span { text-align: center; color: var(--ink-soft); }
 .cb-frame.on { border-color: transparent; box-shadow: 0 0 0 2px var(--field); }
 .cb-frame.on span { color: #fff; }
+.cb-frames.wide .cb-frame.upload b { aspect-ratio: 7 / 5; }
 .cb-frame.upload b { width: 100%; aspect-ratio: 5 / 7; display: grid; place-items: center; font-size: 1.6rem; border: 1px dashed var(--line); border-radius: 6px; color: var(--ink-soft); }
 
 /* Players tab (league-wide sortable table) */

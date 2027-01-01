@@ -1,14 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { useRouter } from "next/navigation";
 import { HoldButton } from "./HoldButton";
 import { toast } from "./Toaster";
+import { artSize } from "@/lib/league/cardLayout";
 
-const W = 750, H = 1050; // 5:7, the card's shape
+/** The crop frame, in the card's shape: the canvas once a photo is picked (what's on it is what gets saved). */
+export function ArtFrame({ horizontal, hasImage, canvasRef, onPick }: { horizontal?: boolean; hasImage: boolean; canvasRef?: Ref<HTMLCanvasElement>; onPick?: () => void }) {
+  const { width, height } = artSize(horizontal);
+  return (
+    <div className={`art-editor-frame${horizontal ? " wide" : ""}`}>
+      {hasImage ? <canvas ref={canvasRef} width={width} height={height} /> : <button type="button" className="art-editor-empty" onClick={onPick}>Choose a photo</button>}
+    </div>
+  );
+}
 
-/** Members-only: pick a photo, line it up in the card's 5:7 frame, upload the crop. */
-export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; playerId: number; hasArt: boolean }) {
+/** Members-only: pick a photo, line it up in the card's frame (5:7, or 7:5 for a horizontal card), upload the crop. */
+export function CardArtEditor({ slug, playerId, hasArt, horizontal }: { slug: string; playerId: number; hasArt: boolean; horizontal?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
@@ -21,8 +30,8 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
   useEffect(() => {
     const c = canvas.current;
     if (!c || !img) return;
-    draw(c, img, fit);
-  }, [img, fit, open]);
+    renderCrop(c, img, fit, horizontal);
+  }, [img, fit, open, horizontal]);
 
   const pick = (f: File | undefined) => {
     if (!f) return;
@@ -38,8 +47,7 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
     if (!img) { setMsg("Choose a photo first."); return; }
     setBusy(true); setMsg("");
     const c = document.createElement("canvas");
-    c.width = W; c.height = H;
-    draw(c, img, fit);
+    renderCrop(c, img, fit, horizontal);
     const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.86));
     if (!blob) { setBusy(false); setMsg("Couldn't prepare the image."); return; }
     const body = new FormData();
@@ -69,11 +77,10 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
   return (
     <div className="art-editor">
       <p className="muted small">Only members of this league can see card art.</p>
+      {horizontal && <p className="muted small">This card is horizontal, so the photo is cropped wide.</p>}
       <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
       <div className="art-editor-row">
-        <div className="art-editor-frame">
-          {img ? <canvas ref={canvas} width={W} height={H} /> : <button type="button" className="art-editor-empty" onClick={() => fileRef.current?.click()}>Choose a photo</button>}
-        </div>
+        <ArtFrame horizontal={horizontal} hasImage={!!img} canvasRef={canvas} onPick={() => fileRef.current?.click()} />
         {img && (
           <div className="art-editor-controls">
             <label>Left / right<input type="range" min={0} max={100} value={fit.x} onChange={(e) => setFit({ ...fit, x: +e.target.value })} /></label>
@@ -93,8 +100,10 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
   );
 }
 
-/** Cover-fit the image into the canvas, then zoom around the chosen focus point. */
-function draw(c: HTMLCanvasElement, img: HTMLImageElement, fit: { x: number; y: number; zoom: number }) {
+/** Size the canvas to the card's shape, cover-fit the image into it, then zoom around the chosen focus point. */
+export function renderCrop(c: HTMLCanvasElement, img: HTMLImageElement, fit: { x: number; y: number; zoom: number }, horizontal?: boolean) {
+  const { width, height } = artSize(horizontal);
+  if (c.width !== width || c.height !== height) { c.width = width; c.height = height; }
   const ctx = c.getContext("2d");
   if (!ctx) return;
   const s = Math.max(c.width / img.naturalWidth, c.height / img.naturalHeight) * (fit.zoom / 100);

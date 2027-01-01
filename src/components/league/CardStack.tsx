@@ -29,7 +29,7 @@ export function CardStack({ items, label }: { items: Item[]; label: string }) {
   const top = order[0];
   return (
     <section className="cstack" aria-label={label}>
-      <div className="cstack-cards"
+      <div className={`cstack-cards${items.every((i) => i.card.layout?.horizontal) ? " all-wide" : ""}`}
         onPointerDown={(e) => { start.current = { x: e.clientX, y: e.clientY, id: e.pointerId }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
         onPointerMove={(e) => { if (start.current) setDx(e.clientX - start.current.x); }}
         onPointerUp={(e) => {
@@ -51,7 +51,7 @@ export function CardStack({ items, label }: { items: Item[]; label: string }) {
             opacity: isTop && leaving ? 0 : 1,
           };
           return (
-            <div key={idx} className="cstack-card" style={style} aria-hidden={!isTop}>
+            <div key={idx} className={`cstack-card${items[idx].card.layout?.horizontal ? " wide" : ""}`} style={style} aria-hidden={!isTop}>
               <StaticCard {...items[idx].card} />
             </div>
           );

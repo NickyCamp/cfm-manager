@@ -1,4 +1,4 @@
-// The player's trading card front as a 750×1050 PNG, for Discord embeds.
+// The player's trading card front as a 750×1050 PNG (1050×750 for a horizontal card), for Discord embeds.
 // (Satori can't draw outlined text, so the big jersey number is a faint fill instead of the site's outline.)
 // Mirrors CardFront.tsx + the .pcard CSS in globals.css, rewritten for
 // next/og (Satori): flexbox only, no CSS variables or color-mix, so team colors
@@ -7,10 +7,13 @@ import { ImageResponse } from "next/og";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PlayerCardProps } from "@/components/league/CardFront";
-import { cardFont, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
+import { backRoom, cardFont, cardSize, frameTurned, hudScale, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 import { abilityInitials, abScale, backScale, ovrArt, posArt, initialsSize, sortAbilities, tierClass, TILE_ART, xfLetter } from "@/components/league/CardFront";
 
-const CARD_W = 750, CARD_H = 1050;
+const CARD_W = 750;
+
+/** Draws an element as a PNG. A property, so tests can see what was drawn and make a drawing fail. */
+export const og = { image: (el: React.ReactElement, options: ConstructorParameters<typeof ImageResponse>[1]) => new ImageResponse(el, options) };
 
 // Border (dev trait) and ability medallion gradients, from globals.css.
 const FACE: Record<number, string> = {
@@ -67,20 +70,25 @@ export async function withLogo<T extends { teamLogo?: string }>(p: T): Promise<T
   return { ...p, teamLogo: p.teamLogo && !p.teamLogo.startsWith("data:") ? await logoData(p.teamLogo) : p.teamLogo };
 }
 
-/** Outer card frame: Nick's frame image over the card (deeper padding so it doesn't cover corner text); the metallic gradient if the image is missing. */
-const frameStyle = (tier: number, U: number, on = true, custom?: { inset: number }) =>
-  !on ? { padding: 0 }
-  : custom ? { position: "relative" as const, padding: custom.inset * U }
-  : frames[tier]
-    ? tier === 3
-      ? { position: "relative" as const, paddingTop: 2.7 * U, paddingLeft: 3 * U, paddingRight: 3 * U, paddingBottom: 3.3 * U }
-      : { position: "relative" as const, paddingTop: 3.4 * U, paddingLeft: 3.4 * U, paddingRight: 3.4 * U, paddingBottom: 3.6 * U }
-    : { padding: 2.8 * U, backgroundImage: FACE[tier] };
-const frameOverlay = (tier: number, W: number, H: number, on = true, custom?: string) =>
+/** Outer card frame: Nick's frame image over the card (deeper padding so it doesn't cover corner text); the metallic gradient if the image is missing.
+ *  U is 1% of the card's short side. turn: the border is drawn turned a quarter, so its padding turns with it. */
+const frameStyle = (tier: number, U: number, on = true, custom?: { inset: number }, turn = false) => {
+  if (!on) return { padding: 0 };
+  if (custom) return { position: "relative" as const, padding: custom.inset * U };
+  if (!frames[tier]) return { padding: 2.8 * U, backgroundImage: FACE[tier] };
+  const [t, r, b, l] = tier === 3 ? [2.7, 3, 3.3, 3] : [3.4, 3.4, 3.6, 3.4];
+  const [top, right, bottom, left] = turn ? [l, t, r, b] : [t, r, b, l];
+  return { position: "relative" as const, paddingTop: top * U, paddingRight: right * U, paddingBottom: bottom * U, paddingLeft: left * U };
+};
+/** The border image over the card. turn: its shape differs from the card's, so it's drawn with width and height
+ *  swapped and rotated into place (never stretched). */
+const frameOverlay = (tier: number, W: number, H: number, on = true, custom?: string, turn = false) => {
+  const src = on ? custom ?? frames[tier] : null;
+  if (!src) return null;
+  const w = turn ? H : W, h = turn ? W : H;
   // eslint-disable-next-line @next/next/no-img-element
-  on && custom ? <img src={custom} alt="" width={W} height={H} style={{ position: "absolute", top: 0, left: 0, width: W, height: H }} />
-  // eslint-disable-next-line @next/next/no-img-element
-  : on && frames[tier] ? <img src={frames[tier]!} alt="" width={W} height={H} style={{ position: "absolute", top: 0, left: 0, width: W, height: H }} /> : null;
+  return <img src={src} alt="" width={w} height={h} style={{ position: "absolute", top: (H - h) / 2, left: (W - w) / 2, width: w, height: h, ...(turn ? { transform: "rotate(90deg)" } : {}) }} />;
+};
 
 // Nick's overall/position art, loaded per card (only the files that card needs) and cached as data: URLs.
 const artCache = new Map<string, string | null>();
@@ -135,20 +143,22 @@ export function cardFonts() {
 }
 
 /** art: a data: URL (or nothing for the jersey-number card). cutout: art is a transparent headshot. */
-/** The card front as a Satori element, W pixels wide (5:7). art: a data: URL; cutout: art is a transparent headshot. */
+/** The card front as a Satori element, W pixels wide (5:7, or 7:5 for a horizontal card). art: a data: URL; cutout: art is a transparent headshot. */
 export function cardNode(p: PlayerCardProps, art?: string, cutout = false, W = CARD_W) {
-  const H = Math.round(W * 1.4), U = W / 100;
+  const wide = !!p.layout?.horizontal;
+  const { height: H } = cardSize(W, wide), U = Math.min(W, H) / 100; // sizes follow the short side
   const pad = 2.8 * U;
   const tier = p.dev ?? 0;
   const ovr99 = p.ovr >= 99;
-  const UH = U * 0.78; // right-column HUD at 78% (Nick, 2026-11-13), matches the site's scale(0.78)
+  const UH = U * hudScale(p.layout); // right-column HUD at 78% (Nick, 2026-11-13; a little less on a wide card), matches the site's scale()
   const badge = 13.5 * UH;
   const show = (k: CardLayerKey) => !p.layout || p.layout[k]; // card builder layers
   const custom = hasFrameArt(p) ? p.frameArt : undefined; // stock or uploaded border
+  const turn = frameTurned(p.layout, custom);
   const nameF = cardFont(p.layout?.nameFont ?? "barlow"), numF = p.layout && p.layout.numFont !== "art" ? cardFont(p.layout.numFont) : null;
   const A = UH * abScale(p.abilities.length), ab = 13.5 * A; // ability badges shrink when there are more than 5
   return (
-    <div style={{ width: W, height: H, display: "flex", borderRadius: 1.9 * U, ...frameStyle(tier, U, show("frame"), custom ? { inset: p.layout!.frameInset } : undefined) }}>
+    <div style={{ width: W, height: H, display: "flex", borderRadius: 1.9 * U, ...frameStyle(tier, U, show("frame"), custom ? { inset: p.layout!.frameInset } : undefined, turn) }}>
       <div style={{ position: "relative", display: "flex", width: "100%", height: "100%", borderRadius: 0.8 * U, overflow: "hidden", backgroundColor: "#0a0f18", color: "#fff", fontFamily: "Barlow Condensed" }}>
         {/* art background */}
         <div style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, display: "flex", backgroundImage: `linear-gradient(160deg, ${darken(p.primary, 0.85)} 0%, #0a0f18 75%)` }} />
@@ -161,7 +171,11 @@ export function cardNode(p: PlayerCardProps, art?: string, cutout = false, W = C
               color: alpha(p.secondary, 0.22) }}>{p.jersey}</span>
           </div>
         )}
-        {art && (cutout
+        {art && (cutout && wide
+          // A headshot stand-in is shown whole on a wide card (filling it would cut the head off).
+          // eslint-disable-next-line @next/next/no-img-element
+          ? <img src={art} alt="" width={W - 2 * pad} height={H - 2 * pad} style={{ position: "absolute", left: -0.06 * (W - 2 * pad), bottom: 0, width: W - 2 * pad, height: H - 2 * pad, objectFit: "contain", objectPosition: "50% 100%" }} />
+          : cutout
           // eslint-disable-next-line @next/next/no-img-element
           ? <img src={art} alt="" width={W} height={H} style={{ position: "absolute", left: -0.06 * (W - 2 * pad) - 0.02 * W, bottom: 0, width: (W - 2 * pad) * 1.04, height: (H - 2 * pad) * 1.04, objectFit: "cover", objectPosition: "50% 100%" }} />
           // eslint-disable-next-line @next/next/no-img-element
@@ -239,9 +253,10 @@ export function cardNode(p: PlayerCardProps, art?: string, cutout = false, W = C
               backgroundImage: "linear-gradient(135deg, #a77a00, #ffe27a 40%, #d4a017 60%, #fff3b0 80%, #b8860b)" }}>Rookie edition</span>
           )}
         </div>}
-        {show("name") && <div style={{ position: "absolute", right: 3 * U, bottom: 2.2 * U, display: "flex", fontSize: 3 * U, fontWeight: 700, letterSpacing: 1, color: "rgba(255,255,255,.55)", textTransform: "uppercase" }}>{p.setLabel}</div>}
+        {/* the set name sits in the bottom right corner; top left on a wide card, where the badges reach the bottom */}
+        {show("name") && <div style={{ position: "absolute", ...(wide ? { left: 3 * U, top: 2.2 * U } : { right: 3 * U, bottom: 2.2 * U }), display: "flex", fontSize: 3 * U, fontWeight: 700, letterSpacing: 1, color: "rgba(255,255,255,.55)", textTransform: "uppercase" }}>{p.setLabel}</div>}
       </div>
-      {frameOverlay(tier, W, H, show("frame"), custom)}
+      {frameOverlay(tier, W, H, show("frame"), custom, turn)}
     </div>
   );
 }
@@ -255,22 +270,27 @@ const ABIL_CHIP: Record<string, { bg: string; color: string }> = {
 };
 
 /** The card back as a Satori element, W pixels wide. Mirrors CardBackInner + the .kb-* CSS. */
-function cardBackNode(p: PlayerCardProps, W = CARD_W) {
-  const H = Math.round(W * 1.4), U0 = W / 100;
-  const U = U0 * backScale(p); // body sizes shrink when there's more to fit; the frame and header keep U0
+export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
+  const wide = !!p.layout?.horizontal;
+  const { height: H } = cardSize(W, wide), U0 = Math.min(W, H) / 100;
+  const U = U0 * backScale(p, wide); // body sizes shrink when there's more to fit; the frame keeps U0
+  const h = wide ? U0 * backRoom(p.layout) : U0; // header sizes: a horizontal back's shrink with a deep border too
+  const badge = (wide ? 6.4 : 8.4) * h; // the team badge: smaller on a horizontal back, as on the site
+  const custom = hasFrameArt(p) ? p.frameArt : undefined;
+  const turn = frameTurned(p.layout, custom);
   const tier = p.dev ?? 0;
   const nameF = cardFont(p.layout?.nameFont ?? "barlow"), numF = p.layout && p.layout.numFont !== "art" ? cardFont(p.layout.numFont) : null; // card builder fonts
   const muted = "#9aa6bd";
   const cell = (label: string, value: string | number, hi = false, key?: string) => (
-    <div key={key ?? label} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", width: "30%", paddingBottom: 0.6 * U, borderBottom: "1px solid rgba(255,255,255,.08)" }}>
+    <div key={key ?? label} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", ...(wide ? { flex: 1 } : { width: "30%" }), paddingBottom: 0.6 * U, borderBottom: "1px solid rgba(255,255,255,.08)" }}>
       <span style={{ fontSize: 3.6 * U, fontWeight: 700, color: muted }}>{label}</span>
       <span style={{ fontSize: 5.4 * U, fontWeight: 800, color: hi ? "#ffd54a" : "#fff" }}>{String(value)}</span>
     </div>
   );
   const box = (label: string, items: { v: string; l: string; r?: string }[]) => (
-    <div style={{ display: "flex", flexDirection: "column", borderRadius: 1.6 * U, backgroundColor: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.08)", padding: `${1.6 * U}px ${2.4 * U}px ${2 * U}px` }}>
-      <span style={{ fontSize: 3.3 * U, fontWeight: 800, letterSpacing: 1.2, color: muted, textTransform: "uppercase", marginBottom: 1.4 * U }}>{label}</span>
-      <div style={{ display: "flex", gap: 2 * U }}>
+    <div style={{ display: "flex", ...(wide ? { flexDirection: "row" as const, alignItems: "center" as const, gap: 2.4 * U } : { flexDirection: "column" as const }), borderRadius: 1.6 * U, backgroundColor: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.08)", padding: `${1.6 * U}px ${2.4 * U}px ${2 * U}px` }}>
+      <span style={{ fontSize: 3.3 * U, fontWeight: 800, letterSpacing: 1.2, color: muted, textTransform: "uppercase", ...(wide ? { width: 17 * U } : { marginBottom: 1.4 * U }) }}>{label}</span>
+      <div style={{ display: "flex", gap: 2 * U, ...(wide ? { flex: 1 } : {}) }}>
         {items.map((it) => (
           <div key={it.l} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center" }}>
             <span style={{ fontSize: 5.6 * U, fontWeight: 800, lineHeight: 1 }}>{it.v}</span>
@@ -284,31 +304,39 @@ function cardBackNode(p: PlayerCardProps, W = CARD_W) {
     </div>
   );
   const cells = [cell("HT", p.height || "—"), cell("WT", p.weight || "—"), cell("AGE", p.age), ...p.stats.map((st) => cell(st.abbr, st.value, st.value >= 90, st.abbr + st.label))];
+  // A horizontal back keeps the same order with wider rows: 7 ratings each (blanks fill the last row so columns line up).
+  const ratingRows = Array.from({ length: Math.ceil(cells.length / 7) }, (_, r) => (
+    <div key={r} style={{ display: "flex", gap: 2.4 * U }}>
+      {Array.from({ length: 7 }, (_, c) => cells[r * 7 + c] ?? <div key={c} style={{ display: "flex", flex: 1 }} />)}
+    </div>
+  ));
   return (
-    <div style={{ width: W, height: H, display: "flex", borderRadius: 1.9 * U0, ...frameStyle(tier, U0, !p.layout || p.layout.frame, hasFrameArt(p) ? { inset: p.layout!.frameInset } : undefined) }}>
+    <div style={{ width: W, height: H, display: "flex", borderRadius: 1.9 * U0, ...frameStyle(tier, U0, !p.layout || p.layout.frame, custom ? { inset: p.layout!.frameInset } : undefined, turn) }}>
       <div style={{ position: "relative", display: "flex", flexDirection: "column", width: "100%", height: "100%", borderRadius: 0.8 * U0, overflow: "hidden", color: "#fff", fontFamily: "Barlow Condensed",
         backgroundImage: `linear-gradient(180deg, ${mix(p.primary, "#0a0f18", 0.55)} 0%, #0a0f18 32%, #0a0f18 100%)` }}>
         {/* header: name, team line, overall */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: `${3.2 * U0}px ${4 * U0}px ${2.6 * U0}px`, borderBottom: `${0.6 * U0}px solid ${p.secondary}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: wide ? `${2.2 * h}px ${4 * U0}px ${2 * h}px` : `${3.2 * U0}px ${4 * U0}px ${2.6 * U0}px`, borderBottom: `${0.6 * h}px solid ${p.secondary}` }}>
           <div style={{ display: "flex", flexDirection: "column", lineHeight: 1 }}>
-            <span style={{ fontSize: 4.4 * U0, fontFamily: nameF.family, fontWeight: nameF.key === "barlow" ? 700 : nameF.weight, color: p.ovr >= 99 ? "#f7d978" : "#d7deea", textTransform: "uppercase", letterSpacing: 0.8 }}>{p.first}</span>
-            <span style={{ fontSize: (p.last.length > 13 ? 9.4 * 13 / p.last.length : 9.4) * U0, fontFamily: nameF.family, fontWeight: nameF.weight, textTransform: "uppercase", lineHeight: 0.95, color: p.ovr >= 99 ? "#ffcf3a" : "#fff" }}>{p.last}</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 1.6 * U0, marginTop: 1.8 * U0, fontSize: 4 * U0, fontWeight: 700, color: "#c3cde0" }}>
+            <span style={{ fontSize: 4.4 * h, fontFamily: nameF.family, fontWeight: nameF.key === "barlow" ? 700 : nameF.weight, color: p.ovr >= 99 ? "#f7d978" : "#d7deea", textTransform: "uppercase", letterSpacing: 0.8 }}>{p.first}</span>
+            <span style={{ fontSize: (p.last.length > 13 ? 9.4 * 13 / p.last.length : 9.4) * h, fontFamily: nameF.family, fontWeight: nameF.weight, textTransform: "uppercase", lineHeight: 0.95, color: p.ovr >= 99 ? "#ffcf3a" : "#fff" }}>{p.last}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 1.6 * U0, marginTop: (wide ? 1.26 : 1.8) * h, fontSize: 4 * h, fontWeight: 700, color: "#c3cde0" }}>
               {p.teamLogo?.startsWith("data:")
                 // eslint-disable-next-line @next/next/no-img-element
-                ? <img src={p.teamLogo} alt="" width={8.4 * U0} height={8.4 * U0} style={{ width: 8.4 * U0, height: 8.4 * U0, objectFit: "contain" }} />
-                : <div style={{ width: 8.4 * U0, height: 8.4 * U0, borderRadius: 8.4 * U0, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: p.primary, border: `${0.7 * U0}px solid ${p.secondary}`, color: "#fff", fontSize: 2.9 * U0, fontWeight: 800 }}>{p.teamAbbr}</div>}
+                ? <img src={p.teamLogo} alt="" width={badge} height={badge} style={{ width: badge, height: badge, objectFit: "contain" }} />
+                : <div style={{ width: badge, height: badge, borderRadius: badge, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: p.primary, border: `${(wide ? 0.56 : 0.7) * h}px solid ${p.secondary}`, color: "#fff", fontSize: (wide ? 2.24 : 2.9) * h, fontWeight: 800 }}>{p.teamAbbr}</div>}
               <span>{`${p.pos} · #${p.jersey} · ${p.exp}`}</span>
             </div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-            <span style={{ fontSize: 14 * U0, fontFamily: numF?.family ?? "Barlow Condensed", fontWeight: numF?.weight ?? 800, lineHeight: 0.9, color: p.ovr >= 99 ? "#ffd54a" : "#fff" }}>{p.ovr}</span>
-            <span style={{ fontSize: 3.6 * U0, fontWeight: 800, letterSpacing: 1.2, color: "#c3cde0" }}>OVR</span>
+            <span style={{ fontSize: 14 * h, fontFamily: numF?.family ?? "Barlow Condensed", fontWeight: numF?.weight ?? 800, lineHeight: 0.9, color: p.ovr >= 99 ? "#ffd54a" : "#fff" }}>{p.ovr}</span>
+            <span style={{ fontSize: 3.6 * h, fontWeight: 800, letterSpacing: 1.2, color: "#c3cde0" }}>OVR</span>
           </div>
         </div>
         {/* body */}
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 * U, padding: `${2.6 * U}px ${4 * U}px ${3 * U}px` }}>
-          <div style={{ display: "flex", flexWrap: "wrap", columnGap: 4 * U, rowGap: 1.2 * U }}>{cells}</div>
+          {wide
+            ? <div style={{ display: "flex", flexDirection: "column", gap: 1.2 * U }}>{ratingRows}</div>
+            : <div style={{ display: "flex", flexWrap: "wrap", columnGap: 4 * U, rowGap: 1.2 * U }}>{cells}</div>}
           {p.season && box(`${p.season.year} season`, p.season.items.map((it) => ({ v: it.value, l: it.label, r: it.rank })))}
           {p.deal !== undefined && box("Contract", p.deal
             ? [{ v: moneyShort(p.deal.capHit), l: `${p.season?.year ?? ""} cap hit` }, { v: String(p.deal.yearsLeft), l: p.deal.yearsLeft === 1 ? "Year left" : "Years left" }, { v: moneyShort(p.deal.total), l: `${p.deal.length} yr deal` }]
@@ -324,32 +352,61 @@ function cardBackNode(p: PlayerCardProps, W = CARD_W) {
           <span style={{ marginTop: "auto", fontSize: 3.6 * U, fontWeight: 700, color: muted }}>{`${p.college || "No college"} · ${p.draft}`}</span>
         </div>
       </div>
-      {frameOverlay(tier, W, H, !p.layout || p.layout.frame, hasFrameArt(p) ? p.frameArt : undefined)}
+      {frameOverlay(tier, W, H, !p.layout || p.layout.frame, custom, turn)}
     </div>
   );
 }
 
-/** Front and back side by side, each W wide, as one Satori element. */
-function cardPairNode(p: PlayerCardProps, art?: string, cutout = false, W = 600) {
-  const gap = 24, padding = 20;
+const PAIR_GAP = 24, PAIR_PAD = 20;
+/** Each card's width in the front + back picture: a horizontal card gets the same area as a tall one. */
+const pairW = (wide?: boolean) => (wide ? 840 : 600);
+/** The front + back picture's size: side by side, or one above the other for a horizontal card. */
+export function pairSize(wide?: boolean) {
+  const { width: W, height: H } = cardSize(pairW(wide), wide);
+  return wide
+    ? { width: W + 2 * PAIR_PAD, height: 2 * H + PAIR_GAP + 2 * PAIR_PAD }
+    : { width: 2 * W + PAIR_GAP + 2 * PAIR_PAD, height: H + 2 * PAIR_PAD };
+}
+/** Front and back as one Satori element. */
+function cardPairNode(p: PlayerCardProps, art?: string, cutout = false) {
+  const wide = !!p.layout?.horizontal, W = pairW(wide);
   return (
-    <div style={{ display: "flex", gap, padding, backgroundColor: "#070a14", width: 2 * W + gap + 2 * padding, height: Math.round(W * 1.4) + 2 * padding }}>
+    <div style={{ display: "flex", flexDirection: wide ? "column" : "row", gap: PAIR_GAP, padding: PAIR_PAD, backgroundColor: "#070a14", ...pairSize(wide) }}>
       <div style={{ display: "flex" }}>{cardNode(p, art, cutout, W)}</div>
       <div style={{ display: "flex" }}>{cardBackNode(p, W)}</div>
     </div>
   );
 }
-const pairSize = (W = 600) => ({ width: 2 * W + 24 + 40, height: Math.round(W * 1.4) + 40 });
+/** The same card drawn tall, for when the horizontal drawing fails. */
+export const upright = <T extends { layout?: CardLayout }>(p: T): T => (p.layout?.horizontal ? { ...p, layout: { ...p.layout, horizontal: false } } : p);
 
-/** The card as a PNG: the front alone (750×1050), or front and back side by side. */
+/** Draws a picture with horizontal cards in it; if that fails, the tall version instead, so /card and /pack still answer.
+ *  The drawing is read here because it only runs (and fails) when the response body is read. */
+export async function orUpright(horizontal: () => Response, tall: () => Response): Promise<Response> {
+  try {
+    const res = horizontal();
+    const data = await res.arrayBuffer();
+    if (data.byteLength < 1000) throw new Error(`picture came back empty (${data.byteLength} bytes)`);
+    return new Response(data, { headers: res.headers });
+  } catch (e) {
+    console.error("horizontal card picture failed, drawing it tall", e);
+    return tall();
+  }
+}
+
+/** The card as a PNG: the front alone (750×1050, or 1050×750 horizontal), or front and back (side by side, or stacked when horizontal). */
 export async function renderCard(p: PlayerCardProps, art?: string, cutout = false, side: "front" | "both" = "front") {
-  const size = side === "both" ? pairSize() : { width: CARD_W, height: CARD_H };
   await Promise.all([xfGems(), preloadOvrArt([p])]);
   p = await withLogo(p);
-  return new ImageResponse(side === "both" ? cardPairNode(p, art, cutout) : cardNode(p, art, cutout), {
-    ...size, fonts: await cardFonts(),
-    headers: { "cache-control": "public, max-age=600, s-maxage=600" },
-  });
+  const fonts = await cardFonts();
+  const draw = (q: PlayerCardProps) => {
+    const wide = q.layout?.horizontal, frontW = wide ? 1050 : CARD_W;
+    const size = side === "both" ? pairSize(wide) : cardSize(frontW, wide);
+    return og.image(side === "both" ? cardPairNode(q, art, cutout) : cardNode(q, art, cutout, frontW), {
+      ...size, fonts, headers: { "cache-control": "public, max-age=600, s-maxage=600" },
+    });
+  };
+  return p.layout?.horizontal ? orUpright(() => draw(p), () => draw(upright(p))) : draw(p);
 }
 
 /** Downloads an image and returns it as a data: URL Satori can draw (null if it isn't a PNG/JPEG). */
