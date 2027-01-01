@@ -1,0 +1,890 @@
+// Free Agency Frenzy: every order of the steps (/frenzysync, an advance, a sync, a signing on and off the board, a cut,
+// a cut and signing between syncs, the draft class, /draftsync, /frenzysync again), and every way a Discord call or a
+// save can fail. Fake Discord and league (fixtures/frenzyWorld.ts).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { agentLine, freeAgents, frenzyClosed, signingText } from "../src/lib/discord/frenzy";
+import { removeFrenzy, runFrenzy, startFrenzy } from "../src/lib/discord/frenzyRun";
+import { runDraft } from "../src/lib/discord/draftRun";
+import { draftChannelsCmd } from "../src/lib/discord/draft";
+import { DRAFT_SYNC_GAP_MS } from "../src/lib/discord/draftSync";
+import { frenzySyncCmd, type FrenzySyncDeps } from "../src/lib/discord/frenzySync";
+import type { SyncRequest, SyncRun } from "../src/lib/sync";
+import { arrive, GUILD, MIN, START_NOW } from "./fixtures/draftWorld";
+import { freeAgent, frenzyWorld, type Frenzy } from "./fixtures/frenzyWorld";
+
+// quiet: the code logs each failure it rides over
+console.error = () => {};
+
+const SEND_BIT = BigInt(1 << 11);
+const draftClass = (f: Frenzy) => f.sync((d) => arrive(d));
+const ok = (f: Frenzy) => assert.equal(f.boardIsRight(), null);
+const edits = (f: Frenzy) => f.w.calls.filter((c) => /^PATCH \/channels\/\d+\/messages/.test(c)).length;
+/** Channels made and filled. */
+async function started() {
+  const f = frenzyWorld();
+  const r = await f.start();
+  assert.equal(r.ok, true, r.message);
+  return f;
+}
+
+// ---------- setting up ----------
+
+test("/frenzysync makes a Frenzy category with two bot-only channels and posts the top 50 in order", async () => {
+  const f = await started();
+  const cat = f.w.channels.find((c) => c.type === 4 && c.name === "Frenzy")!;
+  for (const name of ["free-agents", "fa-signings"] as const) {
+    const c = f.channel(name)!;
+    assert.equal(c.parent_id, cat.id);
+    const everyone = c.permission_overwrites!.find((o) => o.id === GUILD)!;
+    assert.ok(BigInt(everyone.deny) & SEND_BIT, `${name}: members can't post`);
+  }
+  assert.equal(f.board().length, 50);
+  ok(f);
+  assert.equal(f.board()[0].content, "#1 · WR 95 · age 27 · Madden's ask: 2 yrs, $7.0M salary + $500K bonus");
+  assert.equal(f.signings().length, 0);
+  assert.equal(f.state().more, undefined);
+  // small state: ids and hashes, no players
+  assert.ok(JSON.stringify(f.state()).length < 5000);
+});
+
+test("the board's order: OVR, then the bigger ask, then id; practice squad, gone and archived players are left off", () => {
+  const f = frenzyWorld();
+  f.data.players = [
+    freeAgent(5, 80), freeAgent(3, 80), freeAgent(4, 80, { desired: { salary: 9_000_000, bonus: 0, length: 1 } }),
+    freeAgent(1, 99, { ps: true }), freeAgent(2, 99, { gone: true }), freeAgent(6, 99, { archived: true }), freeAgent(7, 99, { team: 3 }),
+    freeAgent(8, 85, { desired: undefined }),
+  ];
+  assert.deepEqual(freeAgents(f.data).map((p) => p.id), [8, 4, 3, 5]);
+  assert.equal(agentLine(1, f.data.players[7]), "#1 · WR 85 · age 27 · no ask in Madden's export");
+  assert.match(agentLine(2, freeAgent(9, 70, { desired: { salary: 0, bonus: 0, length: 0 } })), /no ask in Madden's export$/);
+});
+
+test("signings before the /frenzysync pull are never posted; one the pull itself finds is", async () => {
+  const f = frenzyWorld();
+  f.sync(() => f.sign(201, 1));
+  assert.equal((await f.start(() => f.sign(202, 2))).ok, true);
+  assert.equal(f.mentions(201), 0);
+  assert.equal(f.mentions(202), 1);
+  ok(f);
+});
+
+test("a signing's line: team, player, and the whole contract", async () => {
+  const f = await started();
+  f.sync(() => f.sign(203, 1, 3, 9_000_000, 1_500_000));
+  await f.run();
+  assert.equal(f.signings()[0].content,
+    "✍️ **BUF** signed [**Free Agent203**](https://example.test/l/test/players/203) (WR, 93 OVR, Normal, age 27)\n"
+    + "3 yrs · total $10.5M · signing bonus $1.5M · salary $3.0M per year · cap hit $4.1M");
+  const ps = signingText({ ...f.events.at(-1)!, from: 2, after: undefined }, f.data, (p) => p);
+  assert.match(ps, /off MIA's practice squad\nno contract in Madden's export$/);
+});
+
+// ---------- the orders ----------
+
+test("a sync with nothing new sends nothing", async () => {
+  const f = await started();
+  const before = f.sends().length;
+  f.sync();
+  await f.run();
+  await f.run();
+  assert.equal(f.sends().length, before);
+});
+
+test("a player on the board signs: only the slots from his rank are edited, and he is posted once", async () => {
+  const f = await started();
+  const ids = f.board().map((m) => m.id);
+  f.sync(() => f.sign(211, 4)); // rank 11
+  await f.run();
+  ok(f);
+  assert.deepEqual(f.board().map((m) => m.id), ids);
+  assert.equal(edits(f), 40); // 11 to 50
+  assert.equal(f.mentions(211), 1);
+  await f.run();
+  f.sync();
+  await f.run();
+  assert.equal(f.mentions(211), 1);
+  assert.equal(edits(f), 40);
+});
+
+test("a player off the board signs: posted, and no slot is edited", async () => {
+  const f = await started();
+  f.sync(() => f.sign(258, 4)); // rank 58
+  await f.run();
+  assert.equal(edits(f), 0);
+  assert.equal(f.mentions(258), 1);
+  ok(f);
+});
+
+test("a player cut into free agency enters the board at his rank and the last one drops off", async () => {
+  const f = frenzyWorld();
+  f.data.players.push(freeAgent(300, 90, { team: 5 }));
+  await f.start();
+  f.sync(() => f.cut(300));
+  await f.run();
+  ok(f);
+  assert.equal(f.agents().findIndex((p) => p.id === 300), 6);
+  assert.equal(edits(f), 44); // 7 to 50
+  assert.equal(f.signings().length, 0);
+});
+
+test("cut and signed between two syncs: posted from the log, though the board never showed him", async () => {
+  const f = frenzyWorld();
+  f.data.players.push(freeAgent(300, 99, { team: 5, contract: { length: 4, yearsLeft: 2, salary: 20_000_000, bonus: 5_000_000, capHit: 6_000_000, releasePenalty: 0, releaseSavings: 0 } }));
+  await f.start();
+  f.sync(() => f.sign(300, 6, 1, 2_000_000, 0));
+  assert.deepEqual(f.events.map((e) => e.kind), ["released", "signed"]);
+  await f.run();
+  assert.equal(f.mentions(300), 1);
+  assert.match(f.signedText(), /\*\*CIN\*\* signed/);
+  assert.equal(edits(f), 0);
+});
+
+test("an advance that changes ratings and ages edits the slots that changed, and no others", async () => {
+  const f = await started();
+  f.sync((d) => { d.season.week = 2; f.player(220).age = 28; f.player(230).desired = { salary: 1_000_000, bonus: 0, length: 1 }; });
+  await f.run();
+  ok(f);
+  assert.equal(edits(f), 2);
+});
+
+test("an advance before /frenzysync: the board is of the players as they are then", async () => {
+  const f = frenzyWorld();
+  f.sync(() => { f.sign(201, 1); f.player(260).ovr = 99; });
+  await f.start((d) => { d.season.week = 3; });
+  ok(f);
+  assert.match(f.board()[0].content, /WR 99/);
+  assert.equal(f.signings().length, 0);
+});
+
+test("several syncs before a run: signings oldest sync first, best player first within one", async () => {
+  const f = await started();
+  f.sync(() => { f.sign(230, 1); f.sign(210, 2); });
+  f.sync(() => f.sign(201, 3));
+  await f.run();
+  const text = f.signedText();
+  const at = (id: number) => text.indexOf(`/players/${id})`);
+  assert.ok(at(210) >= 0 && at(210) < at(230) && at(230) < at(201), text);
+  ok(f);
+});
+
+test("many signings are split into messages that all fit, each posted once", async () => {
+  const f = await started();
+  f.sync(() => { for (let id = 201; id <= 240; id++) f.sign(id, 1 + (id % 32)); });
+  await f.run();
+  assert.ok(f.signings().length > 1);
+  for (const m of f.signings()) assert.ok(m.content.length <= 2000);
+  for (let id = 201; id <= 240; id++) assert.equal(f.mentions(id), 1);
+  // 20 are left: the other 30 slots say nobody is there
+  assert.equal(f.board().filter((m) => m.content.endsWith("no free agent in this spot")).length, 30);
+});
+
+test("fewer than 50 free agents: one message each, and an emptied slot says so", async () => {
+  const f = frenzyWorld();
+  f.data.players = f.data.players.filter((p) => p.team !== 0 || p.id <= 203);
+  await f.start();
+  assert.equal(f.board().length, 3);
+  f.sync(() => f.sign(202, 1));
+  await f.run();
+  assert.equal(f.board().length, 3);
+  assert.equal(f.board()[2].content, "#3 · no free agent in this spot");
+  assert.equal(f.board()[2].files, undefined);
+});
+
+test("the log ahead of the saved data (the data save failed): nothing from it is posted until the data has it", async () => {
+  const f = await started();
+  const saved = f.data.pulledAt;
+  f.sync(() => f.sign(205, 1));
+  const after = f.data.pulledAt;
+  f.data.pulledAt = saved;
+  await f.run();
+  assert.equal(f.mentions(205), 0);
+  f.data.pulledAt = after;
+  await f.run();
+  assert.equal(f.mentions(205), 1);
+});
+
+// ---------- the draft class, before, between and after each step ----------
+
+test("the class is in before /frenzysync: refused, with no channels made", async () => {
+  const f = frenzyWorld();
+  draftClass(f);
+  const r = await f.start();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /draft class is already in/);
+  assert.equal(f.w.channels.length, 0);
+  assert.equal(f.state(), undefined);
+});
+
+test("the draft feature saw the class but the export no longer shows it: still refused", async () => {
+  const f = frenzyWorld();
+  f.w.lg.settings.draft = { lastYear: 2029, base: 2029 };
+  const r = await f.start();
+  assert.match(r.message, /draft class is already in/);
+  // an earlier draft's doesn't count
+  f.w.lg.settings.draft = { lastYear: 2028, base: 2028 };
+  assert.equal((await f.start()).ok, true);
+});
+
+test("the sync that sees the class posts nothing and stops the channels for good; the messages stay", async () => {
+  const f = await started();
+  const before = [f.board().length, f.signings().length, f.sends().length];
+  draftClass(f);
+  const r = await f.run();
+  assert.match(r.notes.join(), /draft class is in/);
+  assert.ok(f.state().closed);
+  // later syncs, with more moves, and even an export without the class
+  f.sync(() => f.sign(201, 1));
+  f.data.players = f.data.players.filter((p) => p.draft.ea !== 2029);
+  await f.run();
+  assert.deepEqual([f.board().length, f.signings().length, f.sends().length], before);
+});
+
+test("signings made, then seen by the same sync as the class: not posted", async () => {
+  const f = await started();
+  f.sync((d) => { f.sign(201, 1); arrive(d); });
+  await f.run();
+  assert.equal(f.signings().length, 0);
+  assert.ok(f.state().closed);
+});
+
+test("signings posted before the class stay, and one after it isn't posted", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  draftClass(f);
+  f.sync(() => f.sign(202, 1));
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  assert.equal(f.mentions(202), 0);
+});
+
+test("a signing synced but not yet posted when the class arrives is not posted", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  draftClass(f);
+  await f.run();
+  assert.equal(f.mentions(201), 0);
+});
+
+test("a cut into free agency before the class, seen after it: the board is left alone", async () => {
+  const f = await started();
+  f.sync((d) => { d.players.push(freeAgent(300, 99)); });
+  draftClass(f);
+  await f.run();
+  assert.doesNotMatch(f.board()[0].content, /WR 99/);
+});
+
+test("the class arrives while the board is still unfinished: the rest isn't posted", async () => {
+  const f = frenzyWorld();
+  f.drawMs = 30_000;
+  await f.start();
+  const posted = f.board().length;
+  assert.ok(posted > 0 && posted < 50);
+  assert.equal(f.state().more, true);
+  draftClass(f);
+  await f.run();
+  assert.equal(f.board().length, posted);
+  assert.equal(f.state().more, undefined);
+});
+
+test("the offseason ending stops the channels even if no sync ever saw the class", async () => {
+  const f = await started();
+  f.sync((d) => { d.season.year = 2029; d.season.stage = 0; f.sign(201, 1); });
+  const r = await f.run();
+  assert.match(r.notes.join(), /offseason is over/);
+  assert.equal(f.signings().length, 0);
+  // and it stays stopped next offseason
+  f.sync((d) => { d.season.stage = 2; f.sign(202, 1); });
+  await f.run();
+  assert.equal(f.signings().length, 0);
+});
+
+test("an export with nobody in it changes nothing and stops nothing", async () => {
+  const f = await started();
+  const players = f.data.players, before = f.sends().length;
+  f.data.players = [];
+  f.data.season.stage = 0;
+  await f.run();
+  assert.equal(f.sends().length, before);
+  assert.equal(f.state().closed, undefined);
+  f.data.players = players;
+  f.data.season.stage = 2;
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+// ---------- /draftsync ----------
+
+test("/draftsync before the class leaves the Frenzy running; after it the channels stop, even with the rookies gone again", async () => {
+  const f = frenzyWorld();
+  await draftChannelsCmd("test", false, f.w.deps);
+  await f.start();
+  await runDraft("test", { from: "draftsync" }, f.w.deps);
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  draftClass(f);
+  await runDraft("test", { from: "draftsync" }, f.w.deps);
+  f.data.players = f.data.players.filter((p) => p.draft.ea !== 2029);
+  f.sync(() => f.sign(202, 1));
+  await f.run();
+  assert.equal(f.mentions(202), 0);
+  assert.ok(f.state().closed);
+});
+
+test("/draftsync's class still being posted stops the Frenzy too", async () => {
+  const f = await started();
+  f.w.lg.settings.draft = { year: 2029, base: 2028, recap: { ea: 2029, todo: [1], posts: {} } };
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.ok(f.state().closed);
+  assert.equal(f.signings().length, 0);
+});
+
+// ---------- /frenzysync again ----------
+
+test("/frenzysync again the same offseason: new channels, the old deleted, nothing from before it", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  const old = [f.channel("free-agents")!.id, f.channel("fa-signings")!.id];
+  assert.equal((await f.start(() => f.sign(202, 2))).ok, true);
+  assert.equal(f.w.channels.filter((c) => c.type === 0).length, 2);
+  assert.equal(f.w.channels.filter((c) => c.type === 4).length, 1);
+  for (const id of old) assert.ok(!f.w.channels.some((c) => c.id === id));
+  assert.equal(f.mentions(201), 0);
+  assert.equal(f.mentions(202), 1);
+  ok(f);
+});
+
+test("/frenzysync again after the draft, same offseason: refused, and last channels are left as they are", async () => {
+  const f = await started();
+  draftClass(f);
+  await f.run();
+  const before = JSON.stringify(f.w.channels);
+  const r = await f.start();
+  assert.equal(r.ok, false);
+  assert.equal(JSON.stringify(f.w.channels), before);
+});
+
+test("/frenzysync next offseason starts over with the new pool", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  draftClass(f);
+  await f.run();
+  f.w.lg.settings.draft = { lastYear: 2029, base: 2029 };
+  // a season goes by
+  f.sync((d) => {
+    d.season.year = 2029; d.season.stage = 0;
+    for (const p of d.players) p.yearsPro += 1;
+  });
+  await f.run();
+  f.sync((d) => { d.season.stage = 2; });
+  const r = await f.start((d) => d.players.push(freeAgent(400, 99)));
+  assert.equal(r.ok, true, r.message);
+  assert.equal(f.state().closed, undefined);
+  assert.equal(f.state().season, 2029);
+  assert.equal(f.signings().length, 0);
+  assert.match(f.board()[0].content, /WR 99/);
+  ok(f);
+  f.sync(() => f.sign(400, 1));
+  await f.run();
+  assert.equal(f.mentions(400), 1);
+});
+
+test("/frenzysync outside the offseason is closed", () => {
+  const f = frenzyWorld();
+  f.data.season.stage = 1;
+  assert.match(frenzyClosed(f.data, null)!, /opens in the offseason/);
+});
+
+test("the pull didn't save: /frenzysync changes nothing", async () => {
+  const f = await started();
+  const before = JSON.stringify(f.w.channels);
+  f.w.now += 30 * MIN;
+  const r = await startFrenzy("test", { since: f.w.now, endsAt: f.w.now + 500_000 }, f.deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /couldn't be read/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+});
+
+// ---------- making the channels fails ----------
+
+for (const mode of ["403", "500", "timeout"] as const) {
+  test(`a channel that can't be made (${mode}): the old channels stay, nothing half made is left`, async () => {
+    const f = await started();
+    const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+    f.w.fail((m, p, b) => m === "POST" && p.endsWith("/channels") && b.name === "fa-signings", mode, 2);
+    const r = await f.start();
+    assert.equal(r.ok, false);
+    assert.equal(JSON.stringify(f.w.channels), before);
+    assert.equal(JSON.stringify(f.state()), state);
+  });
+}
+
+test("the new channels can't be saved: they are deleted again and the old ones stay", async () => {
+  const f = await started();
+  const before = JSON.stringify(f.w.channels);
+  f.failSave = (next, was) => next.agentsId !== was?.agentsId;
+  const r = await f.start();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /weren't changed/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+});
+
+test("an old channel that can't be deleted is named", async () => {
+  const f = await started();
+  const old = f.channel("free-agents")!.id;
+  f.failMessage("free-agents", "DELETE", "403");
+  const r = await f.start();
+  assert.equal(r.ok, true);
+  assert.match(r.message, new RegExp(`<#${old}>: delete by hand`));
+});
+
+test("the league's own channels are refused a create without permissions, and an unlinked server", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, p, b) => m === "POST" && p.endsWith("/channels") && b.name === "free-agents", "403", 2);
+  const r = await f.start();
+  assert.equal(r.ok, false);
+  assert.equal(f.w.channels.length, 0);
+  f.w.lg.settings.discord = {};
+  assert.match((await f.start()).message, /linked to a Discord server/);
+});
+
+// ---------- posting and editing the board fails ----------
+
+for (const mode of ["403", "500", "timeout", "lost"] as const) {
+  test(`a board post that fails (${mode}): the ranks below wait, and the next run finishes in order with no repeat`, async () => {
+    const f = frenzyWorld();
+    f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#8 · "), mode, 1);
+    const r = await f.start();
+    assert.equal(r.ok, true);
+    assert.equal(f.board().length, mode === "lost" ? 8 : 7);
+    assert.equal(f.state().more, true);
+    await f.run();
+    ok(f);
+    assert.equal(f.state().more, undefined);
+  });
+}
+
+test("a post that sent but wasn't recorded is found, not sent again, even after its player moved", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#8 · "), "lost", 1);
+  await f.start();
+  f.sync(() => f.sign(208, 1)); // the player in that lost post
+  await f.run();
+  ok(f);
+  assert.equal(f.board().length, 50);
+});
+
+test("the look for a lost post failing posts nothing more", async () => {
+  const f = frenzyWorld();
+  f.w.fail((m, _p, b) => m === "POST" && String(b.content).startsWith("#8 · "), "lost", 1);
+  await f.start();
+  f.failMessage("free-agents", "GET", "500");
+  await f.run();
+  assert.equal(f.board().length, 8);
+  await f.run();
+  ok(f);
+});
+
+test("the slot recorded as claimed but not as posted (the save failed): found on the next run", async () => {
+  const f = frenzyWorld();
+  f.failSave = (next) => Boolean(next.slots["8"]?.id);
+  await f.start();
+  assert.equal(f.board().length, 8);
+  f.failSave = null;
+  await f.run();
+  ok(f);
+});
+
+test("a claim that can't be saved sends nothing", async () => {
+  const f = frenzyWorld();
+  f.failSave = (next) => Boolean(next.slots["1"]?.pending);
+  const r = await f.start();
+  assert.equal(f.board().length, 0);
+  assert.match(r.message, /Couldn't save the league's settings/);
+  f.failSave = null;
+  await f.run();
+  ok(f);
+});
+
+for (const mode of ["403", "429", "500", "timeout", "lost"] as const) {
+  test(`an edit that fails (${mode}) is done by the next run`, async () => {
+    const f = await started();
+    f.sync(() => f.sign(205, 1));
+    f.failMessage("free-agents", "PATCH", mode, (b) => String(b.content).startsWith("#10 · "));
+    await f.run();
+    // a refusal for the channel or a rate limit stops there; anything else goes on to the rest
+    const stops = mode === "403" || mode === "429";
+    assert.match(f.board()[19].content, stops ? /WR 76/ : /WR 75/);
+    assert.equal(f.state().more, true);
+    await f.run();
+    ok(f);
+    assert.equal(f.mentions(205), 1);
+  });
+}
+
+test("edits that keep failing stop after three", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  f.failMessage("free-agents", "PATCH", "500", () => true, 99);
+  await f.run();
+  assert.equal(edits(f), 3);
+});
+
+test("an edit that worked but couldn't be recorded is just made again", async () => {
+  const f = await started();
+  f.sync(() => f.sign(249, 1));
+  f.failSave = (next, was) => next.slots["49"]?.h !== was?.slots["49"]?.h;
+  await f.run();
+  f.failSave = null;
+  await f.run();
+  ok(f);
+});
+
+test("the time limit mid-board: the rest goes up on the next runs, once each", async () => {
+  const f = frenzyWorld();
+  f.drawMs = 12_000;
+  await f.start();
+  assert.ok(f.board().length < 50);
+  assert.equal(f.state().more, true);
+  await f.run();
+  await f.run();
+  await f.run();
+  ok(f);
+  assert.equal(f.state().more, undefined);
+  // and mid-edit
+  f.sync(() => f.sign(201, 1));
+  await f.run(100_000);
+  assert.ok(f.boardIsRight());
+  for (let n = 0; n < 6; n++) await f.run();
+  ok(f);
+});
+
+test("out of time before the signings: they go up next run", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  await f.run(0);
+  assert.equal(f.signings().length, 0);
+  assert.equal(f.state().more, true);
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+// ---------- by hand ----------
+
+test("the board channel deleted by hand: the signings still post, and the reply says to run /frenzysync", async () => {
+  const f = await started();
+  f.w.channels.splice(f.w.channels.indexOf(f.channel("free-agents")!), 1);
+  f.sync(() => f.sign(201, 1));
+  const r = await f.run();
+  assert.match(r.notes.join(), /#free-agents isn't there any more/);
+  assert.equal(f.mentions(201), 1);
+  assert.equal((await f.start()).ok, true);
+  ok(f);
+});
+
+test("the signings channel deleted by hand: the board still updates", async () => {
+  const f = await started();
+  f.w.channels.splice(f.w.channels.indexOf(f.channel("fa-signings")!), 1);
+  f.sync(() => f.sign(201, 1));
+  const r = await f.run();
+  assert.match(r.notes.join(), /#fa-signings isn't there any more/);
+  ok(f);
+});
+
+test("a board message deleted by hand is put back in its place", async () => {
+  const f = await started();
+  f.board().splice(9, 1); // #10
+  f.sync(() => f.sign(205, 1));
+  await f.run();
+  ok(f);
+});
+
+test("a board message deleted by hand when taking down the ones below fails: finished next run", async () => {
+  const f = await started();
+  f.board().splice(9, 1);
+  f.sync(() => f.sign(205, 1));
+  f.failMessage("free-agents", "DELETE", "500", (_b, p) => p.endsWith(f.state().slots["30"].id!));
+  await f.run();
+  assert.equal(f.state().more, true);
+  await f.run();
+  ok(f);
+});
+
+// ---------- posting the signings fails ----------
+
+for (const mode of ["403", "404", "500", "timeout", "lost"] as const) {
+  test(`a signings post that fails (${mode}) goes up on the next run, once, and the board isn't held back`, async () => {
+    const f = await started();
+    f.sync(() => f.sign(201, 1));
+    f.failMessage("fa-signings", "POST", mode);
+    await f.run();
+    ok(f);
+    assert.equal(f.state().more, true);
+    f.sync(() => f.sign(202, 1));
+    await f.run();
+    assert.equal(f.mentions(201), 1);
+    assert.equal(f.mentions(202), 1);
+    ok(f);
+  });
+}
+
+test("a signings post that sent but whose save failed is found, not sent again", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  f.failSave = (next) => next.signed.ids?.includes(201) === true;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  f.failSave = null;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+test("a signings claim that can't be saved sends nothing", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  f.failSave = (next) => Boolean(next.signed.pending);
+  await f.run();
+  assert.equal(f.signings().length, 0);
+  f.failSave = null;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+test("the log or the data can't be read: nothing of that goes out, and it does later", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  f.historyFails = true;
+  const r = await f.run();
+  assert.match(r.notes.join(), /transaction log/);
+  assert.equal(f.signings().length, 0);
+  ok(f); // the board doesn't need the log
+  f.historyFails = false;
+  f.dataFails = true;
+  await f.run();
+  assert.equal(f.signings().length, 0);
+  f.dataFails = false;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+// ---------- the cards ----------
+
+test("a card that can't be drawn: the line goes up with his name, and the card follows", async () => {
+  const f = frenzyWorld();
+  f.noCard.add(203);
+  const r = await f.start();
+  assert.match(r.message, /Couldn't draw some of the cards/);
+  assert.match(f.board()[2].content, /^#3 · Free Agent203 · WR 93/);
+  assert.equal(f.board()[2].files, undefined);
+  assert.equal(f.board().length, 50);
+  assert.equal(f.state().more, true);
+  // still not drawable: nothing is edited
+  await f.run();
+  assert.equal(edits(f), 0);
+  f.noCard.clear();
+  await f.run();
+  ok(f);
+  assert.equal(f.state().more, undefined);
+});
+
+test("an edit whose card can't be drawn clears the old player's picture", async () => {
+  const f = await started();
+  f.noCard.add(202);
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.equal(f.board()[0].files, undefined);
+  assert.match(f.board()[0].content, /Agent202/);
+});
+
+test("a card that never finishes drawing is given up on", async (t) => {
+  const f = await started();
+  f.deps.draw = () => new Promise(() => {});
+  f.sync(() => { f.player(250).age = 30; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let done = false;
+  const run = f.run().then((r) => { done = true; return r; });
+  for (let n = 0; n < 200 && !done; n++) {
+    await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(5_000);
+  }
+  assert.ok(done);
+  assert.match((await run).notes.join(), /Couldn't draw/);
+});
+
+// ---------- one run at a time, another server, remove ----------
+
+test("while another run holds the channels, the worker's call leaves them and /frenzysync waits", async () => {
+  const f = await started();
+  f.sync(() => f.sign(201, 1));
+  f.w.busy = true;
+  const r = await f.run();
+  assert.equal(r.busy, true);
+  assert.equal(f.signings().length, 0);
+  const wait = f.deps.wait;
+  f.deps.wait = async (ms) => { f.w.busy = false; await wait(ms); };
+  f.w.busy = true;
+  assert.equal((await f.start()).ok, true);
+  f.w.busy = true;
+  f.deps.wait = wait;
+  assert.match((await f.start()).message, /being updated right now/);
+});
+
+test("the server was linked elsewhere: nothing is sent to the old channels, and /frenzysync makes new ones without deleting them", async () => {
+  const f = await started();
+  f.w.lg.settings.discord = { guildId: "910000" };
+  const before = f.w.calls.length;
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.equal(f.w.calls.length, before);
+  await f.start();
+  assert.ok(!f.w.calls.slice(before).some((c) => c.startsWith("DELETE")));
+  assert.equal(f.state().guildId, "910000");
+});
+
+test("nothing is done for a league that never ran /frenzysync", async () => {
+  const f = frenzyWorld();
+  await f.run();
+  assert.equal(f.w.calls.length, 0);
+});
+
+test("Remove deletes the channels and the category it made, and stops posting", async () => {
+  const f = await started();
+  assert.match(await removeFrenzy("test", f.deps), /removed/);
+  assert.equal(f.w.channels.length, 0);
+  assert.equal(f.state(), undefined);
+  f.sync(() => f.sign(201, 1));
+  await runFrenzy("test", { endsAt: f.w.now + 240_000 }, f.deps);
+  assert.equal(f.w.channels.length, 0);
+  assert.match(await removeFrenzy("test", f.deps), /aren't set up/);
+});
+
+test("Remove keeps a category that was there before, or that has someone's own channel", async () => {
+  const f = frenzyWorld();
+  f.w.channels.push({ id: "1", name: "frenzy", type: 4, messages: [] });
+  await f.start();
+  await removeFrenzy("test", f.deps);
+  assert.deepEqual(f.w.channels.map((c) => c.id), ["1"]);
+
+  const g = await started();
+  const cat = g.w.channels.find((c) => c.type === 4)!;
+  g.w.channels.push({ id: "2", name: "chat", type: 0, parent_id: cat.id, messages: [] });
+  await removeFrenzy("test", g.deps);
+  assert.deepEqual(g.w.channels.map((c) => c.id), [cat.id, "2"]);
+});
+
+// ---------- the command ----------
+
+const ADMIN = { guild_id: GUILD, member: { roles: [], user: { id: "a1", username: "boss" } } };
+/** The command's outside world: `after` is what Madden has by the time the pull is done. */
+function cmd(f: Frenzy, o: { admin?: boolean; runs?: SyncRun[]; asked?: SyncRequest; after?: () => void; result?: string; unfinished?: boolean } = {}) {
+  const requests: { minGapMs: number; mode: string; by: string }[] = [];
+  const deps: FrenzySyncDeps = {
+    frenzy: f.deps,
+    isAdmin: async () => o.admin !== false,
+    siteUser: async () => null,
+    latest: async () => o.runs?.[0] ?? null,
+    request: async (_slug, opts) => { requests.push(opts); return o.asked ?? { started: true }; },
+    waitFor: async () => {
+      f.w.now += 4 * MIN;
+      if (o.unfinished) return null;
+      if (o.result !== "failed") f.sync(o.after, 0);
+      return { started_at: new Date(f.w.now - 4 * MIN).toISOString(), finished_at: new Date(f.w.now).toISOString(), result: o.result ?? "synced" };
+    },
+  };
+  const send = (remove = false) => frenzySyncCmd(ADMIN, f.w.lg, "https://example.test", remove, deps);
+  return { send, requests };
+}
+const refused = async (m: Promise<{ content?: string; followUp?: unknown }>) => {
+  const r = await m;
+  assert.equal(r.followUp, undefined);
+  return r.content!;
+};
+
+test("/frenzysync: pulls, then fills the channels and says so", async () => {
+  const f = frenzyWorld();
+  const c = cmd(f, { after: () => f.sign(201, 1) });
+  const m = await c.send();
+  assert.match(m.content!, /Frenzy sync started by boss/);
+  assert.equal(f.w.channels.length, 0);
+  assert.match((await m.followUp!())!.content!, /Frenzy is on: <#\d+>[\s\S]*\n50 free agents posted/);
+  assert.deepEqual(c.requests.map((r) => [r.minGapMs, r.mode, r.by]), [[DRAFT_SYNC_GAP_MS, "full", "discord:a1"]]);
+  assert.equal(f.mentions(201), 1);
+  ok(f);
+});
+
+test("/frenzysync is an admin's, and Remove too", async () => {
+  const f = await started();
+  const c = cmd(f, { admin: false });
+  assert.match(await refused(c.send()), /admin/);
+  assert.match(await refused(c.send(true)), /admin/);
+  assert.equal(c.requests.length, 0);
+  assert.equal(f.w.channels.filter((x) => x.type === 0).length, 2);
+  assert.match(await refused(cmd(f).send(true)), /removed/);
+});
+
+test("/frenzysync is refused outside the offseason, once the class is in, and while a sync runs", async () => {
+  const f = frenzyWorld();
+  f.data.season.stage = 1;
+  const a = cmd(f);
+  assert.match(await refused(a.send()), /opens in the offseason/);
+  f.data.season.stage = 2;
+  const b = cmd(f, { runs: [{ started_at: new Date(f.w.now - 5 * MIN).toISOString(), finished_at: null, result: null }] });
+  assert.match(await refused(b.send()), /already running/);
+  arrive(f.data);
+  const c = cmd(f);
+  assert.match(await refused(c.send()), /draft class is already in/);
+  assert.equal(a.requests.length + b.requests.length + c.requests.length, 0);
+});
+
+test("/frenzysync says what stopped the pull, and changes nothing", async () => {
+  const f = await started();
+  const before = JSON.stringify(f.w.channels);
+  assert.match(await refused(cmd(f, { asked: { started: false, reason: "recent" } }).send()), /less than 2 minutes ago/);
+  assert.match(await refused(cmd(f, { asked: { started: false, reason: "not-configured" } }).send()), /isn't set up/);
+  assert.match(await refused(cmd(f, { asked: { started: false, reason: "failed" } }).send()), /Couldn't start/);
+  assert.match((await (await cmd(f, { result: "failed" }).send()).followUp!())!.content!, /sync failed.*weren't changed/);
+  assert.match((await (await cmd(f, { unfinished: true }).send()).followUp!())!.content!, /Still running/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+});
+
+test("the class arrives in /frenzysync's own pull: the channels aren't made", async () => {
+  const f = frenzyWorld();
+  const m = await cmd(f, { after: () => arrive(f.data) }).send();
+  assert.match((await m.followUp!())!.content!, /draft class is already in/);
+  assert.equal(f.w.channels.length, 0);
+});
+
+test("a long pull leaves little time: what's left goes up with the next sync", async () => {
+  const f = frenzyWorld();
+  const c = cmd(f);
+  const m = await c.send();
+  f.drawMs = 3_000;
+  f.w.now += 4 * MIN; // on top of the fake wait's 4 minutes
+  const text = (await m.followUp!())!.content!;
+  const posted = f.board().length;
+  assert.ok(posted > 0 && posted < 50, String(posted));
+  assert.match(text, new RegExp(`${posted} of 50 free agents are posted so far`));
+  assert.ok(f.w.now <= START_NOW + 10 * MIN, "done inside the route's 10 minutes");
+  await f.run();
+  ok(f);
+});
+
+// ---------- the worker's call ----------
+
+test("the sync's route refuses a call the worker didn't sign", async () => {
+  const was = process.env.EA_TOKEN_KEY;
+  process.env.EA_TOKEN_KEY = "test-key";
+  try {
+    const { POST } = await import("../src/app/api/leagues/[slug]/discord/frenzy/route");
+    const res = await POST(new Request("https://example.test/x", { method: "POST" }), { params: Promise.resolve({ slug: "test" }) });
+    assert.equal(res.status, 401);
+  } finally {
+    if (was === undefined) delete process.env.EA_TOKEN_KEY; else process.env.EA_TOKEN_KEY = was;
+  }
+});
