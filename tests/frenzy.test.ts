@@ -12,7 +12,7 @@ import { draftChannelsCmd } from "../src/lib/discord/draft";
 import { DRAFT_SYNC_GAP_MS } from "../src/lib/discord/draftSync";
 import { frenzySyncCmd, type FrenzySyncDeps } from "../src/lib/discord/frenzySync";
 import type { SyncRequest, SyncRun } from "../src/lib/sync";
-import { arrive, GUILD, MIN, START_NOW } from "./fixtures/draftWorld";
+import { arrive, drafted, GUILD, MIN, START_NOW } from "./fixtures/draftWorld";
 import { freeAgent, frenzyWorld, type Frenzy } from "./fixtures/frenzyWorld";
 
 // quiet: the code logs each failure it rides over
@@ -228,45 +228,157 @@ test("the draft feature saw the class but the export no longer shows it: still r
   assert.equal((await f.start()).ok, true);
 });
 
-test("the sync that sees the class posts nothing and stops the channels for good; the messages stay", async () => {
+test("the sync that sees the class posts its signings, leaves the board alone, and stops the channels for good", async () => {
   const f = await started();
-  const before = [f.board().length, f.signings().length, f.sends().length];
-  draftClass(f);
-  const r = await f.run();
-  assert.match(r.notes.join(), /draft class is in/);
-  assert.ok(f.state().closed);
-  // later syncs, with more moves, and even an export without the class
   f.sync(() => f.sign(201, 1));
+  await f.run();
+  const board = f.board().map((m) => m.content), edited = edits(f);
+  f.sync((d) => { f.sign(202, 1); arrive(d); });
+  const r = await f.run();
+  assert.match(r.notes.join(), /draft class is in: the Frenzy channels have stopped/);
+  assert.equal(r.failed, false);
+  assert.deepEqual([f.mentions(201), f.mentions(202)], [1, 1]);
+  assert.deepEqual(f.board().map((m) => m.content), board);
+  assert.equal(edits(f), edited);
+  assert.ok(f.state().closed);
+  assert.equal(f.state().more, undefined);
+  // later syncs, with more moves, and even an export without the class
+  const sends = f.sends().length;
+  f.sync(() => f.sign(203, 1));
   f.data.players = f.data.players.filter((p) => p.draft.ea !== 2029);
   await f.run();
-  assert.deepEqual([f.board().length, f.signings().length, f.sends().length], before);
+  assert.equal(f.sends().length, sends);
 });
 
-test("signings made, then seen by the same sync as the class: not posted", async () => {
+test("a signing synced but not yet posted when the class arrives goes out with the closing ones", async () => {
   const f = await started();
-  f.sync((d) => { f.sign(201, 1); arrive(d); });
+  f.sync(() => f.sign(201, 1));
+  draftClass(f);
   await f.run();
-  assert.equal(f.signings().length, 0);
+  assert.equal(f.mentions(201), 1);
   assert.ok(f.state().closed);
 });
 
-test("signings posted before the class stay, and one after it isn't posted", async () => {
+/** Channels made, then a sync that has both a signing and the new class. */
+async function closing() {
   const f = await started();
-  f.sync(() => f.sign(201, 1));
-  await f.run();
-  draftClass(f);
+  f.sync((d) => { f.sign(201, 1); arrive(d); });
+  return f;
+}
+/** A later sync's signing must stay out: the closing post is finished, once, and then everything stops. */
+async function finishedWithinBound(f: Frenzy) {
+  const board = f.board().map((m) => m.content), edited = edits(f);
   f.sync(() => f.sign(202, 1));
-  await f.run();
-  assert.equal(f.mentions(201), 1);
-  assert.equal(f.mentions(202), 0);
+  const r = await f.run();
+  assert.equal(r.failed, false, r.notes.join());
+  assert.deepEqual([f.mentions(201), f.mentions(202)], [1, 0]);
+  assert.deepEqual(f.board().map((m) => m.content), board);
+  assert.equal(edits(f), edited);
+  assert.ok(f.state().closed);
+  assert.equal(f.state().more, undefined);
+}
+
+for (const mode of ["403", "429", "500", "timeout", "lost"] as const) {
+  test(`the closing post fails (${mode}): it stays open, and a later sync finishes it without that sync's signings`, async () => {
+    const f = await closing();
+    const until = f.data.pulledAt;
+    f.failMessage("fa-signings", "POST", mode);
+    const r = await f.run();
+    assert.equal(r.failed, true);
+    assert.equal(f.state().closed, undefined);
+    assert.equal(f.state().more, true);
+    assert.equal(f.state().until, until);
+    await finishedWithinBound(f);
+  });
+}
+
+test("the closing run is out of time: it stays open, and is finished later", async () => {
+  const f = await closing();
+  await f.run(0);
+  assert.equal(f.signings().length, 0);
+  assert.equal(f.state().closed, undefined);
+  assert.equal(f.state().more, true);
+  await finishedWithinBound(f);
 });
 
-test("a signing synced but not yet posted when the class arrives is not posted", async () => {
-  const f = await started();
-  f.sync(() => f.sign(201, 1));
-  draftClass(f);
+test("the log can't be read when the class arrives: it stays open, and is finished later", async () => {
+  const f = await closing();
+  f.historyFails = true;
   await f.run();
-  assert.equal(f.mentions(201), 0);
+  assert.equal(f.state().closed, undefined);
+  assert.equal(f.state().more, true);
+  f.historyFails = false;
+  await finishedWithinBound(f);
+});
+
+test("that the class is in can't be saved: nothing is posted until it can", async () => {
+  const f = await closing();
+  const sends = f.sends().length;
+  f.failSave = () => true;
+  const r = await f.run();
+  assert.match(r.notes.join(), /draft class is in/);
+  assert.equal(r.failed, true);
+  assert.equal(f.sends().length, sends);
+  f.failSave = null;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  assert.ok(f.state().closed);
+});
+
+test("closed can't be saved: the next run closes it without posting again", async () => {
+  const f = await closing();
+  f.failSave = (next) => Boolean(next.closed);
+  const r = await f.run();
+  assert.equal(r.failed, true);
+  assert.equal(f.mentions(201), 1);
+  assert.equal(f.state().closed, undefined);
+  f.failSave = null;
+  await finishedWithinBound(f);
+});
+
+test("the season ends before the closing post is finished: still posted, with the same bound", async () => {
+  const f = await closing();
+  f.failMessage("fa-signings", "POST", "500");
+  await f.run();
+  f.sync((d) => { d.season.stage = 0; f.sign(202, 1); });
+  await f.run();
+  assert.deepEqual([f.mentions(201), f.mentions(202)], [1, 0]);
+  assert.ok(f.state().closed);
+});
+
+test("a drafted rookie is never posted as a signing, even under a free agent's old id", async () => {
+  const f = await started();
+  f.sync((d) => {
+    f.sign(201, 1);
+    arrive(d);
+    d.players = d.players.filter((p) => p.id !== 250);
+    d.players.push(drafted(250, 3, 1, 1, 2029));
+  });
+  assert.ok(f.events.some((e) => e.kind === "signed" && e.p === 250), "the log has him as signed");
+  f.failMessage("fa-signings", "POST", "500");
+  await f.run();
+  // and not on the retry after his rookie year has started either
+  f.sync((d) => { for (const p of d.players) if (p.draft.ea === 2029) p.yearsPro = 1; });
+  await f.run();
+  assert.deepEqual([f.mentions(201), f.mentions(250)], [1, 0]);
+  assert.ok(f.state().closed);
+});
+
+test("before the class, a player's odd draft year doesn't hide his signing", async () => {
+  const f = await started();
+  f.sync(() => { f.player(201).draft.ea = 2030; f.sign(201, 1); });
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+});
+
+test("with no rookie base to go by, the closing signings still go out", async () => {
+  const f = await started();
+  f.state().base = 0;
+  f.w.lg.settings.draft = { lastYear: 2029 };
+  f.sync(() => f.sign(201, 1));
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  assert.ok(f.state().closed);
 });
 
 test("a cut into free agency before the class, seen after it: the board is left alone", async () => {
@@ -365,10 +477,11 @@ test("/draftsync before the class leaves the Frenzy running; after it the channe
   draftClass(f);
   await runDraft("test", { from: "draftsync" }, f.w.deps);
   f.data.players = f.data.players.filter((p) => p.draft.ea !== 2029);
+  await f.run();
+  assert.ok(f.state().closed);
   f.sync(() => f.sign(202, 1));
   await f.run();
   assert.equal(f.mentions(202), 0);
-  assert.ok(f.state().closed);
 });
 
 test("/draftsync's class still being posted stops the Frenzy too", async () => {
@@ -377,7 +490,10 @@ test("/draftsync's class still being posted stops the Frenzy too", async () => {
   f.sync(() => f.sign(201, 1));
   await f.run();
   assert.ok(f.state().closed);
-  assert.equal(f.signings().length, 0);
+  assert.equal(f.mentions(201), 1);
+  f.sync(() => f.sign(202, 1));
+  await f.run();
+  assert.equal(f.mentions(202), 0);
 });
 
 // ---------- /frenzysync again ----------
@@ -770,6 +886,23 @@ test("the log or the data can't be read: nothing of that goes out, and it does l
   assert.equal(f.mentions(201), 1);
 });
 
+// ---------- the count in the reply ----------
+
+test("the posted count can't be read after the channels are made: still ok, and no second /frenzysync is asked for", async () => {
+  const f = frenzyWorld();
+  const read = f.deps.league;
+  f.deps.league = async (slug) => {
+    if (f.w.channel("free-agents") && f.board().length === 50) throw new Error("db down");
+    return read(slug);
+  };
+  const r = await f.start();
+  assert.equal(r.ok, true, r.message);
+  assert.match(r.message, /Frenzy is on/);
+  assert.match(r.message, /couldn't be read.*Don't run `\/frenzysync` again/);
+  assert.doesNotMatch(r.message, /Something went wrong/);
+  ok(f);
+});
+
 // ---------- the cards ----------
 
 test("a card that can't be drawn: the line goes up with his name, and the card follows", async () => {
@@ -880,7 +1013,7 @@ test("Remove keeps a category that was there before, or that has someone's own c
 
 const ADMIN = { guild_id: GUILD, member: { roles: [], user: { id: "a1", username: "boss" } } };
 /** The command's outside world: `after` is what Madden has by the time the pull is done. */
-function cmd(f: Frenzy, o: { admin?: boolean; runs?: SyncRun[]; asked?: SyncRequest; after?: () => void; result?: string; unfinished?: boolean } = {}) {
+function cmd(f: Frenzy, o: { admin?: boolean; runs?: SyncRun[]; asked?: SyncRequest; after?: () => void; during?: () => Promise<void>; result?: string; unfinished?: boolean } = {}) {
   const requests: { minGapMs: number; mode: string; by: string }[] = [];
   const deps: FrenzySyncDeps = {
     frenzy: f.deps,
@@ -892,6 +1025,7 @@ function cmd(f: Frenzy, o: { admin?: boolean; runs?: SyncRun[]; asked?: SyncRequ
       f.w.now += 4 * MIN;
       if (o.unfinished) return null;
       if (o.result !== "failed") f.sync(o.after, 0);
+      await o.during?.();
       return { started_at: new Date(f.w.now - 4 * MIN).toISOString(), finished_at: new Date(f.w.now).toISOString(), result: o.result ?? "synced" };
     },
   };
@@ -968,9 +1102,103 @@ test("a long pull leaves little time: what's left goes up with the next sync", a
   const posted = f.board().length;
   assert.ok(posted > 0 && posted < 50, String(posted));
   assert.match(text, new RegExp(`${posted} of 50 free agents are posted so far`));
-  assert.ok(f.w.now <= START_NOW + 10 * MIN, "done inside the route's 10 minutes");
+  // it stops 520 s after the command (plus the card in hand), ahead of the route's 570 s "took too long" note
+  assert.ok(f.w.now <= START_NOW + 523_000, String(f.w.now - START_NOW));
   await f.run();
   ok(f);
+});
+
+// ---------- the old channels while /frenzysync runs again ----------
+
+test("/frenzysync again: the worker's call for its own pull leaves the old channels, and the new ones are filled", async () => {
+  const f = await started();
+  const old = f.channel("free-agents")!.id;
+  let seen: { busy?: boolean; sends: number } | undefined;
+  const c = cmd(f, {
+    after: () => f.sign(201, 1),
+    during: async () => {
+      const before = f.sends().length;
+      const r = await f.run();
+      seen = { busy: r.busy, sends: f.sends().length - before };
+    },
+  });
+  const m = await c.send();
+  assert.ok(f.state().starting);
+  assert.match((await m.followUp!())!.content!, /50 free agents posted/);
+  assert.deepEqual(seen, { busy: true, sends: 0 });
+  assert.notEqual(f.channel("free-agents")!.id, old);
+  assert.equal(f.state().starting, undefined);
+  ok(f);
+});
+
+test("a run that is drawing the old board when /frenzysync starts stops after its slot", async () => {
+  const f = await started();
+  f.sync((d) => { for (const p of d.players) if (p.team === 0) p.age++; });
+  const draw = f.deps.draw;
+  let m: Awaited<ReturnType<ReturnType<typeof cmd>["send"]>> | undefined;
+  f.deps.draw = async (slug, d, p) => {
+    m ??= await cmd(f).send();
+    return draw(slug, d, p);
+  };
+  await f.run();
+  assert.ok(m?.followUp);
+  assert.equal(edits(f), 1);
+  assert.equal(f.state().more, true);
+});
+
+for (const [what, o, says] of [["failed", { result: "failed" }, /sync failed/], ["still running", { unfinished: true }, /Still running/]] as const) {
+  test(`/frenzysync's pull ${what}: the old channels are released, and brought up to date on the next check`, async () => {
+    const f = await started();
+    f.sync(() => f.sign(201, 1));
+    const m = await cmd(f, o).send();
+    assert.equal((await f.run()).busy, true);
+    assert.match((await m.followUp!())!.content!, says);
+    assert.equal(f.state().starting, undefined);
+    assert.equal(f.state().more, true);
+    await f.run();
+    assert.equal(f.mentions(201), 1);
+    ok(f);
+  });
+}
+
+test("/frenzysync pulls but can't make the new channels: the old ones are released for the next check", async () => {
+  const f = await started();
+  const dc = f.deps.dc;
+  f.deps.dc = async (method, path, body, files) => method === "POST" && path.endsWith("/channels") ? { ok: false, status: 500, data: null } : dc(method, path, body, files);
+  const m = await cmd(f, { after: () => f.sign(201, 1) }).send();
+  const sends = f.sends().length;
+  assert.match((await m.followUp!())!.content!, /couldn't make/);
+  assert.equal(f.sends().length, sends, "the command doesn't redraw the old board");
+  assert.equal(f.state().starting, undefined);
+  assert.equal(f.state().more, true);
+  await f.run();
+  assert.equal(f.mentions(201), 1);
+  ok(f);
+});
+
+test("/frenzysync's own pull brings the class: the old channels get the last signings, bounded by that pull", async () => {
+  const f = await started();
+  const m = await cmd(f, { after: () => { f.sign(201, 1); arrive(f.data); } }).send();
+  // the class wasn't in when the command was run, and is by the time it has pulled
+  const board = f.board().map((x) => x.content);
+  assert.match((await m.followUp!())!.content!, /draft class is already in/);
+  assert.equal(f.mentions(201), 1);
+  assert.ok(f.state().closed);
+  assert.deepEqual(f.board().map((x) => x.content), board);
+  f.sync(() => f.sign(202, 1));
+  await f.run();
+  assert.equal(f.mentions(202), 0);
+});
+
+test("a /frenzysync that dies doesn't hold the channels for more than a few minutes", async () => {
+  const f = await started();
+  const m = await cmd(f).send();
+  assert.ok(m.followUp);
+  f.sync(() => f.sign(201, 1), 10 * MIN);
+  assert.equal((await f.run()).busy, true);
+  f.w.now += MIN;
+  await f.run();
+  assert.equal(f.mentions(201), 1);
 });
 
 // ---------- the worker's call ----------
@@ -987,11 +1215,12 @@ test("the sync's route refuses a call the worker didn't sign", async () => {
   }
 });
 
-test("the worker calls it last after a pull, and on a check with nothing new only when a run left work; a failure only logs", () => {
+test("the worker calls it last, after the run is finished, and on a check with nothing new only when a run left work; a failure only logs", () => {
   // the worker runs on import, so its source is read
   const worker = readFileSync("worker/sync-all.ts", "utf8").replace(/\r\n/g, "\n");
-  assert.match(worker, /if \(built\) await refreshDraft\(lg, log, clock\);\n  if \(built\) await refreshFrenzy\(lg, log, clock\);[^\n]*\n  return finish/);
-  assert.match(worker, /await refreshFrenzy\(lg, log, clock, true\);[^\n]*\n    return finish\("unchanged"/);
+  // after the run is marked finished: /sync, /draftsync and /frenzysync wait on that, and the cards take minutes
+  assert.match(worker, /if \(built\) await refreshDraft\(lg, log, clock\);\n  const result = await finish\([^\n]*\n(?:  \/\/[^\n]*\n)?  if \(built\) await refreshFrenzy\(lg, log, clock\);\n  return result;/);
+  assert.match(worker, /const unchanged = await finish\("unchanged", syncKey\);\n    await refreshFrenzy\(lg, log, clock, true\);[^\n]*\n    return unchanged;/);
   const call = worker.slice(worker.indexOf("async function refreshFrenzy"), worker.indexOf("async function refreshGameChannels"));
   assert.match(call, /try \{\n    const st = lg\.settings\?\.frenzy;\n    if \(!st \|\| st\.closed \|\| \(onlyLeft && !st\.more\)/);
   assert.match(call, /\} catch \(e\) \{\n    log\(/);

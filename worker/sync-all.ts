@@ -417,8 +417,9 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     log("- No change since the last sync.");
     await refreshGameChannels(lg, log, clock); // box scores still owed from an earlier sync (a manual /sync should always post them)
     await refreshDraft(lg, log, clock); // a pick traded on the site since the last pull, or a post to try again
+    const unchanged = await finish("unchanged", syncKey);
     await refreshFrenzy(lg, log, clock, true); // a board that ran out of time
-    return finish("unchanged", syncKey);
+    return unchanged;
   }
 
   const { files, fails, token, renewal } = await fullPull(tok, s, lg.ea_league_id, hub, log, clock.pullLeft());
@@ -467,8 +468,10 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   if (built) await refreshGameChannels(lg, log, clock);
   if (built) await postAuditFindings(lg, built.data, built.history, log, clock); // after everything a league already counts on
   if (built) await refreshDraft(lg, log, clock);
-  if (built) await refreshFrenzy(lg, log, clock); // last: drawing its cards is the slowest, so it holds nothing else up
-  return finish(built ? "synced" : "failed", built ? syncKey : undefined);
+  const result = await finish(built ? "synced" : "failed", built ? syncKey : undefined);
+  // after the run is finished: drawing its cards takes minutes, and /sync, /draftsync and /frenzysync wait on the finish
+  if (built) await refreshFrenzy(lg, log, clock);
+  return result;
 }
 
 /** A file's bytes, or null when there's no such file. Throws when it can't be read (files.ts). */

@@ -6,13 +6,13 @@ import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import type { Message } from "./api";
 import { DRAFT_SYNC_GAP_MS } from "./draftSync";
 import { frenzyClosed } from "./frenzy";
-import { realFrenzyDeps, removeFrenzy, startFrenzy, type FrenzyDeps } from "./frenzyRun";
+import { holdFrenzy, realFrenzyDeps, releaseFrenzy, removeFrenzy, runFrenzy, startFrenzy, type FrenzyDeps } from "./frenzyRun";
 import type { LinkedLeague } from "./links";
 
 /** How long the reply waits for the pull (as /draftsync), inside the route's 10 minutes. */
 const WAIT_MS = 510_000;
 /** The channels stop here, counted from the command: what isn't posted by then goes up with the next sync. */
-const STOP_MS = 545_000;
+const STOP_MS = 520_000;
 const EPHEMERAL = 64;
 
 export type FrenzySyncDeps = {
@@ -59,14 +59,22 @@ export async function frenzySyncCmd(i: Caller, lg: LinkedLeague, base: string, r
     if (r.reason === "not-configured") return no("On-demand syncing isn't set up on the site yet (GITHUB_DISPATCH_TOKEN), so the league syncs on its schedule.");
     return no("Couldn't start the sync. Try again in a few minutes.");
   }
+  await holdFrenzy(lg.id, deps.frenzy);
   const started = `🔄 **${lg.name}** Free Agency Frenzy sync started by ${who?.global_name || who?.username || "an admin"}. Pulling from EA, usually 2–6 minutes…`;
   return {
     content: started,
     followUp: async () => {
       const run = await deps.waitFor(lg.id, askedAt, askedAt + WAIT_MS);
+      if (!run || run.result === "failed") await releaseFrenzy(lg.id, deps.frenzy);
       if (!run) return { content: `${started}\nStill running. Run \`/frenzysync\` again when it's done, to set up the Frenzy channels.` };
       if (run.result === "failed") return { content: `⚠️ **${lg.name}** sync failed (EA may be down or the login expired). The Frenzy channels weren't changed. Try again later: ${base}/l/${lg.slug}` };
       const done = await startFrenzy(lg.slug, { since: askedAt, endsAt: askedAt + STOP_MS }, deps.frenzy);
+      if (!done.ok) {
+        await releaseFrenzy(lg.id, deps.frenzy);
+        // this pull saw free agency end, and the worker left the old channels to us: their last signings go out now,
+        // so that a later pull's can't be taken for them
+        if (done.over) await runFrenzy(lg.slug, { endsAt: askedAt + STOP_MS }, deps.frenzy);
+      }
       return { content: `${done.ok ? "✅" : "⚠️"} **${lg.name}** synced. ${done.message}` };
     },
   };

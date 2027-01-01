@@ -24,8 +24,12 @@ export type FrenzyState = {
   season: number;
   /** The newest rookie year before this offseason's draft: a newer whole class means the draft is done. */
   base: number;
+  /** The pull that first saw the draft class: the signings up to it still go out (the board is left alone), then it closes. */
+  until?: string;
   /** When it stopped (the draft class is in, or the offseason is over). Nothing more is posted. */
   closed?: string;
+  /** When /frenzysync asked for the pull that will replace these channels: until then (or for a few minutes) they are left alone. */
+  starting?: string;
   /** #free-agents by rank, "1" to "50". `h`: what the message shows; ending in "!" when its picture couldn't be drawn. */
   slots: Record<string, Slot & { h?: string }>;
   /** #fa-signings. Syncs up to `done` are all posted; `at` and `ids`: the sync being posted and its players posted so far. */
@@ -67,12 +71,15 @@ export const emptyLine = (rank: number) => `${rankMark(rank)}no free agent in th
 // ---------- the signings ----------
 
 /** The signings to post that aren't all posted yet: from the /frenzysync pull on, and no later than the saved data.
- *  (The log is saved before the data: if that save then fails, the next sync records the same moves again, later.) */
-export function openSignings(events: TxEvent[], st: Pick<FrenzyState, "from" | "signed">, d: Pick<LeagueData, "pulledAt">): TxEvent[] {
-  const from = Date.parse(st.from), until = Date.parse(d.pulledAt), done = Date.parse(st.signed.done ?? "") || 0;
+ *  (The log is saved before the data: if that save then fails, the next sync records the same moves again, later.)
+ *  Once the class is in: no later than the pull that first saw it, and never one of the new class, even under an id EA
+ *  has used before. */
+export function openSignings(events: TxEvent[], st: Pick<FrenzyState, "from" | "signed" | "until" | "base">, d: Pick<LeagueData, "pulledAt" | "players">): TxEvent[] {
+  const from = Date.parse(st.from), until = Date.parse(st.until ?? d.pulledAt), done = Date.parse(st.signed.done ?? "") || 0;
+  const rookies = new Set(st.until && st.base ? d.players.filter((p) => (p.draft.ea ?? 0) > st.base).map((p) => p.id) : []);
   return events.filter((e) => {
     const at = Date.parse(e.at ?? "");
-    return e.kind === "signed" && at >= from && at <= until && at > done;
+    return e.kind === "signed" && at >= from && at <= until && at > done && !rookies.has(e.p);
   });
 }
 

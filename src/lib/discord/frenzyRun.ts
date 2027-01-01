@@ -28,6 +28,9 @@ const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").
 const DRAW_MS = 20_000;
 const SUPPRESS_EMBEDS = 1 << 2;
 const NO_CARD = "Couldn't draw some of the cards; they are tried again on the next sync.";
+/** How long a /frenzysync's hold lasts if the command never lets go (the route allows it 10 minutes). */
+const HOLD_MS = 11 * 60_000;
+const held = (st: FrenzyState, now: number) => now - Date.parse(st.starting ?? "") < HOLD_MS;
 
 /** Everything the Frenzy reaches outside itself for (the tests swap all of it). */
 export type FrenzyDeps = {
@@ -287,15 +290,23 @@ async function runLocked(slug: string, endsAt: number, deps: FrenzyDeps): Promis
     const data = await deps.data(slug).catch((e: Error) => { console.error("frenzy data", slug, e.message); return null; });
     // no teams or no players in the export: nothing is worked out from it
     if (!data || !hasRoster(data)) return stop("Couldn't read the league's data, so the Frenzy channels weren't updated.");
-    const over = frenzyOver(data, st, readDraft(lg.settings));
-    if (over) {
-      const shut = await patchFrenzy(deps, lg.id, (s) => { s.closed = new Date(deps.now()).toISOString(); delete s.more; });
+    const over = st.until ? "draft" : frenzyOver(data, st, readDraft(lg.settings));
+    const shutNow = (s: FrenzyState) => { s.closed = new Date(deps.now()).toISOString(); };
+    if (over === "season") {
+      const shut = await patchFrenzy(deps, lg.id, (s) => { shutNow(s); delete s.more; });
       if (!shut.saved) return stop("Couldn't save that the Frenzy is over.");
-      return stop(`${over === "draft" ? "The draft class is in" : "The offseason is over"}: the Frenzy channels have stopped updating.`, false);
+      return stop("The offseason is over: the Frenzy channels have stopped updating.", false);
+    }
+    // the class is in: the signings up to this pull still go out, and only then do the channels stop
+    let cur = st;
+    if (over === "draft" && !st.until) {
+      const kept = await patchFrenzy(deps, lg.id, (s) => { s.until = data.pulledAt; });
+      if (!kept.st) return stop("Couldn't save that the draft class is in, so the last signings aren't posted yet.");
+      cur = kept.st;
     }
     const ctx: Ctx = {
-      deps, lg, data, st, notes, failed: false, more: false,
-      over: () => deps.now() >= endsAt,
+      deps, lg, data, st: cur, notes, failed: false, more: false,
+      over: () => deps.now() >= endsAt || held(ctx.st, deps.now()),
       call: caller(deps),
       fail: (note) => { ctx.failed = true; ctx.more = true; if (!notes.includes(note)) notes.push(note); },
       save: async (fn) => {
@@ -317,7 +328,8 @@ async function runLocked(slug: string, endsAt: number, deps: FrenzyDeps): Promis
       await deps.emojis().catch(() => {});
       await syncSigned(ctx, events);
     });
-    await step("#free-agents", () => syncBoard(ctx));
+    if (!cur.until) await step("#free-agents", () => syncBoard(ctx));
+    else if (!ctx.more && await ctx.save(shutNow)) notes.push("The draft class is in: the Frenzy channels have stopped updating.");
     if (Boolean(ctx.st.more) !== ctx.more) await patchFrenzy(deps, lg.id, (s) => { if (ctx.more) s.more = true; else delete s.more; });
     return { notes, failed: ctx.failed };
   } catch (e) {
@@ -334,6 +346,8 @@ export async function runFrenzy(slug: string, o: { endsAt: number }, deps: Frenz
     const lg = await deps.league(slug);
     const st = lg ? readFrenzy(lg.settings) : null;
     if (!lg || !st || st.closed) return { notes: [], failed: false };
+    // the worker's call for /frenzysync's own pull lands here: drawing the old board would keep the new one waiting
+    if (held(st, deps.now())) return { notes: ["`/frenzysync` is about to replace the Frenzy channels."], failed: false, busy: true };
     return await deps.lock<FrenzyRun>(lg.id, { notes: [BUSY], failed: false, busy: true }, () => runLocked(slug, o.endsAt, deps), { notes: [LOCK_UNREAD], failed: true });
   } catch (e) {
     console.error("frenzy run failed", slug, e);
@@ -342,6 +356,16 @@ export async function runFrenzy(slug: string, o: { endsAt: number }, deps: Frenz
 }
 
 // ---------- /frenzysync: new channels ----------
+
+/** /frenzysync is pulling: the channels there now are left alone (a run drawing them stops after its slot). */
+export async function holdFrenzy(leagueId: string, deps: FrenzyDeps): Promise<void> {
+  await patchFrenzy(deps, leagueId, (s) => { s.starting = new Date(deps.now()).toISOString(); });
+}
+
+/** It didn't replace them after all: they are brought up to date on the next check. */
+export async function releaseFrenzy(leagueId: string, deps: FrenzyDeps): Promise<void> {
+  await patchFrenzy(deps, leagueId, (s) => { delete s.starting; s.more = true; });
+}
 
 const CATEGORY = "Frenzy";
 const CHANNELS = [
@@ -352,7 +376,8 @@ const CHANNELS = [
 /** 404: already gone. */
 const drop = async (call: ReturnType<typeof caller>, path: string) => { const r = await call("DELETE", path); return r.ok || r.status === 404; };
 
-export type Started = { ok: true; message: string } | { ok: false; message: string };
+/** `over`: refused because this offseason's free agency is over. */
+export type Started = { ok: true; message: string } | { ok: false; message: string; over?: boolean };
 
 /**
  * Makes the Frenzy channels for this offseason and fills them: new channels every time (Discord can't bulk delete old
@@ -391,7 +416,7 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
   }
   const draft = readDraft(lg.settings);
   const closed = frenzyClosed(data, draft);
-  if (closed) return no(closed);
+  if (closed) return { ok: false, message: closed, over: true };
 
   const saved = readFrenzy(lg.settings);
   const old = saved?.guildId === guildId ? saved : null;
@@ -441,14 +466,19 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
   for (const id of old ? [old.agentsId, old.signedId] : []) if (!(await drop(call, `/channels/${id}`))) left.push(`<#${id}>`);
 
   const run = await runLocked(slug, o.endsAt, deps);
-  const after = readFrenzy((await deps.league(slug))?.settings) ?? next;
-  const posted = Object.values(after.slots).filter((s) => s.id).length;
+  // the channels are made and saved: a failed read here mustn't send the admin back to /frenzysync, which would wipe them
+  const after = await deps.league(slug).then((l) => readFrenzy(l?.settings), (e: Error) => { console.error("frenzy: posted count not read", slug, e.message); return null; });
+  const posted = Object.values(after?.slots ?? {}).filter((s) => s.id).length;
   const total = freeAgents(data).length;
+  const later = "the next sync (`/sync`). Don't run `/frenzysync` again for that: it starts over.";
+  const count = !after ? `How many free agents are posted couldn't be read; anything left goes up with ${later}`
+    : posted < total || after.more ? `${posted} of ${total} free agents are posted so far; the rest go up with ${later}`
+    : `${posted} free agents posted.`;
   return {
     ok: true,
     message: [
       `Free Agency Frenzy is on: <#${ids.agentsId}> (top free agents) and <#${ids.signedId}> (signings from this sync on). They update after each sync until the draft class is in.`,
-      posted < total || after.more ? `${posted} of ${total} free agents are posted so far; the rest go up with the next sync (\`/sync\`). Don't run \`/frenzysync\` again for that: it starts over.` : `${posted} free agents posted.`,
+      count,
       left.length ? `The bot couldn't delete the old ${left.join(", ")}: delete by hand.` : "",
       ...run.notes,
     ].filter(Boolean).join("\n"),
