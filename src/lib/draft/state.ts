@@ -109,8 +109,9 @@ export type DraftState = {
   lastYear?: number;
   post?: Slot & { hash?: string };
   opts?: DraftOptions;
-  /** The last finished draft, for the admin tab. */
-  last?: { year: number; teams: number; at: string; off?: boolean };
+  /** The last finished draft, for the admin tab. `order`: what its saved order said, for the public Draft tab's board
+   *  once `verified` is cleared. */
+  last?: { year: number; teams: number; at: string; off?: boolean; order?: Pick<Verified, "owners" | "numbers"> };
   /** The line tagging members with a draft time (the first one, or a new one). */
   line?: Slot & { at: string };
   event?: Slot & { at?: string };

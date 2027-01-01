@@ -43,7 +43,7 @@ function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState 
   };
 }
 
-/** settings.draft: answers by team id, the saved pick order's "<round>-<team>" picks and their owners (and the ones fixed with no trade, and the typed pick numbers), and the recap's teams. */
+/** settings.draft: answers by team id, the saved pick order's "<round>-<team>" picks and their owners (and the ones fixed with no trade, and the typed pick numbers), the finished draft's kept order and the recap's teams. */
 function movedDraft(d: DraftState, m: Map<number, number>): DraftState {
   const id = (t: number) => m.get(t) ?? t;
   const picks = <T,>(o: Record<string, T>, value: (v: T) => T) => Object.fromEntries(Object.entries(o).map(([k, v]) => {
@@ -54,6 +54,7 @@ function movedDraft(d: DraftState, m: Map<number, number>): DraftState {
     ...d,
     ...(d.answers ? { answers: rekey(d.answers, m) } : {}),
     ...(d.verified ? { verified: { ...d.verified, owners: picks(d.verified.owners ?? {}, id), skips: picks(d.verified.skips ?? {}, (v) => v), fixed: picks(d.verified.fixed ?? {}, id), ...(d.verified.numbers ? { numbers: picks(d.verified.numbers, (v) => v) } : {}) } } : {}),
+    ...(d.last?.order ? { last: { ...d.last, order: { owners: picks(d.last.order.owners ?? {}, id), ...(d.last.order.numbers ? { numbers: picks(d.last.order.numbers, (v) => v) } : {}) } } } : {}),
     ...(d.recap ? { recap: { ...d.recap, todo: d.recap.todo.map(id), posts: rekey(d.recap.posts, m) } } : {}),
   };
 }

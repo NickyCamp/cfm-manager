@@ -533,7 +533,9 @@ async function finishDraft(ctx: Ctx, ea: number, off: boolean): Promise<void> {
     const teams = posted(s);
     // a date already set for the draft after this one stays
     const next = Boolean(s.at && s.at !== was && Date.parse(s.at) > now);
-    s.last = { year, teams, at: new Date(now).toISOString(), ...(off ? { off: true } : {}) };
+    // the saved order is cleared below: the public Draft tab's board still goes by it
+    const order = s.verified?.year === year ? { owners: s.verified.owners, ...(s.verified.numbers ? { numbers: s.verified.numbers } : {}) } : undefined;
+    s.last = { year, teams, at: new Date(now).toISOString(), ...(off ? { off: true } : {}), ...(order ? { order } : {}) };
     s.lastYear = Math.max(s.lastYear ?? 0, year);
     s.base = Math.max(ea, s.recap?.ea ?? 0);
     clearPage(s);
