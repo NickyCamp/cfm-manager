@@ -4,7 +4,8 @@
 // close time, every team that hasn't redeemed: its team role, else its manager (linked with /connect), else it is only named. A team
 // tied to no site account may have redeemed all the same, so the roles of the pick holders who are no manager's are looked up; one still
 // unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. An advance deadline closes and
-// expires at that advance: until it is stamped no date is shown. Open or closed goes by eventPhase, as /redeem pick does.
+// expires at that advance: until it is stamped no date is shown. Open or closed goes by eventPhase and, as /redeem pick does, by whether
+// the synced league is already past the advance; when that can't be told nothing is posted.
 // It only posts: nothing is granted, changed or recorded, so running it again posts again. Everything is read before the first post, and
 // when any of it can't be read nothing is posted (the roles aren't needed: without them members are tagged). The reply is private.
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
@@ -12,7 +13,7 @@ import { teamRolesChecked } from "./gameChannels";
 import { APP_URL, literal, readChannels, splitMessages, type ChannelsFor } from "./redemptionTracker";
 import { dc, withMaxWait } from "./rest";
 import { isId } from "@/lib/redemptions/actions";
-import { advanceWords, closeTime, eventPhase, isExpired, isPublished } from "@/lib/redemptions/holdings";
+import { advanceWords, closeTime, eventPhase, hasAdvance, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { liveManagerDeps, loadManagers, within, type People } from "@/lib/redemptions/managers";
 import { redemptionStatus, type Holder, type Manager, type RedemptionStatus, type UseBy } from "@/lib/redemptions/status";
 import { weekHeld } from "@/lib/redemptions/wheel";
@@ -274,6 +275,8 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   if (!isId(eventId)) return "Pick an event from the list as you type.";
   const started = deps.now().getTime();
   let channel: string, event: RedemptionEvent, status: RedemptionStatus, link: string, guildId: string, teams: Team[], managers: Manager[];
+  /** The synced league is past an advance deadline that isn't stamped yet. */
+  let advanced: boolean;
   try {
     const read = await within(deps.readMs ?? 30_000, "reading the league", (async () => {
       const ch = await deps.channels(leagueId);
@@ -283,10 +286,12 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
       if (!isPublished(found)) return `**${literal(found.title)}** is a draft, so nothing was posted. Publish it first (/redemptionupdate).`;
       const [picks, uses, people] = await Promise.all([deps.picks(leagueId, eventId), deps.uses(leagueId, eventId), deps.people(leagueId, ch.slug)]);
       if (found.kind === "wheel" && weekHeld(found, people.season) === "unknown") throw new Error("couldn't read which week the league is in");
-      return { ch, found, teams: people.teams, managers: people.managers, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
+      const held = hasAdvance(found) && found.useBy == null ? weekHeld(found, people.season, deps.now()) : null;
+      if (held === "unknown") throw new Error(`couldn't read the league data, which says whether ${advanceWords(found)} has happened`);
+      return { ch, found, advanced: held === "passed", teams: people.teams, managers: people.managers, status: redemptionStatus(found, picks, uses, people.managers, deps.now(), people.season) };
     })());
     if (typeof read === "string") return read;
-    ({ status, teams, managers } = read);
+    ({ status, teams, managers, advanced } = read);
     event = read.found;
     channel = read.ch.cfg.logChannelId;
     guildId = read.ch.cfg.guildId;
@@ -305,7 +310,7 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   const now = deps.now(), cant = status.unmatched.length;
   if (status.wheel) skipped.push("No not-redeemed message: a wheel's rewards are given by an admin, so nobody has to redeem.");
   else if (eventPhase(event, now) === "upcoming") skipped.push(`No not-redeemed message: picking hasn't opened yet (it opens ${at(event.opensAt)}).`);
-  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
+  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now) || advanced) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
   else {
     const missing = status.notRedeemed.length || cant ? await whoIsMissing(deps, guild, teams, status, started + LOOKUP_MS) : null;
     if (!missing || !(missing.roles.length + missing.users.length + missing.names.length + missing.maybe.length + missing.unchecked.length)) {

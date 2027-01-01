@@ -888,3 +888,28 @@ test("a week deadline is said as the advance, not a date, for those who haven't 
   assert.ok(missing.includes("Redeem by the advance out of Week 5 (2027 season)"), missing);
   assert.doesNotMatch(missing, /9999|<t:/);
 });
+
+for (const [kind, over, stage, week, words] of [
+  ["Super Bowl", { use_by_super_bowl: true }, 2, 0, "the advance after the Super Bowl"],
+  ["week", { use_by_super_bowl: false, use_by_seen: { week: 5 } }, 1, 5, "the advance out of Week 5"],
+] as const) {
+  const event = { use_by: null, closes_at: "9999-01-01T00:00:00.000Z", use_by_season: 2027, ...over };
+
+  test(`${kind}: once the synced league is past the advance, before the stamp, nobody is asked to redeem`, async () => {
+    const data = smallLeague();
+    data.teams[3].user = "";
+    data.season = { ...data.season, stage, week };
+    const w = world({ event, data });
+    const reply = await w.run();
+    assert.equal(w.posts().length, 0, reply); // the unused items have expired too
+    assert.match(reply, /picking has closed, so nobody can redeem any more/);
+    assert.match(reply, /nobody holds an item from this event that can still be used/);
+  });
+
+  test(`${kind}: league data that can't say whether the advance has happened: nothing is posted`, async () => {
+    const w = world({ event });
+    const reply = await w.run({ people: async (id, slug) => ({ ...(await w.deps.people(id, slug)), season: null }) });
+    assert.equal(w.posts().length, 0, reply);
+    assert.ok(reply.startsWith("Nothing was posted: couldn't read the league data") && reply.includes(words), reply);
+  });
+}
