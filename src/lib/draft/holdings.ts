@@ -1,4 +1,4 @@
-// The public Draft tab (Nick, 2026-12-31): each team and the picks it holds, nothing else. The order is #draftskips'
+// The public Draft tab's list of each team and the picks it holds (the board above it is sheet.ts). The order is #draftskips'
 // (board.ts); the owners are the pick tracker's, so a trade, fix or undo shows here at once. #draftskips keeps an admin's
 // saved order until the next save; only the picks that admin fixed with "No trade" stand over the tracker here. The numbers
 // an admin typed in from Madden stand over the estimates. Pure.
