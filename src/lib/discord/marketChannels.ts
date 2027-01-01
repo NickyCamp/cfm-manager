@@ -924,9 +924,9 @@ export async function fillGameChannel(slug: string, d: LeagueData, g: Game, mark
   const entries = gameEntries(g, markets, over || Boolean(main?.closed));
   const board = new Set(entries.map((e) => e.key));
   const left = Object.keys(gc.entries).filter((k) => !board.has(k) && k.startsWith(`props-${g.id}-`));
-  // saved prop lines that left the board: a new line in the same market can take one over instead of posting.
-  // Not once betting is over: each posted line keeps its own message and shows how it finished.
-  const spares = over ? [] : [...left];
+  // saved prop lines that left the board: a new line in the same market can take one over instead of posting
+  const spares = [...left];
+  // once betting is over they keep their own message instead, and show how they finished
   if (over) {
     entries.push(...left.map((k) => leftLine(d, g, k)));
     // lines still to be closed before any price refresh, in case Discord only takes a few edits
