@@ -123,11 +123,14 @@ export function buyRoom(itemKey: string, purchases: StoredPurchase[], uses: Stor
   if (!limits.length) return { room: most, block: null };
   const bought = [...purchases];
   let holding = held;
+  /** The seasons the units that fit land in, by limit. */
+  const seasons = new Map<CatalogLimit, Set<number>>();
   for (let n = 0; n < most; n++) {
-    const full = fullLimit(itemKey, limits, bought, uses, holding, catalog, when);
+    const full = fullLimit(itemKey, limits, bought, uses, holding, catalog, when, seasons);
     if (full) {
       const { l, limit } = full;
-      return { room: n, block: n ? `You can buy ${n} more${MORE[l.scope]} (the ${l.label.toLowerCase()} limit is ${limit} ${PERIOD[l.scope]}).` : full.block };
+      const over = l.scope === "season" && (seasons.get(l)?.size ?? 0) > 1;
+      return { room: n, block: n ? `You can buy ${n} more${over ? "" : MORE[l.scope]} (the ${l.label.toLowerCase()} limit is ${limit} ${PERIOD[l.scope]}).` : full.block };
     }
     bought.push({ discordUserId: "", itemKey, rawName: item.label, qty: 1, amount: item.price, priceMismatch: false, boughtAt: new Date(when?.now ?? Date.now()).toISOString() });
     holding = typeof holding === "number" ? holding + 1 : { ...holding, [itemKey]: (holding[itemKey] || 0) + 1 };
@@ -135,8 +138,9 @@ export function buyRoom(itemKey: string, purchases: StoredPurchase[], uses: Stor
   return { room: most, block: null };
 }
 
-/** The first of `limits` with no room for one more, and why in plain words; null when all have room. */
-function fullLimit(itemKey: string, limits: CatalogLimit[], purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when?: BuyTime): { l: CatalogLimit; limit: number; block: string } | null {
+/** The first of `limits` with no room for one more, and why in plain words; null when all have room. `seasons`: filled with the season
+ *  one more would count in, for each limit that has room. */
+function fullLimit(itemKey: string, limits: CatalogLimit[], purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime | undefined, seasons: Map<CatalogLimit, Set<number>>): { l: CatalogLimit; limit: number; block: string } | null {
   const season = when ? seasonOf(when.now, when.starts) : 0;
   for (const l of limits) {
     const records = periodRecords(l, itemKey, purchases, uses, catalog, when);
@@ -146,7 +150,7 @@ function fullLimit(itemKey: string, limits: CatalogLimit[], purchases: StoredPur
     // a use spends something bought or held, so the two are never added together
     const count = l.counts === "both" ? Math.max(bought, used + holding) : bought;
     const limit = limitValue(l.limit, Math.max(season, records.season));
-    if (count < limit) continue;
+    if (count < limit) { seasons.set(l, (seasons.get(l) ?? new Set()).add(records.season)); continue; }
     const name = l.label.toLowerCase(), period = PERIOD[l.scope];
     const how = l.counts === "purchases" || (used < 1 && bought >= 1) ? "bought" : used >= 1 ? "used" : "got";
     if (limit > 1) return { l, limit, block: `The ${name} limit is ${limit} ${period}, and you've already ${l.counts === "both" ? "bought or used" : "bought"} ${count}.` };

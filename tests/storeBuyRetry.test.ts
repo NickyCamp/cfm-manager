@@ -4,7 +4,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { post, sendBuy, sendRefund, sendRun, sendUse, unansweredBuy, unansweredRefund, unansweredUse, type Reply } from "../src/lib/store/post";
+import { post, sendBuy, sendRefund, sendRun, sendUse, unansweredBuy, unansweredBuyQty, unansweredRefund, unansweredUse, type Reply } from "../src/lib/store/post";
+import React, { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { BuyDialog } from "../src/components/league/store/StoreClient";
 import { openRun, type RunStep } from "../src/lib/store/plan";
 
 /** The tab's sessionStorage (CI's Node has none). It stays through a reload; the page's own memory doesn't. */
@@ -273,4 +277,76 @@ test("a buy of several sends the quantity (one sends none), and a lost one is tr
     { itemKey: item.key, requestId: "id-1", price: item.price, quantity: 2 },
     { itemKey: item.key, requestId: "id-3", price: item.price },
   ]);
+});
+
+test("the quantity is kept with the unanswered id, through a reload, until a certain answer", async () => {
+  tab.clear();
+  await sendBuy("k1", { ...item, quantity: 3 }, "id-1", ME, sent(lost).send);
+  assert.equal(unansweredBuyQty("k1", item.key, ME), 3);
+  // a try that sends no quantity (the calculator's) doesn't change what was kept
+  await sendBuy("k1", item, "id-2", ME, sent(lost).send);
+  assert.equal(unansweredBuyQty("k1", item.key, ME), 3);
+  assert.equal(reloaded().unansweredBuyQty("k1", item.key, ME), 3);
+  await sendBuy("k1", { ...item, quantity: 3 }, "id-3", ME, sent(reply({ code: "duplicate" })).send);
+  assert.equal(unansweredBuyQty("k1", item.key, ME), undefined);
+  assert.equal(tab.size, 0);
+});
+
+test("after a lost try of several, a limit's \"room\" refusal forgets the id (the quantity can be changed); \"limit\" doesn't", async () => {
+  for (const [code, cleared] of [["room", true], ["limit", false]] as const) {
+    tab.clear();
+    const s = sent(lost, reply({ code }));
+    await sendBuy(`k2-${code}`, { ...item, quantity: 3 }, "id-1", ME, s.send);
+    await sendBuy(`k2-${code}`, { ...item, quantity: 3 }, "id-2", ME, s.send);
+    assert.equal(unansweredBuy(`k2-${code}`, item.key, ME) === undefined, cleared, code);
+    assert.equal(unansweredBuyQty(`k2-${code}`, item.key, ME), cleared ? undefined : 3, code);
+  }
+});
+
+/** The Buy dialog as it opens: its markup, and its elements so a button can be pressed. */
+function openDialog(slug: string, row: { most?: number }, onDone: (t: string) => void) {
+  const props = { slug, viewer: ME, item: { key: "ota", label: "OTA", group: "g", price: 15_000, ...row }, balance: 100_000, onClose: () => {}, onStuckClose: () => {}, onDone };
+  let tree: ReactNode = null;
+  const Open = () => (tree = BuyDialog(props));
+  Object.assign(globalThis, { React });
+  const html = renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(Open)));
+  const find = (node: ReactNode, want: (e: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> | undefined => {
+    if (Array.isArray(node)) { for (const n of node) { const hit = find(n, want); if (hit) return hit; } return undefined; }
+    if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+    return want(node) ? node : find(node.props.children as ReactNode, want);
+  };
+  const button = () => find(tree, (e) => e.type === "button" && e.props.className === "btn btn-primary")!;
+  return { html, press: () => (button().props.onClick as () => Promise<void>)() };
+}
+
+test("a reopened dialog shows and sends the unanswered try's quantity and total, with the picker locked", async () => {
+  tab.clear();
+  await sendBuy("k3", { key: "ota", price: 15_000, quantity: 3 }, "id-1", ME, sent(lost).send);
+  const done: string[] = [];
+  // the page's limits now say 2 fit: the try in doubt was of 3, and that is what is tried again
+  const d = openDialog("k3", { most: 2 }, (t) => done.push(t));
+  assert.match(d.html, /<input id="store-qty"[^>]*disabled=""[^>]*value="3"|<input id="store-qty"[^>]*value="3"[^>]*disabled=""/);
+  // both buttons, whether or not the page's limit would have stopped "+" anyway
+  for (const html of [d.html, openDialog("k3", { most: 9 }, () => {}).html]) {
+    assert.equal(html.match(/<button[^>]*disabled=""[^>]*aria-label="One (fewer|more)"|<button[^>]*aria-label="One (fewer|more)"[^>]*disabled=""/g)?.length, 2);
+  }
+  assert.match(d.html, /45,000 Tickets/);
+  assert.match(d.html, />Try again</);
+  const bodies: unknown[] = [], real = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return { ok: true, status: 200, json: async () => ({ ok: true }) }; }) as unknown as typeof fetch;
+  try { await d.press(); } finally { globalThis.fetch = real; }
+  assert.deepEqual(bodies, [{ itemKey: "ota", requestId: "id-1", price: 15_000, quantity: 3 }]);
+  assert.deepEqual(done, ["Bought 3 x OTA for 45,000 Tickets"]);
+  assert.equal(unansweredBuy("k3", "ota", ME), undefined);
+});
+
+test("a new dialog starts at one, open to change, and its button and total follow the quantity", () => {
+  tab.clear();
+  const d = openDialog("k4", { most: 4 }, () => {});
+  assert.match(d.html, /<input id="store-qty"[^>]*value="1"/);
+  assert.doesNotMatch(d.html, /<input id="store-qty"[^>]*disabled/);
+  assert.match(d.html, />Buy for 15,000</);
+  // a picked quantity can't be clicked in here: the wiring from it to what is shown and sent
+  const page = readFileSync("src/components/league/store/StoreClient.tsx", "utf8");
+  for (const wired of [/const item = \{ \.\.\.row, quantity: qty \};/, /const total = item\.price \* qty, name = unitsOf\(item\.label, qty\);/, /`Buy for \$\{fmt\(total\)\}`/, /onChange=\{\(e\) => pick\(e\.target\.value\)\}/]) assert.match(page, wired);
 });

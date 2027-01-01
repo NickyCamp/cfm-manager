@@ -12,6 +12,7 @@ import { MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import type { Catalog } from "../src/lib/store/catalogDoc/types";
 import type { UseDetails } from "../src/lib/store/eligibility";
+import { readFileSync } from "node:fs";
 import { realEnv, storeAutocomplete, storeCmd, storeTap, type StoreEnv, type StorePort } from "../src/lib/discord/storeCommands";
 import type { Interaction } from "../src/lib/discord/handlers";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
@@ -1245,4 +1246,8 @@ test("#store-purchases gets one line for several, and a failed post never throws
     assert.equal(await announcePurchase(n, f.deps), false);
     assert.equal(f.logs.length, 1);
   }
+});
+
+test("the live port hands /store buy's quantity to the site's buy", () => {
+  assert.match(readFileSync("src/lib/discord/storeCommands.ts", "utf8"), /buy: async \(who, key, rid, price, quantity\) => \(await import\("@\/lib\/store\/site"\)\)\.discordBuy\(who, key, rid, price, quantity\),/);
 });

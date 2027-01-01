@@ -568,14 +568,18 @@ const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body:
 /** Who is buying or using: their own linked Discord account and the league's store (from the site's session, or from Discord's interaction). */
 type Actor = { setup: Setup; discordId: string };
 
+/** What the buy routes go through; a test stands in for it. */
+export type BuyPorts = { who: typeof whoIsAsking; catalog: typeof loadCatalog; deps: typeof depsFor; announce: typeof announcePurchase; after: typeof afterResponse };
+const buyPorts: BuyPorts = { who: whoIsAsking, catalog: loadCatalog, deps: depsFor, announce: announcePurchase, after: afterResponse };
+
 /** Buys `quantity` of one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it once. */
-async function buyFor(a: Actor, itemKey: string, requestId: string, price: number, expect?: BoostExpect & { choice?: string }, quantity = 1): Promise<ActionReply> {
-  const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
-  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, quantity, expectPrice: price, expect });
+async function buyFor(a: Actor, itemKey: string, requestId: string, price: number, expect: (BoostExpect & { choice?: string }) | undefined, quantity: number, ports: BuyPorts): Promise<ActionReply> {
+  const loaded = await ports.catalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
+  const r: BuyDone | Fail = await buyItem(ports.deps(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, quantity, expectPrice: price, expect });
   if (!r.ok) return failReply(r);
   // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
   const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: r.qty ?? 1, price: r.price, balance: r.balance, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
-  afterResponse(() => announcePurchase(notice));
+  ports.after(() => ports.announce(notice));
   return { status: 200, body: { ok: true, item: r.item, price: r.price, ...(r.qty ? { qty: r.qty } : {}), balance: r.balance ?? null } };
 }
 
@@ -590,14 +594,14 @@ function parseExpect(v: unknown): (BoostExpect & { choice?: string }) | undefine
 
 /** POST .../store/buy  { itemKey, requestId, price, quantity?, expect? }: `price` is the Tickets the member was shown for one; another price
  *  now charges nothing, and neither does a stat upgrade that changed since `expect`. `quantity` left out: one. */
-export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown; quantity?: unknown; expect?: unknown }): Promise<ActionReply> {
-  const who = await whoIsAsking(slug);
+export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown; quantity?: unknown; expect?: unknown }, ports: BuyPorts = buyPorts): Promise<ActionReply> {
+  const who = await ports.who(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
   // a page opened before the price was sent along
   if (typeof input.price !== "number" || !Number.isInteger(input.price) || input.price < 0) return { status: 400, body: { ok: false, error: "Reload the page and try again." } };
   // buyItem refuses anything but a whole number of 1 or more
-  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect), (input.quantity ?? 1) as number);
+  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect), (input.quantity ?? 1) as number, ports);
 }
 
 /** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */
@@ -800,7 +804,7 @@ export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requ
   return { players: playersOf(u).map((w) => roster.get(w.id)).filter((p): p is PlayerInfo => Boolean(p)).map((p) => applyPending(p, m.pending, m.catalog)) };
 }
 
-export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string, price: number, quantity = 1): Promise<ActionReply> => buyFor(who, itemKey, requestId, price, undefined, quantity);
+export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string, price: number, quantity = 1, ports: BuyPorts = buyPorts): Promise<ActionReply> => buyFor(who, itemKey, requestId, price, undefined, quantity, ports);
 export const discordRefund = (who: DiscordWho, itemKey: string, requestId: string, amount: number): Promise<ActionReply> => refundFor(who, itemKey, requestId, amount);
 
 /** What /store refund offers (and its item box): what the member can refund now, or why nothing can be. Read-only; Confirm checks again under the lock. */

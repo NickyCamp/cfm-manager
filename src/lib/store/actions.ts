@@ -33,7 +33,9 @@ import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
 
-export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable" | "price_changed" | "changed";
+/** "room": a purchase of several that the limits don't leave room for. Unlike "limit" it is only given after the request id was looked
+ *  for, so the page can forget a lost try's id and let the quantity be changed (post.ts). */
+export type ErrCode = "room" | "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable" | "price_changed" | "changed";
 
 export type Fail = {
   ok: false; code: ErrCode; error: string;
@@ -124,7 +126,7 @@ export type Deps = {
 export function httpStatus(code: ErrCode): number {
   switch (code) {
     case "bad": case "invalid": return 400;
-    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": case "price_changed": case "changed": return 409;
+    case "not_held": case "limit": case "room": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": case "price_changed": case "changed": return 409;
     case "permission": case "unavailable": case "not_in_store": return 503;
     default: return 502;
   }
@@ -189,13 +191,16 @@ async function confirmed(deps: Deps, kind: "purchase" | "use", messageId: string
  *  name another's row. */
 const UNIT_MARK = "--";
 
-/** A purchase is confirmed done: its "in progress" mark comes off; one of several is split into its units in the same write. */
+/** A purchase is confirmed done: its "in progress" mark comes off; one of several is split into its units in the same write. A split that
+ *  fails is tried once more (the same rows under the same member lock: writing them twice changes nothing), then flagged for an admin. */
 async function boughtDone(deps: Deps, row: PurchaseRow, requestId: string) {
   if (row.qty === 1) return confirmed(deps, "purchase", row.messageId, requestId);
   const units = Array.from({ length: row.qty }, (_, i): PurchaseRow => ({
     ...row, messageId: i ? `${row.messageId}${UNIT_MARK}${i + 1}` : row.messageId, qty: 1, amount: row.amount / row.qty, needsReview: false, reviewNote: null,
   }));
-  if (!(await deps.db.splitPurchase!(units).catch(() => false))) deps.log?.(`store: purchase request ${requestId} is done but its "in progress" mark couldn't be cleared; it stays listed for an admin`);
+  const split = () => deps.db.splitPurchase!(units).catch((e) => { deps.log?.(`store: splitting the purchase of request ${requestId} failed: ${(e as Error).message}`); return false; });
+  if ((await split()) || (await split())) return;
+  await flagRow(deps, "purchase", row.messageId, requestId, `done: ${row.amount} Tickets taken and ${row.qty} x ${row.rawName} given, but the purchase couldn't be split; mark resolved, don't remove`);
 }
 /** Removes a row after a clear refusal, when nothing moved. A row that can't be removed is flagged instead. */
 async function dropRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
@@ -269,9 +274,10 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       // give the item
       const adding = unitsOf(ubItem.name, qty);
       // several are proven by the inventory even when the add was answered with a success: UnbelievaBoat's quantity isn't verified live
-      let prove = qty > 1;
+      let prove = qty > 1, answered = false;
       try {
         await ub.addItem(req.discordId, ubItem.id, qty);
+        answered = true;
       } catch (e) {
         if (unclear(e)) prove = true;
         else {
@@ -287,7 +293,11 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       }
       if (prove) {
         // may have been added: only an inventory that shows exactly as many more is proof; no refund unless it is clearly refused
-        const q = await ub.inventory(req.discordId).then((i) => qtyIn(i, ubItem.id)).catch(() => null);
+        const read = () => ub.inventory(req.discordId).then((i) => qtyIn(i, ubItem.id))
+          .catch((e) => { deps.log?.(`store: couldn't read the inventory after adding, request ${rid}: ${(e as Error).message}`); return null; });
+        let q = await read();
+        // the add was answered with a success: one read that fails isn't worth an admin, so it is tried once more
+        if (q == null && answered) { await sleep(300); q = await read(); }
         if (q !== had + qty) {
           await flagRow(deps, "purchase", messageId, rid, `${total} Tickets were taken and adding ${adding} wasn't confirmed: held ${had} before, ${q ?? "unreadable"} after`);
           return adminFail("unconfirmed", "Your Tickets were taken but UnbelievaBoat didn't confirm the item was added.", rid);
@@ -304,11 +314,12 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
 
 /** The refusal when `qty` of an item don't fit its limits (`room`) or the member's Tickets, else the balance they were judged by. */
 async function fits(ub: UbPort, item: CatalogItem, qty: number, room: Room, discordId: string): Promise<Fail | { bal: number }> {
+  const refuse = (code: "limit" | "funds", error: string) => fail(code === "limit" && qty > 1 ? "room" : code, error);
   // a full limit is said without asking for the balance
-  if (room.room < 1) return fail("limit", room.block!);
+  if (room.room < 1) return refuse("limit", room.block!);
   const bal = await ub.balance(discordId);
   const short = shortOf(item.label, item.price, qty, bal, room);
-  return short ? fail(short.code, short.error) : { bal };
+  return short ? refuse(short.code, short.error) : { bal };
 }
 
 /** Takes the price of a purchase whose row is already written (`price`: all of it; `what`: "OTA", "3 x OTA"). A failure is the answer to

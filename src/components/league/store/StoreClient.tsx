@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
-import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredRefund, unansweredUse } from "@/lib/store/post";
+import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredBuyQty, unansweredRefund, unansweredUse } from "@/lib/store/post";
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
@@ -160,17 +160,18 @@ export function Problems({ error, errors }: { error: string; errors: string[] })
   return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;
 }
 
-function BuyDialog({ slug, viewer, item: row, balance, onClose, onStuckClose, onDone }: { slug: string; viewer: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
+export function BuyDialog({ slug, viewer, item: row, balance, onClose, onStuckClose, onDone }: { slug: string; viewer: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId); // sendBuy sends an earlier unanswered try's id instead, when there is one
+  // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page
+  const [unsure, setUnsure] = useState(() => unansweredBuy(slug, row.key, viewer) !== undefined);
   // how many: the picker stops at what fits the limits and the Tickets as the page read them (the server checks again)
   const most = Math.max(1, row.most ?? MAX_UNITS);
-  const [typed, setTyped] = useState("1");
-  const qty = clampQty(typed, most);
+  const [typed, setTyped] = useState(() => String(unansweredBuyQty(slug, row.key, viewer) ?? 1));
+  // while a try is unanswered, its quantity is what is shown and sent again, whatever the page's limits say now
+  const qty = clampQty(typed, unsure ? MAX_UNITS : most);
   const pick = (v: string | number) => { setErr(""); setTyped(v === "" ? "" : String(clampQty(v, most))); };
   const item = { ...row, quantity: qty };
   const total = item.price * qty, name = unitsOf(item.label, qty);
-  // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page
-  const [unsure, setUnsure] = useState(() => unansweredBuy(slug, item.key, viewer) !== undefined);
   const [refused, setRefused] = useState(false); // the last try got the server's own refusal: that is what to show
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -196,12 +197,12 @@ function BuyDialog({ slug, viewer, item: row, balance, onClose, onStuckClose, on
       <div className="store-qty">
         <label htmlFor="store-qty">Quantity</label>
         <div className="store-qty-pick">
-          <button type="button" className="btn btn-quiet" aria-label="One fewer" disabled={busy || stuck || qty <= 1} onClick={() => pick(qty - 1)}>−</button>
-          <input id="store-qty" type="number" inputMode="numeric" min={1} max={most} value={typed} disabled={busy || stuck} onChange={(e) => pick(e.target.value)} onBlur={() => setTyped(String(qty))} />
-          <button type="button" className="btn btn-quiet" aria-label="One more" disabled={busy || stuck || qty >= most} onClick={() => pick(qty + 1)}>+</button>
+          <button type="button" className="btn btn-quiet" aria-label="One fewer" disabled={busy || stuck || unsure || qty <= 1} onClick={() => pick(qty - 1)}>−</button>
+          <input id="store-qty" type="number" inputMode="numeric" min={1} max={most} value={typed === "" ? "" : qty} disabled={busy || stuck || unsure} onChange={(e) => pick(e.target.value)} onBlur={() => setTyped(String(qty))} />
+          <button type="button" className="btn btn-quiet" aria-label="One more" disabled={busy || stuck || unsure || qty >= most} onClick={() => pick(qty + 1)}>+</button>
         </div>
       </div>
-      {row.most != null && row.most < MAX_UNITS && <p className="muted small">{row.mostWhy ?? `Your Tickets cover up to ${fmt(row.most)}.`}</p>}
+      {!unsure && row.most != null && row.most < MAX_UNITS && <p className="muted small">{row.mostWhy ?? `Your Tickets cover up to ${fmt(row.most)}.`}</p>}
       <p className="muted small">The Tickets come out of your UnbelievaBoat balance and {isSiteKey(item.key) ? `you hold the ${qty > 1 ? "items" : "item"} here on the site` : qty > 1 ? "the items go in your inventory" : "the item goes in your inventory"}. You can use {qty > 1 ? "them" : "it"} any time within the limits.</p>
       {unsure && !refused && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this purchase may or may not have gone through. Try again (you won&apos;t be charged twice), or close this to check your Tickets and items.</p></div>}
       <Problems error={err} errors={[]} />

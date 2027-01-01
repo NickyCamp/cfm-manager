@@ -8,7 +8,9 @@ import { buyBlock, buyRoom, limitRows, limitErrorForUse } from "../src/lib/store
 import { clampQty, MAX_UNITS } from "../src/lib/store/quantity";
 import { siteHeld } from "../src/lib/store/siteHeld";
 import { siteDb } from "../src/lib/store/siteDb";
-import { catalogFor, loadReview, type Setup } from "../src/lib/store/site";
+import { catalogFor, discordBuy, loadReview, siteBuy, type BuyPorts, type Setup } from "../src/lib/store/site";
+import { resolveDb } from "../src/lib/store/siteDb";
+import type { PurchaseNotice } from "../src/lib/store/announce";
 import { purchaseForUse } from "../src/lib/refunds/rules";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import type { Catalog, CatalogItem, CatalogLimit } from "../src/lib/store/catalogDoc/types";
@@ -17,7 +19,7 @@ import { buyItem, httpStatus, isRequestId, oneAtATime, StoreUnavailable, consume
 import { refundableOf, refundViews, REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
 import { purchasesFromRows } from "../src/lib/store/db";
 import { buildReport } from "../src/lib/store/report";
-import { stillInProgress } from "../src/lib/store/resolve";
+import { resolveReview, stillInProgress, type ResolveDeps } from "../src/lib/store/resolve";
 import { refundText } from "../src/lib/store/announce";
 import { acquireLock, LOCK_MS, type LockStore } from "../src/lib/store/locks";
 import { isSameOriginJson } from "../src/lib/store/csrf";
@@ -1499,7 +1501,7 @@ test("several: the price, the sale or the room changed since the picker was show
   // room for 4 when the picker was shown; two were bought since
   const since = new FakeDb({ purchases: [bought("ota", "2026-11-20T12:00:00Z"), bought("ota", "2026-11-21T12:00:00Z")] });
   const room = await buyItem(deps(ub, since, { catalog: limited(4) }), many("ota", 4));
-  assert.ok(!room.ok && room.code === "limit");
+  assert.ok(!room.ok && room.code === "room");
   assert.equal(room.error, "You can buy 2 more this season (the ota limit is 4 per season). Nothing was bought.");
   assert.deepEqual(moves(ub), []);
   assert.equal(db.purchaseRows.length + since.purchaseRows.length, 0);
@@ -1509,12 +1511,12 @@ test("several: the price, the sale or the room changed since the picker was show
 test("several: more than the limit, more than the Tickets, or both: nothing is bought, and it says how many fit", async () => {
   const cases: [number, number, number, string, string][] = [
     // Tickets, limit, asked, code, message
-    [100_000, 2, 3, "limit", "You can buy 2 more this season (the ota limit is 2 per season). Nothing was bought."],
+    [100_000, 2, 3, "room", "You can buy 2 more this season (the ota limit is 2 per season). Nothing was bought."],
     [32_000, 9, 3, "funds", "3 x OTA cost 45,000 Tickets and you have 32,000: you can buy 2. Nothing was bought."],
-    [32_000, 1, 3, "limit", "You can buy 1 more this season (the ota limit is 1 per season). Nothing was bought."],
+    [32_000, 1, 3, "room", "You can buy 1 more this season (the ota limit is 1 per season). Nothing was bought."],
     [16_000, 2, 3, "funds", "3 x OTA cost 45,000 Tickets and you have 16,000: you can buy 1. Nothing was bought."],
     [10_000, 2, 3, "funds", "OTA costs 15,000 Tickets and you have 10,000."],
-    [100_000, 0, 3, "limit", "Only one ota per season, and you've already bought one."],
+    [100_000, 0, 3, "room", "Only one ota per season, and you've already bought one."],
   ];
   for (const [cash, limit, asked, code, message] of cases) {
     const ub = new FakeUb(cash, STORE, []);
@@ -1629,22 +1631,109 @@ test("several: only an inventory with exactly that many more counts the add, aft
   }
 });
 
-test("several: a split that can't be saved leaves the one row for an admin, and it is never the member's to refund", async () => {
-  const logs: string[] = [];
-  const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
-  db.splitFails = true;
-  const r = await buyItem(deps(ub, db, { log: (m) => logs.push(m) }), many("ota", 3));
-  assert.ok(r.ok, "the items are theirs");
-  assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview]), [[3, 45_000, true]]);
-  assert.ok(logs.some((l) => /stays listed for an admin/.test(l)));
-  const blocked = await refundItem(deps(ub, db), rReq("ota"));
-  assert.ok(!blocked.ok && blocked.code === "needs_admin");
-  // an admin marks it resolved: still counted as three bought, still not refundable by the member
-  await db.clearFlag("purchase", `site:${RID}`);
-  db.purchaseRows[0].reviewNote = "resolved by admin";
-  const after = await refundItem(deps(ub, db), rReq("ota", REF2));
-  assert.ok(!after.ok && after.code === "not_refundable");
-  assert.equal(ub.cash, 5_000);
+/** Makes the next `times` unit splits fail, by saying no or by throwing; returns how many were tried. */
+const failSplits = (db: FakeDb, times: number, how: "false" | "throws" = "false") => {
+  const real = db.splitPurchase.bind(db), tries = { n: 0 };
+  db.splitPurchase = async (rows) => {
+    if (++tries.n > times) return real(rows);
+    if (how === "throws") throw new Error("connection reset");
+    return false;
+  };
+  return tries;
+};
+const SPLIT_NOTE = (total: number, qty: number, name: string) => `done: ${total} Tickets taken and ${qty} x ${name} given, but the purchase couldn't be split; mark resolved, don't remove`;
+
+/** The store's rows as the admins' "Mark resolved" (the real resolveReview and resolveDb) and the tracker read them. */
+function adminSide(db: FakeDb) {
+  const table = db.purchaseRows.map((r): Record<string, unknown> => ({
+    league_id: "league-1", message_id: r.messageId, discord_user_id: r.discordUserId, item_key: r.itemKey, raw_name: r.rawName, qty: r.qty, amount: r.amount,
+    price_mismatch: false, bought_at: r.boughtAt, needs_review: r.needsReview, review_note: r.reviewNote, refund_state: null,
+  }));
+  const client = (() => ({ from: () => {
+    const filters: [string, unknown][] = [];
+    let change: Record<string, unknown> | null = null;
+    const hit = () => table.filter((r) => filters.every(([c, v]) => (r[c] ?? null) === v));
+    const q = {
+      select: () => q, update: (c: Record<string, unknown>) => { change = c; return q; },
+      eq: (c: string, v: unknown) => { filters.push([c, v]); return q; }, is: (c: string, v: unknown) => { filters.push([c, v]); return q; },
+      maybeSingle: async () => ({ data: hit()[0] ?? null, error: null }),
+      then: (done: (v: unknown) => unknown) => { const rows = hit(); for (const r of rows) Object.assign(r, change); return Promise.resolve({ data: rows, error: null }).then(done); },
+    };
+    return q;
+  } })) as unknown as Parameters<typeof resolveDb>[1];
+  const admin: ResolveDeps = { userId: "admin-user", isAdmin: async () => true, discordId: async () => "999", whoLabel: async () => "an admin", db: resolveDb("league-1", client), now: () => new Date(NOW.getTime() + 1_000) };
+  /** Writes what the admin did back into the store's own rows. */
+  const sync = () => {
+    for (const t of table) {
+      const r = db.purchaseRows.find((x) => x.messageId === t.message_id)!;
+      r.needsReview = t.needs_review as boolean; r.reviewNote = t.review_note as string | null;
+      if (t.refund_state === "refunded") db.refunds.set(r.messageId, { state: "refunded", ref: "", amount: 0 });
+    }
+  };
+  return { admin, sync, counted: () => purchasesFromRows(table) };
+}
+
+test("several: a split that fails twice flags the one row with what to do, and tells the admins; the buy still went through", async () => {
+  for (const how of ["false", "throws"] as const) {
+    const logs: string[] = [], alerts: { kind: string; requestId: string; note: string }[] = [];
+    const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
+    const tries = failSplits(db, 99, how);
+    const r = await buyItem(deps(ub, db, { log: (m) => logs.push(m), flagged: (f) => alerts.push(f) }), many("ota", 3));
+    assert.ok(r.ok && r.qty === 3, `${how}: the items are theirs`);
+    assert.equal(tries.n, 2, `${how}: tried once more, no more`);
+    assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview, p.reviewNote]), [[3, 45_000, true, SPLIT_NOTE(45_000, 3, "OTA")]], how);
+    assert.deepEqual(alerts.map((a) => [a.kind, a.requestId, a.note]), [["purchase", RID, SPLIT_NOTE(45_000, 3, "OTA")]], how);
+    assert.equal(stillInProgress({ at: NOW.toISOString(), note: db.purchaseRows[0].reviewNote }, NOW), false, `${how}: not shown as still going through`);
+    assert.equal(logs.some((l) => /connection reset/.test(l)), how === "throws", `${how}: the cause is logged`);
+    const blocked = await refundItem(deps(ub, db), rReq("ota"));
+    assert.ok(!blocked.ok && blocked.code === "needs_admin", how);
+  }
+});
+
+test("several: a split that fails once and then works leaves one row each and no flag", async () => {
+  for (const how of ["false", "throws"] as const) {
+    const alerts: unknown[] = [];
+    const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
+    const tries = failSplits(db, 1, how);
+    const r = await buyItem(deps(ub, db, { flagged: (f) => alerts.push(f) }), many("ota", 3));
+    assert.ok(r.ok, how);
+    assert.equal(tries.n, 2, how);
+    assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.amount, p.needsReview]), [[1, 15_000, false], [1, 15_000, false], [1, 15_000, false]], how);
+    assert.ok(NO_ADMIN(db) && !alerts.length && !db.flags.length, how);
+  }
+});
+
+test("several: the flagged row resolved by an admin counts all three and isn't the member's to refund; removed, it counts none", async () => {
+  for (const outcome of [undefined, "removed"] as const) {
+    const ub = new FakeUb(50_000, STORE, []), db = new FakeDb();
+    failSplits(db, 2);
+    await buyItem(deps(ub, db), many("ota", 3));
+    const a = adminSide(db);
+    const res = await resolveReview(a.admin, { kind: "purchase", requestId: RID, ...(outcome ? { outcome } : {}) });
+    assert.equal(res.status, 200, String(res.body.error));
+    a.sync();
+    assert.equal(buyRoom("ota", a.counted(), [], 0, limited(5), { starts: STARTS, now: NOW }, 10).room, outcome ? 5 : 2, `${outcome}: what the limit has left`);
+    const back = await refundItem(deps(ub, db), rReq("ota"));
+    assert.ok(!back.ok && back.code === "not_refundable", String(outcome));
+    assert.equal(ub.cash, 5_000);
+  }
+});
+
+test("several, held on the site: a flagged purchase is held by nobody until an admin resolves it, then all of it (none when removed)", async () => {
+  const catalog = siteCatalog();
+  for (const outcome of [undefined, "removed"] as const) {
+    const ub = new FakeUb(10_000, [], []), db = new FakeDb();
+    failSplits(db, 2);
+    const r = await buyItem(deps(ub, db, { catalog }), many("c_camp", 4));
+    assert.ok(r.ok);
+    assert.deepEqual(db.purchaseRows.map((p) => [p.qty, p.reviewNote]), [[4, SPLIT_NOTE(4_000, 4, "Camp")]]);
+    const held = async () => siteHeld(await db.sitePurchases(), [], catalog).map((h) => h.qty);
+    assert.deepEqual(await held(), []);
+    const a = adminSide(db);
+    assert.equal((await resolveReview(a.admin, { kind: "purchase", requestId: RID, ...(outcome ? { outcome } : {}) })).status, 200);
+    a.sync();
+    assert.deepEqual(await held(), outcome ? [] : [4], String(outcome));
+  }
 });
 
 test("several, held on the site: one charge, one row each, each held and counted", async () => {
@@ -1776,4 +1865,87 @@ test("a free item with the balance below zero is refused, one or several, as bef
     assert.equal(db.purchaseRows.length, 0);
   }
   assert.ok((await buyItem(deps(new FakeUb(0, [], []), new FakeDb(), { catalog }), many("c_camp", 3))).ok);
+});
+
+test("several: the read after an answered add is tried once more when it fails, and the failure is logged", async () => {
+  // n 1 is the read before the charge, n 2 the first read after the add
+  const down = (from: number, to: number): Fault => (op, n) => (op === "inventory" && n >= from && n <= to ? new UbError(500, "server", "gateway timed out") : undefined);
+  const logs: string[] = [];
+  const ub = new FakeUb(50_000, STORE, [], down(2, 2)), db = new FakeDb();
+  const r = await buyItem(deps(ub, db, { log: (m) => logs.push(m) }), many("ota", 3));
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.equal(ub.counts.get("inventory"), 3);
+  assert.ok(NO_ADMIN(db) && db.purchaseRows.length === 3);
+  assert.ok(logs.some((l) => /couldn't read the inventory after adding/.test(l) && /gateway timed out/.test(l) && l.includes(RID)));
+  // both fail: flagged, nothing given back
+  const both = new FakeUb(50_000, STORE, [], down(2, 9)), flagged = new FakeDb();
+  const no = await buyItem(deps(both, flagged), many("ota", 3));
+  assert.ok(!no.ok && no.code === "unconfirmed");
+  assert.equal(both.counts.get("inventory"), 3, "one more try, no more");
+  assert.match(flagged.flags[0].note, /unreadable after/);
+  assert.equal(both.cash, 5_000);
+  // an add that got no answer is not read twice: it may still be landing
+  const unsure = new FakeUb(50_000, STORE, [], (op, n) => (op === "addItem" ? new UbError(0, "network", "timeout") : down(2, 2)(op, n)));
+  const lost = await buyItem(deps(unsure, new FakeDb()), many("ota", 3));
+  assert.ok(!lost.ok && lost.code === "unconfirmed");
+  assert.equal(unsure.counts.get("inventory"), 2);
+});
+
+test("several: a limit that has no room refuses several with its own code, so the page lets the quantity change", async () => {
+  const ub = new FakeUb(100_000, STORE, []);
+  const some = await buyItem(deps(ub, new FakeDb(), { catalog: limited(2) }), many("ota", 3));
+  assert.ok(!some.ok && some.code === "room" && httpStatus(some.code) === 409);
+  const full = new FakeDb({ purchases: [bought("ota", "2026-11-20T12:00:00Z")] });
+  const none = await buyItem(deps(ub, full, { catalog: limited(1) }), many("ota", 2));
+  assert.ok(!none.ok && none.code === "room");
+  const one = await buyItem(deps(ub, full, { catalog: limited(1) }), many("ota", 1));
+  assert.ok(!one.ok && one.code === "limit", "one is refused as before");
+});
+
+test("several: room over two seasons isn't called \"this season\"", () => {
+  const when = { starts: STARTS, now: new Date("2026-11-15T14:00:00.000Z") }; // season 3's start day: 2 for season 2 and 2 for season 3
+  assert.equal(buyRoom("ota", [], [], 0, limited(2), when, 10).block, "You can buy 4 more (the ota limit is 2 per season).");
+  // what is left is all in one season: said as before
+  assert.equal(buyRoom("ota", [bought("ota", "2026-10-01T12:00:00Z"), bought("ota", "2026-10-02T12:00:00Z")], [], 0, limited(2), when, 10).block, "You can buy 2 more this season (the ota limit is 2 per season).");
+  assert.equal(buyRoom("ota", [], [], 0, limited(2), { starts: STARTS, now: NOW }, 10).block, "You can buy 2 more this season (the ota limit is 2 per season).");
+});
+
+// ---------- the quantity gets from each route to the buy, and into its one notice ----------
+
+/** The buy routes over fakes: what was announced, and the buy itself. */
+function routes() {
+  const ub = new FakeUb(50_000, STORE, []), db = new FakeDb(), notices: PurchaseNotice[] = [], waiting: Promise<unknown>[] = [];
+  const setup = { lg: { id: "league-1", slug: "lg", settings: {} }, cfg: {}, starts: STARTS } as unknown as Setup;
+  const ports: BuyPorts = {
+    who: async () => ({ ok: true, setup, userId: "user-1", discordId: ME }),
+    catalog: async () => ({ ok: true, catalog: DEFAULT_CATALOG, version: 0 }) as unknown as Awaited<ReturnType<BuyPorts["catalog"]>>,
+    deps: () => deps(ub, db),
+    announce: async (n) => { notices.push(n); return true; },
+    after: (work) => { waiting.push(work()); },
+  };
+  return { ub, db, setup, ports, notices, done: () => Promise.all(waiting) };
+}
+
+test("the site's buy and /store buy both pass the quantity on, and post one notice of all of it", async () => {
+  for (const via of ["site", "discord"] as const) {
+    const t = routes();
+    const reply = via === "site"
+      ? await siteBuy("lg", { itemKey: "ota", requestId: RID, price: 15_000, quantity: 3 }, t.ports)
+      : await discordBuy({ setup: t.setup, userId: "user-1", discordId: ME, team: null, players: [] }, "ota", RID, 15_000, 3, t.ports);
+    await t.done();
+    assert.equal(reply.status, 200, `${via}: ${String(reply.body.error)}`);
+    assert.deepEqual([reply.body.qty, reply.body.price, reply.body.balance], [3, 45_000, 5_000], via);
+    assert.deepEqual(t.notices.map((n) => [n.leagueId, n.discordId, n.itemKey, n.qty, n.price]), [["league-1", ME, "ota", 3, 45_000]], via);
+    assert.equal(t.ub.cash, 5_000, via);
+    assert.equal(t.db.purchaseRows.length, 3, via);
+  }
+});
+
+test("a route given no quantity buys one", async () => {
+  const t = routes();
+  const reply = await siteBuy("lg", { itemKey: "ota", requestId: RID, price: 15_000 }, t.ports);
+  await t.done();
+  assert.equal(reply.status, 200);
+  assert.ok(!("qty" in reply.body));
+  assert.deepEqual(t.notices.map((n) => [n.qty, n.price]), [[1, 15_000]]);
 });
