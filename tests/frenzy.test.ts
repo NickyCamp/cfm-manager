@@ -3,6 +3,7 @@
 // save can fail. Fake Discord and league (fixtures/frenzyWorld.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { agentLine, freeAgents, frenzyClosed, frenzyOver, signingText } from "../src/lib/discord/frenzy";
 import type { DraftState } from "../src/lib/draft/state";
 import { removeFrenzy, runFrenzy, startFrenzy } from "../src/lib/discord/frenzyRun";
@@ -984,4 +985,14 @@ test("the sync's route refuses a call the worker didn't sign", async () => {
   } finally {
     if (was === undefined) delete process.env.EA_TOKEN_KEY; else process.env.EA_TOKEN_KEY = was;
   }
+});
+
+test("the worker calls it last after a pull, and on a check with nothing new only when a run left work; a failure only logs", () => {
+  // the worker runs on import, so its source is read
+  const worker = readFileSync("worker/sync-all.ts", "utf8").replace(/\r\n/g, "\n");
+  assert.match(worker, /if \(built\) await refreshDraft\(lg, log, clock\);\n  if \(built\) await refreshFrenzy\(lg, log, clock\);[^\n]*\n  return finish/);
+  assert.match(worker, /await refreshFrenzy\(lg, log, clock, true\);[^\n]*\n    return finish\("unchanged"/);
+  const call = worker.slice(worker.indexOf("async function refreshFrenzy"), worker.indexOf("async function refreshGameChannels"));
+  assert.match(call, /try \{\n    const st = lg\.settings\?\.frenzy;\n    if \(!st \|\| st\.closed \|\| \(onlyLeft && !st\.more\)/);
+  assert.match(call, /\} catch \(e\) \{\n    log\(/);
 });
