@@ -26,15 +26,24 @@ function lastSeason(n: number, per: Record<string, number>, t = 1): PrevPlayer {
 const QB_LAST = { pa: 33, pc: 21, py: 300, ptd: 3 };
 const QB_NOW = { pa: 33, pc: 21, py: 200, ptd: 1 };
 
+/** A finished game of team 1 against team 3. */
+const gameAt = (w: number) => game(w + 1, w, 1, 3, { final: true, hs: 21, as: 14 });
+/** A count's chance with widened odds: averaged over the average being lower, as is and higher. */
+const wide = (mu: number, unsure: number, k: number) => [1 - unsure, 1, 1 + unsure].reduce((s, f) => {
+  let term = Math.exp(-mu * f), below = 0;
+  for (let i = 0; i < k; i++) { below += term; term *= (mu * f) / (i + 1); }
+  return s + 1 - below;
+}, 0) / 3;
+
 /** The lines for one player of team 1 after `played` games at `now` each, against a team with no games yet. */
-function linesFor(played: number, prev?: PrevPlayer, o: { pos?: string; now?: Partial<StatLine>; player?: Partial<Player> } = {}) {
+function linesFor(played: number, prev?: PrevPlayer, o: { pos?: string; now?: Partial<StatLine>; each?: (w: number) => Partial<StatLine>; player?: Partial<Player> } = {}) {
   const player = makePlayer(1, 1, o.pos ?? "QB", [], o.player);
-  const past = Array.from({ length: played }, (_, w) => game(w + 1, w, 1, 3, { final: true, hs: 21, as: 14 }));
+  const past = Array.from({ length: played }, (_, w) => gameAt(w));
   const next = game(100, played, 1, 2);
   const d = {
     ...smallLeague(), season: { year: 2028, stage: 1, week: played, title: "Week", secsSinceAdvance: null },
     teams: [1, 2, 3].map((id) => makeTeam(id, `T${id}`, `user${id}`)), players: [player], games: [...past, next],
-    lines: past.map((g) => ({ g: g.id, p: 1, t: 1, ...(o.now ?? QB_NOW) })),
+    lines: past.map((g) => ({ g: g.id, p: 1, t: 1, ...(o.each?.(g.week) ?? o.now ?? QB_NOW) })),
     prevSeason: prev ? { year: 2027, players: { "1": prev } } : undefined,
   } as LeagueData;
   const outs = propMarkets(d, [next], "Week").flatMap((m) => m.outcomes);
@@ -155,6 +164,103 @@ test("rookies are priced as before: the ratings estimate until game 4, then this
   const four = linesFor(4);
   near(four.mean(), 1, "game 4");
   assert.doesNotMatch(four.outs[0].sub!, /ratings estimate/);
+});
+
+test("EA's renumbered team ids are not a team change", () => {
+  // one team, 2^18 apart between last season's summary and today's roster
+  const now = 776732672, before = now + 2 ** 18;
+  const game = (t: number) => {
+    const player = makePlayer(1, now, "QB");
+    const past = Array.from({ length: 8 }, (_, w) => ({ ...gameAt(w), home: now }));
+    const next = { ...gameAt(8), id: 100, home: now, away: 2, final: false };
+    const d = {
+      ...smallLeague(), season: { year: 2028, stage: 1, week: 8, title: "Week", secsSinceAdvance: null },
+      teams: [now, 2, 3].map((id) => makeTeam(id, `T${id}`, `user${id}`)), players: [player], games: [...past, next],
+      lines: past.map((g) => ({ g: g.id, p: 1, t: now, ...QB_NOW })),
+      prevSeason: { year: 2027, players: { "1": lastSeason(16, QB_LAST, t) } },
+    } as LeagueData;
+    const o = propMarkets(d, [next], "Week").flatMap((m) => m.outcomes).find((x) => x.id === "1:ptd:1")!;
+    return -Math.log(1 - o.p);
+  };
+  near(game(now), 2, "same id");
+  near(game(before), 2, "2^18 above");
+  near(game(now - 2 * 2 ** 18), 2, "two renumberings below");
+  near(game(now + 1), (8 + 8 * 0.67 * 3) / (8 + 8 * 0.67), "another team");
+});
+
+// ---------- yards prices ----------
+
+/** Eight 200s and eight 400s: 300 a game, spread about 103. */
+const SWINGY: PrevPlayer = { n: 16, t: 1, s: { pa: 528, py: 4800 }, q: { pa: 17424, py: 1_600_000 } };
+const price = (got: number | undefined, want: number, what: string) => assert.ok(got !== undefined && Math.abs(got - want) < 0.002, `${what} got ${got}, want ${want}`);
+
+test("yards: a full last season sets the price and the spread in Week 1", () => {
+  const l = linesFor(0, SWINGY);
+  price(l.chance("py:250"), 0.687, "250+");
+  price(l.chance("py:300"), 0.502, "300+");
+  price(l.chance("py:350"), 0.317, "350+");
+});
+
+test("yards: after 8 games at 200 the average and the spread are half last season's", () => {
+  const l = linesFor(8, SWINGY, { now: { pa: 33, py: 200 } });
+  price(l.chance("py:250"), 0.503, "250+");
+  price(l.chance("py:300"), 0.256, "300+");
+});
+
+test("yards: this season's own game-to-game spread counts too", () => {
+  // 150, 250, 150, 250: average 266.7, spread about 90
+  const l = linesFor(4, SWINGY, { each: (w) => ({ pa: 33, py: w % 2 ? 250 : 150 }) });
+  price(l.chance("py:250"), 0.576, "250+");
+  price(l.chance("py:300"), 0.358, "300+");
+});
+
+test("yards: with a backup season dropped, the spread is this season's sample spread", () => {
+  // 200, 300, 200, 300 and no prior: sum of squares over 3, not 4
+  const l = linesFor(4, lastSeason(16, { pa: 6, py: 50 }), { each: (w) => ({ pa: 33, py: w % 2 ? 300 : 200 }) });
+  price(l.chance("py:250"), 0.503, "250+");
+  price(l.chance("py:300"), 0.246, "300+");
+});
+
+// ---------- filling in for a suspended quarterback ----------
+
+test("a quarterback filling in for a suspended starter is priced from the ratings estimate, whatever his last season was", () => {
+  const fill = (prev: PrevPlayer) => {
+    const starter = makePlayer(1, 1, "QB", [], { ovr: 90 }), backup = makePlayer(2, 1, "QB", [], { ovr: 70 });
+    const past = [gameAt(0), gameAt(1)], next = { ...gameAt(2), id: 100, away: 2, final: false };
+    const d = {
+      ...smallLeague(), season: { year: 2028, stage: 1, week: 2, title: "Week", secsSinceAdvance: null },
+      teams: [1, 2, 3].map((id) => makeTeam(id, `T${id}`, `user${id}`)), players: [starter, backup], games: [...past, next],
+      lines: past.flatMap((g) => [{ g: g.id, p: 1, t: 1, ...QB_NOW }, { g: g.id, p: 2, t: 1, pa: 5, py: 40, ptd: 1 }]),
+      prevSeason: { year: 2027, players: { "2": prev } }, suspended: { "2": [1] },
+    } as LeagueData;
+    return propMarkets(d, [next], "Week").flatMap((m) => m.outcomes).filter((x) => x.player === 2);
+  };
+  const mopUp = fill(lastSeason(16, { pa: 6, py: 50, ptd: 0.5 })), full = fill(lastSeason(16, QB_LAST));
+  for (const outs of [mopUp, full]) {
+    assert.match(outs[0].sub!, /starting for suspended Player No1 · no 2027 stats: ratings estimate/);
+    assert.ok(!outs.some((x) => /^2:p[ac]:/.test(x.id)), "no attempts or completions");
+    // 1.6 TD at 80 OVR, x0.75 at 70, x0.76 for the passing game without its starter
+    near(outs.find((x) => x.id === "2:ptd:2")!.p, wide(1.6 * 0.75 * 0.76, 0.3, 2), "2+ TD");
+  }
+  assert.deepEqual(mopUp.map((x) => [x.id, x.p]), full.map((x) => [x.id, x.p]));
+});
+
+// ---------- weight below the cap ----------
+
+test("a backup season counts a quarter of its games, at most 3, less after a team change, never under .75", () => {
+  // what the "2+ TD" line says after 2 games at 1 TD, with last season at 1.5 TD counted as w games
+  const want = (w: number) => wide((2 * 1 + w * 1.5) / (2 + w), (0.3 * w) / (2 + w), 2);
+  const at = (n: number, t = 1) => linesFor(2, lastSeason(n, { pa: 6, ptd: 1.5 }, t), { now: { pa: 33, ptd: 1 } }).chance("ptd:2")!;
+  near(at(8), want(2), "8 games");
+  near(at(16), want(3), "16 games");
+  near(at(16, 9), want(3 * 0.67), "changed teams");
+  near(at(2), want(0.75), "2 games");
+});
+
+test("one game last season is no last season, and a thin one that changed teams still counts .75", () => {
+  assert.match(linesFor(0, lastSeason(1, QB_LAST)).outs[0].sub!, /no 2027 stats: ratings estimate/);
+  // 2 games x 0.67 is under the floor
+  near(linesFor(4, lastSeason(2, QB_LAST, 9)).mean(), (4 + 0.75 * 3) / 4.75, "2 games, new team");
 });
 
 // ---------- preseason ----------

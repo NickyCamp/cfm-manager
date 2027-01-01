@@ -22,6 +22,7 @@
 // (yards, TDs, INTs, sacks; no attempts/completions/carries/catches), priced with wider odds, and
 // the harder-to-reach rungs (about 15–45%) rather than coin flips.
 
+import { shifted } from "./lineTeams";
 import { calibrateP } from "./propCal";
 import type { Game, LeagueData, Player, StatLine } from "./types";
 import type { Market, Outcome } from "./marketTypes";
@@ -149,7 +150,7 @@ function priorFor(p: Player, k: Key, prev: PrevPlayer | undefined, scale: (p: Pl
     const varr = Math.max(0, (q - n * mean * mean) / Math.max(1, n - 1));
     // a 16-game season counts as 8 games of evidence (a backup's as 3); less if he played fewer or changed teams
     const backup = backupSeason(prev, p.pos);
-    const w = (backup ? Math.min(3, n / 4) : Math.min(PREV_MAX_W, n / 2)) * (prev.t && prev.t !== p.team ? 0.67 : 1);
+    const w = (backup ? Math.min(3, n / 4) : Math.min(PREV_MAX_W, n / 2)) * (prev.t && prev.t !== p.team && !shifted(prev.t, p.team) ? 0.67 : 1);
     return { mean, sd: Math.sqrt(varr) || 0.4 * mean, w: Math.max(0.75, w), basis: "prev", n, backup };
   }
   const mean = ratingsBase(p, k) * scale(p, k);
@@ -316,7 +317,7 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
         key: `props-${g.id}-${grp}`, gameId: g.id, cat: "props", title: `${a.name} at ${h.name}: ${titles[grp]}`, subtitle: `${label} · player props, each line its own yes/no`,
         kind: "independent", settled: g.final && statsIn, status: g.final ? (statsIn ? "Settled" : "Final: waiting for the box score to settle") : "Open until kickoff",
         ...(g.final && !statsIn ? { closed: true } : {}),
-        rules: `Each line settles on the player's stats in this game's box score (${a.city} ${a.name} at ${h.city} ${h.name}). If he has no stat line in the game, Yes loses. Trading stops at the kickoff time set for the game, or as soon as EA reports it played (checked live on every trade). Chances come from his per-game averages in earlier games this season, nudged toward what the opponent allows; yards, attempts and catches use his own game-to-game spread, TDs, INTs and sacks a Poisson count. Last season's per-game averages count too, all season, as up to ${PREV_MAX_W} games' worth (less if he played fewer games or changed teams). A backup's last season (under 16 pass attempts a game for a QB, 7 carries for a HB, 2 catches for a WR or TE) counts only until he has ${EARLY} games this season. A player without a full last season (${FULL_PREV}+ games, and not a backup's) gets only the broader, harder-to-reach lines, with wider odds, until he has ${EARLY} games this season; with no last-season stats those start from his position and OVR. Prices then move with members' bets.`,
+        rules: `Each line settles on the player's stats in this game's box score (${a.city} ${a.name} at ${h.city} ${h.name}). If he has no stat line in the game, Yes loses. Trading stops at the kickoff time set for the game, or as soon as EA reports it played (checked live on every trade). Chances come from his per-game averages in earlier games this season, nudged toward what the opponent allows; yards, attempts and catches use his own game-to-game spread, TDs, INTs and sacks a Poisson count. Last season's per-game averages count too, all season, as up to ${PREV_MAX_W} games' worth (less if he played fewer games or changed teams). A backup's last season (under 16 pass attempts a game for a QB, 7 carries for a HB/FB, 2 catches for a WR or TE) counts only until he has ${EARLY} games this season. A player without a full last season (${FULL_PREV}+ games, and not a backup's) gets only the broader, harder-to-reach lines, with wider odds, until he has ${EARLY} games this season; with no last-season stats those start from his position and OVR. A QB or HB/FB filling in for a suspended player is priced from that ratings estimate, not from last season. Prices then move with members' bets.`,
         outcomes: outs,
       });
     }
