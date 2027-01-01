@@ -42,7 +42,7 @@ export async function loadManagers(leagueId: string, slug: string, deps: Manager
   // (marked by the tracker's own key for them) isn't one
   const { teamUserKey, userRunTeam } = await import("@/lib/discord/activity");
   const left = new Set(st?.leftLeague?.[String(data.season.year)] ?? []);
-  const teams = data.teams.filter((t) => t.user && userRunTeam(st, data, t) && !(st && left.has(teamUserKey(st, data, t))));
+  const teams = data.teams.filter((t) => userRunTeam(st, data, t) && !(st && left.has(teamUserKey(st, data, t))));
   const managers = currentManagers(teams, members, st ?? {}, data.season.year);
   // no user on any team is a bad read, not a league where everyone has redeemed
   if (!managers.length) throw new Error("the league data shows no user on any team");

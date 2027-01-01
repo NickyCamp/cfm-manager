@@ -435,3 +435,17 @@ test("event page: league data with no user on any team shows the error, not that
   assert.ok(page.state === "ready" && page.row.status && "error" in page.row.status);
   assert.doesNotMatch(pageOf(page.row), /has redeemed\.|Every team/);
 });
+
+test("event page: with only unmatched teams left it lists them, and doesn't say every manager has redeemed", async (t: TestContext) => {
+  const w = managedWorld();
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[1], id: uuid(310), discord_user_id: "d3" });
+  w.db.users[1].app_metadata = { discord_id: "d3" };
+  await signIn(t, w, "owner");
+  const page = await loadAdminEvent(w.slug, LIVE);
+  assert.ok(page.state === "ready" && page.row.status && !("error" in page.row.status));
+  assert.deepEqual([page.row.status.redeemed, page.row.status.notRedeemed.length, page.row.status.unmatched.length], [2, 0, 2]);
+  const html = pageOf(page.row);
+  assert.match(html, />0 have not</);
+  assert.match(html, /<td>user4<\/td><td>Not matched<\/td>/);
+  assert.doesNotMatch(html, /Every team/);
+});

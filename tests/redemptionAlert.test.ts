@@ -579,6 +579,35 @@ for (const [how, answer] of [["404", () => json({ message: "Unknown Member" }, 4
   });
 }
 
+test("a member who never answers is given up on, and the message still posts", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  w.discord.on = (method, path) => (method === "GET" && path.includes("/members/") ? "hang" : undefined);
+  const reply = await w.run({ roleMs: 20 });
+  assert.ok(w.bodies()[1].content.includes(roleTag("PIT")));
+  assert.match(reply, /the roles of 1 pick holder,/);
+});
+
+test("once every open team is settled nobody else is looked up", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  holdsRoles(w, "PIT");
+  w.db.tables.redemptions.push({ ...w.db.tables.redemptions[0], id: uuid(304), discord_user_id: "300000000000009999" });
+  await w.run();
+  assert.deepEqual(lookups(w), [D3]);
+});
+
+test("a holder who couldn't be read isn't reported once another holder has settled the team", async () => {
+  const w = unmatchedWorld();
+  giveRoles(w, "PIT");
+  w.db.tables.redemptions.splice(1, 0, { ...w.db.tables.redemptions[0], id: uuid(300), discord_user_id: "300000000000009999" });
+  w.discord.on = (method, path) => (method !== "GET" || !path.includes("/members/") ? undefined
+    : path.endsWith(`/members/${D3}`) ? json({ roles: [ROLE.PIT.id] }) : json({ message: "Unknown Member" }, 404));
+  const reply = await w.run();
+  assert.deepEqual(lookups(w), ["300000000000009999", D3]);
+  assert.doesNotMatch(reply, /Couldn't check the roles/);
+});
+
 /** 60 pick holders who are nobody's manager, and PIT open. */
 function crowdOfOthers() {
   const w = unmatchedWorld();
