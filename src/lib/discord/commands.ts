@@ -515,6 +515,15 @@ export const COMMANDS = [
     ],
   },
   {
+    // /redeemalert (Nick, 2026-12-31): posts and tags only, in #redemption-log (redeemAlert.ts).
+    name: "redeemalert",
+    description: "Admins: tag who hasn't redeemed, and who still has unused redeemed items",
+    ...SERVER_ONLY,
+    options: [
+      { type: STRING, name: "event", description: "A published redemption event", required: true, autocomplete: true },
+    ],
+  },
+  {
     // Wheel redemptions (Nick, 2026-12-29): the wheel is spun outside the bot; these record what came of it (wheelCommands.ts).
     name: "wheelassign",
     description: "Admins: give a member the wheel reward their roll landed on",

@@ -621,6 +621,10 @@ export function userRunTeam(st: ActivityState | null | undefined, d: LeagueData,
   return !(cpuNowOf(st, d, t, w) || (!t.user && !named));
 }
 
+/** The key the tracker knows a team's current user by (the account, or `name:` for a renamed or changed one): what the Activity tab's
+ *  "Left the league" marks are saved under. */
+export const teamUserKey = (st: ActivityState, d: LeagueData, t: Team): string => personOf(st, d, t.id, t.user || "", wkOf(d.season.stage, d.season.week)).key;
+
 /** The name the activity season chart shows for a team's current user (its Users-list rename included), or null when that chart
  *  shows the team as a CPU or there is no activity state. Used by the store tracker so both charts call a person the same thing. Never throws. */
 export function teamUserName(st: ActivityState | null | undefined, d: LeagueData, t: Team): string | null {

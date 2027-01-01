@@ -89,6 +89,7 @@ import { realEnv as storeEnv, storeAutocomplete, storeCmd } from "./storeCommand
 import { redemptionChannelsCmd } from "./redemptionChannels";
 import { isWheelCommand, wheelChoices, wheelCmd } from "./wheelCommands";
 import { redemptionEventChoices, redemptionUpdateCmd } from "./redemptionCommands";
+import { alertEventChoices, redeemAlertCmd } from "./redeemAlert";
 import { realEnv as redeemEnv, redeemAutocomplete, redeemCmd } from "./redeemCommands";
 import { freeMissCmd } from "./freeMiss";
 import { tradeChannelsCmd } from "./tradeChannels";
@@ -595,6 +596,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (i.data?.name === "redeem") return redeemAutocomplete(asked, lg.slug, redeemEnv(""), found.via);
   // /redemptionupdate's event box: admins in the league's own server only (it names drafts)
   if (i.data?.name === "redemptionupdate") return found.via === "server" ? redemptionEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
+  // /redeemalert's event box: published events, for admins in the league's own server
+  if (i.data?.name === "redeemalert") return found.via === "server" ? alertEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
   // the wheel commands' boxes: posted wheels and their rewards, for admins in the league's own server
   if (isWheelCommand(i.data?.name)) return found.via === "server" ? wheelChoices(lg.id, asked) : [];
   // /set's and /cpugame's game box: answer from the saved game channels, not the (slow to load) league data.
@@ -972,6 +975,11 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const ev = opt(i, "event");
       return reply(await redemptionUpdateCmd(lg.id, { eventId: ev ? String(ev) : undefined, by: userId(i), redraw: opt(i, "redraw") === true }));
+    }
+    case "redeemalert": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
+      return reply(await redeemAlertCmd(lg.id, String(opt(i, "event") ?? "")));
     }
     case "auditchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

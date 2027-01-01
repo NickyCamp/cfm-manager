@@ -20,15 +20,17 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import { afterResponse, ownRoster } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
 import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
-import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, loadStackableUses, loadUnlocks, redemptionDb, redemptionPostDb, type PostDb } from "./db";
+import { grantQueueDb, grantUseDb, loadEvents, loadEventsUses, loadMemberGrantUses, loadRedemptions, loadStackableUses, loadUnlocks, redemptionDb, redemptionPostDb, type PostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault, inventoryOrNull } from "./inventoryDb";
 import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
-import type { EventPosts, RedemptionEvent } from "./types";
+import type { EventPosts, Redemption, RedemptionEvent } from "./types";
 import { seasonNow } from "./seasonNow";
+import { loadManagers, within } from "./managers";
+import { redemptionStatus, type UseBy } from "./status";
 import { seasonOk } from "./wheel";
 import { createWheel, postWheel, updateWheel } from "./wheelActions";
 import { wheelDb } from "./wheelDb";
@@ -438,7 +440,12 @@ export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | 
 // ---------- the admin pages ----------
 
 export type AdminPick = { id: string; member: string; option: string; redeemedAt: string; status: "active" | "cancelled" };
-export type AdminEvent = { event: RedemptionEvent; phase: EventPhase; locked: boolean; picks: AdminPick[] };
+/** A live event's managers by whether they have redeemed, and the items members can still use (status.ts). `redeemed` + `notRedeemed` +
+ *  `unmatched` is every manager; `others`: picks of people who aren't one. */
+export type AdminStatus =
+  | { redeemed: number; others: number; notRedeemed: { teams: string; user: string; linked: boolean }[]; unmatched: { teams: string; user: string }[]; unused: { member: string; item: string; left: number; useBy: UseBy }[] }
+  | { error: string };
+export type AdminEvent = { event: RedemptionEvent; phase: EventPhase; locked: boolean; picks: AdminPick[]; /** Published events only. */ status?: AdminStatus };
 /** What an option can grant, from the redemption inventory. */
 export type AdminItem = GrantChoice & { description?: string };
 /** Why an admin page shows nothing. */
@@ -501,7 +508,26 @@ export function loadAdminRedemptions(slug: string): Promise<AdminRedemptions> {
   });
 }
 
-/** One event's status page: the event (draft or live), who redeemed, and what its editor offers. */
+/** Never throws: the rest of the event's page doesn't depend on it. */
+async function adminStatus(leagueId: string, slug: string, event: RedemptionEvent, picks: readonly Redemption[], names: ReadonlyMap<string, string>): Promise<AdminStatus> {
+  try {
+    // the unlocks again, strictly: the page's own read of the picks counts an unreadable table as none, which would leave unlocked items out
+    const [uses, people, unlocks] = await within(15_000, "reading the league", Promise.all([loadEventsUses(leagueId, [event.id]), loadManagers(leagueId, slug), loadUnlocks(leagueId, undefined, true)]));
+    const status = redemptionStatus(event, picks.map((p) => ({ ...p, unlocked: unlocks.get(p.id) })), uses.get(event.id) ?? [], people.managers, new Date(), people.season);
+    const row = (m: (typeof people.managers)[number]) => ({ teams: m.teams.map((t) => t.name).join(", "), user: m.user });
+    return {
+      redeemed: status.done.length, others: status.others.length,
+      notRedeemed: status.notRedeemed.map((m) => ({ ...row(m), linked: m.discordId != null })),
+      unmatched: status.unmatched.map(row),
+      unused: status.unused.flatMap((h) => h.items.map((i) => ({ member: names.get(h.discordUserId) ?? h.discordUserId, item: i.label, left: i.left, useBy: i.useBy }))),
+    };
+  } catch (e) {
+    console.error(`redemptions: the event page couldn't list who hasn't redeemed: ${(e as Error).message}`);
+    return { error: "Couldn't check who hasn't redeemed or what's unused just now. Reload in a minute." };
+  }
+}
+
+/** One event's status page: the event (draft or live), who redeemed and who hasn't, and what its editor offers. */
 export function loadAdminEvent(slug: string, eventId: string): Promise<AdminEventPage> {
   return adminPage(slug, async (leagueId) => {
     // a wheel is not a Special event: this page would offer it an event's editor and buttons
@@ -509,11 +535,12 @@ export function loadAdminEvent(slug: string, eventId: string): Promise<AdminEven
     if (!event) return { state: "missing" as const };
     const own = (await loadRedemptions(leagueId)).filter((p) => p.eventId === event.id);
     const names = await namesFor([...new Set(own.map((p) => p.discordUserId))], own.length ? await storedNames(slug) : {});
+    const status = isPublished(event) ? await adminStatus(leagueId, slug, event, own, names) : undefined;
     return {
       state: "ready" as const,
       items: editorItems(await inventoryOrDefault(leagueId)),
       row: {
-        event, phase: eventPhase(event, new Date()), locked: isLocked(own),
+        event, phase: eventPhase(event, new Date()), locked: isLocked(own), ...(status ? { status } : {}),
         picks: own.map((p) => ({ id: p.id, member: names.get(p.discordUserId) ?? p.discordUserId, option: event.options.find((o) => o.id === p.optionId)?.label ?? "?", redeemedAt: p.redeemedAt, status: p.status })),
       },
     };
