@@ -1,7 +1,7 @@
 import { teamLogo } from "./logos";
 // Turns a Player into the props for his trading card.
 import type { PlayerCardProps } from "@/components/league/CardFront";
-import { cardStats, seasonCardStats } from "./cardStats";
+import { cardStats, seasonCardStats, seasonStatChoices } from "./cardStats";
 import { seasonTotals } from "./derive";
 import { cardArt } from "./cardArt";
 import { isCutoutUrl } from "./headshots";
@@ -37,11 +37,14 @@ function leagueTotals(d: LeagueData) {
   return t;
 }
 
-/** The card back's season stats and contract, for cards that can be flipped. */
-export function cardBackProps(d: LeagueData, p: Player): Pick<PlayerCardProps, "season" | "deal"> {
+/** The card back's season stats and contract, for cards that can be flipped. Also every rating and season stat the
+ *  card's editor could pick instead of the defaults. */
+export function cardBackProps(d: LeagueData, p: Player): Pick<PlayerCardProps, "season" | "deal" | "ratings"> {
   const c = p.contract;
+  const { all, posOf } = leagueTotals(d);
   return {
-    season: { year: d.season.year, items: seasonCardStats(p, leagueTotals(d).all, leagueTotals(d).posOf) },
+    ratings: p.ratings,
+    season: { year: d.season.year, items: seasonCardStats(p, all, posOf), choices: seasonStatChoices(p, all, posOf) },
     deal: p.team && c.length ? { capHit: c.capHit, yearsLeft: c.yearsLeft, length: c.length, total: c.salary + c.bonus } : null,
   };
 }

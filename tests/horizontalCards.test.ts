@@ -20,6 +20,7 @@ import { packPicture, sources } from "../src/lib/discord/pictures";
 import { PUT as saveLayout } from "../src/app/api/leagues/[slug]/card-art/[playerId]/layout/route";
 import { POST as addFrame } from "../src/app/api/leagues/[slug]/card-art/[playerId]/frame/route";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
+import { RATING_KEYS } from "../src/lib/league/ratings";
 import { getLeagueData } from "../src/lib/league/load";
 import type { LeagueData, Player } from "../src/lib/league/types";
 import { discordWorld, type Row } from "./fixtures/discordWorld";
@@ -356,7 +357,7 @@ function pixels(png: Buffer) {
  *  as tall with the college line moved up under what's above it, so nothing is squeezed or cut; the college line is then
  *  found by drawing it with and without text. */
 async function backHeight(p: PlayerCardProps) {
-  const W = 840, { height: H } = cardSize(W, true), fonts = await cardFonts();
+  const isWide = !!p.layout?.horizontal, W = isWide ? 840 : 600, { height: H } = cardSize(W, isWide), fonts = await cardFonts();
   const draw = async (college: string) => {
     const root = cardBackNode({ ...p, college, draft: college }, W) as El;
     const inner = React.Children.toArray(root.props.children)[0] as El;
@@ -385,5 +386,27 @@ test("Discord's horizontal back fits inside every border, header and body", asyn
     const { need, room } = await backHeight(wr(wide(b)));
     assert.ok(need > room / 2, `measured something (${need} of ${room})`);
     assert.ok(need <= room, `${b.stockFrame ?? (b.frame === false ? "no frame" : "built-in")} at ${b.frameInset ?? 3.4}: needs ${need}px, has ${room}px`);
+  }
+});
+
+test("the longest backs fit: fifteen picked ratings horizontal, and a tall back inside a deep border", async () => {
+  await xfGems();
+  const ratings = RATING_KEYS.map(() => 99);
+  const abilities = ["Inside Deadeye", "Sideline Deadeye", "Gunslinger", "Protected", "Fearless", "Gambit"].map((title) => ({ title, tier: "Gold" }));
+  const season = { year: 2027, items: ["GP", "Pass yds", "TD", "INT"].map((label) => ({ label, value: "1,342", rank: "T-39th" })) };
+  const full = (layout: CardLayout, stats = RATING_KEYS.slice(0, 12)) =>
+    // the gold border (dev 2) is a little deeper than the ruby one: the tighter fit
+    card({ dev: 2, layout, ratings, abilities, season, stats: stats.map(stat), ...(layout.stockFrame ? { frameArt: ART } : {}) });
+  const amber = { stockFrame: "golden-amber", frameInset: 10 };
+  const picks = RATING_KEYS.slice(0, 15) as CardLayout["backRatings"];
+  const cases: [string, PlayerCardProps][] = [
+    ["horizontal, 15 picks", full(wide({ backRatings: picks }))],
+    ["horizontal, 15 picks, deep border", full(wide({ backRatings: picks, ...amber }))],
+    ["horizontal, twelve by default, one line of abilities", { ...full(wide()), abilities: abilities.slice(0, 2) }],
+    ["tall, twelve by default, deep border", full({ ...DEFAULT_LAYOUT, ...amber })],
+  ];
+  for (const [name, p] of cases) {
+    const { need, room } = await backHeight(p);
+    assert.ok(need > room / 2 && need <= room, `${name}: needs ${need}px, has ${room}px`);
   }
 });

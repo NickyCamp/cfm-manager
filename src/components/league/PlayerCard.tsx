@@ -5,10 +5,13 @@ import { CARD_TIER, CardBackInner, CardFrontInner, type PlayerCardProps } from "
 import { layoutClasses, layoutStyle } from "@/lib/league/cardLayout";
 export type { PlayerCardProps };
 
-/** Football-card style player card: foil by dev trait, tilts with the pointer, tap to flip. */
-export function PlayerCard(p: PlayerCardProps) {
+/** Football-card style player card: foil by dev trait, tilts with the pointer, tap to flip.
+ *  showBack: turns the card to its back whenever the number changes (the card builder, while the back is edited). */
+export function PlayerCard({ showBack = 0, ...p }: PlayerCardProps & { showBack?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [flipped, setFlipped] = useState(false);
+  const [seen, setSeen] = useState(showBack);
+  if (showBack !== seen) { setSeen(showBack); setFlipped(true); }
   const down = useRef<{ x: number; y: number } | null>(null);
 
   const set = (k: string, v: string) => ref.current?.style.setProperty(k, v);
