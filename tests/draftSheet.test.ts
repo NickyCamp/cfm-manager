@@ -2,15 +2,20 @@
 // once the class is in, and what shows when things can't be read. Made-up league (fixtures/draftWorld.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftChannelsCmd, saveDraftOrder, setDraftDate } from "../src/lib/discord/draft";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DraftNight } from "../src/components/league/DraftSheet";
+import { draftChannelsCmd, saveDraftOrder, saveDraftSettings, setDraftDate } from "../src/lib/discord/draft";
 import { runDraft } from "../src/lib/discord/draftRun";
 import { buildBoard } from "../src/lib/draft/board";
 import { holdings } from "../src/lib/draft/holdings";
 import { loadDraftPicks } from "../src/lib/draft/holdingsLoad";
-import { draftNight, draftSheet, movedSince, sheetHoldings, type Sheet } from "../src/lib/draft/sheet";
+import { draftNight, draftSheet, movedSince, savedClocks, sheetHoldings, type Sheet } from "../src/lib/draft/sheet";
 import { pickId, type PickLedger } from "../src/lib/league/picks";
+import { settingsOnNewTeamIds } from "../worker/renumber";
 import { arrive, drafted, DRAFT_AT, draftWorld, START_NOW, type World } from "./fixtures/draftWorld";
 
+(globalThis as { React?: unknown }).React = React;
 // quiet: the code logs each failure it rides over
 console.error = () => {};
 
@@ -29,10 +34,10 @@ async function ready() {
 }
 const draftsync = (w: World) => runDraft("test", { from: "draftsync" }, w.deps);
 /** Saves the order the admin tab would: the board's owners with `owners`, and typed numbers. */
-async function save(w: World, owners: Record<string, number> = {}, numbers?: Record<string, number>) {
+async function save(w: World, owners: Record<string, number> = {}, numbers?: Record<string, number>, fixed?: string[]) {
   const b = buildBoard(w.data, { year: 2029, ledger: ledger(w), state: w.state(), activity: null });
   const all = { ...Object.fromEntries(b.rounds.flat().map((r) => [r.key, r.owner.id])), ...owners };
-  const r = await saveDraftOrder("test", { year: 2029, seenAt: w.state().verified?.at ?? "", owners: all, skips: {}, ...(numbers ? { numbers } : {}) }, { id: "a", name: "A" }, w.deps);
+  const r = await saveDraftOrder("test", { year: 2029, seenAt: w.state().verified?.at ?? "", owners: all, skips: {}, ...(numbers ? { numbers } : {}), ...(fixed ? { fixed } : {}) }, { id: "a", name: "A" }, w.deps);
   assert.equal(r.ok, true, r.message);
 }
 /** The estimated order of round 1, as team ids. */
@@ -232,4 +237,91 @@ test("an empty pick takes the number Madden gave to nobody, never one it gave to
   const first = sheetOf(w).rounds[0];
   assert.deepEqual(first.filter((p) => p.orig.id === order[0] || p.orig.id === order[1]).map((p) => [p.orig.id, p.pick, p.player?.id ?? null]),
     [[order[1], 1, null], [order[0], 2, 5102]]);
+});
+
+const playerAt = (s: Sheet, orig: number) => [row(s, 1, orig).pick, row(s, 1, orig).player?.id];
+
+test("a rookie now on another team (traded, or cut and re-signed) stays with the pick that took him", async () => {
+  const w = await ready();
+  classInOrder(w);
+  const order = firstRound(w);
+  w.data.players.find((p) => p.id === 5103)!.team = order[9]; // its team took the tenth pick
+  const s = sheetOf(w);
+  assert.deepEqual([playerAt(s, order[2]), playerAt(s, order[9])], [[3, 5103], [10, 5110]]);
+  assert.equal(row(s, 1, order[2]).owner.id, order[2]);
+  assert.equal(sheetHoldings(w.data, s).get(order[9])!.find((p) => p.round === 1)!.pick, 10);
+});
+
+test("a pick trade nobody logged doesn't move the other team's own pick", async () => {
+  const w = await ready();
+  const order = firstRound(w);
+  classInOrder(w, { 3: order[9] }); // the tenth pick's team made the third as well
+  const s = sheetOf(w);
+  assert.deepEqual([playerAt(s, order[2]), playerAt(s, order[9])], [[3, 5103], [10, 5110]]);
+});
+
+test("rookies with no team's pick to go to keep their own place before another is put there", async () => {
+  const w = await ready();
+  const order = firstRound(w);
+  // the first two teams the other way round from the estimate, then two free agents at 3 and 4
+  classInOrder(w, { 1: order[1], 2: order[2] });
+  for (const id of [5103, 5104]) w.data.players.find((p) => p.id === id)!.team = 0;
+  const s = sheetOf(w);
+  assert.deepEqual([playerAt(s, order[3]), playerAt(s, order[0])], [[4, 5104], [3, 5103]]);
+});
+
+test("after /draftsync the finished board still goes by the saved order, its No trade fix and its numbers", async () => {
+  const w = await ready();
+  await setDraftDate("test", "4/20", "8pm", w.deps);
+  trade(w, 1, 9, 1);
+  const order = firstRound(w).filter((t) => t !== 9);
+  // "No trade": 9 keeps its own pick, whatever the tracker says; 10's goes to 3; two numbers read off Madden
+  await save(w, { "1-9": 9, "1-10": 3 }, { [`1-${order[0]}`]: 2, [`1-${order[1]}`]: 1 }, ["1-9"]);
+  classInOrder(w);
+  w.now = Date.parse(DRAFT_AT) + 3_600_000;
+  const before = shape(sheetOf(w).rounds);
+  await draftsync(w);
+  assert.equal(w.state().verified, undefined);
+  const s = sheetOf(w);
+  assert.deepEqual([row(s, 1, 9).owner.id, row(s, 1, 10).owner.id], [9, 3]);
+  assert.deepEqual(shape(s.rounds), before);
+  // traded for each other since: the numbers still say who was taken where
+  const [a, b] = [row(s, 1, order[0]).player!, row(s, 1, order[1]).player!];
+  [a.team, b.team] = [b.team, a.team];
+  assert.deepEqual([row(sheetOf(w), 1, order[0]).player!.id, row(sheetOf(w), 1, order[1]).player!.id], [a.id, b.id]);
+  // and it draws with the tracker unread
+  assert.equal(row(draftSheet(w.data, { year: 2029, ledger: null, state: w.state(), cls: nightOf(w).cls })!, 1, 10).owner.id, 3);
+
+  // EA renumbers the teams: the kept order moves with them
+  const moved = settingsOnNewTeamIds(w.lg.settings, new Map([[3, 103], [10, 110]]))!.draft as ReturnType<World["state"]>;
+  assert.equal(moved.last!.order!.owners["1-110"], 103);
+  assert.deepEqual(Object.keys(moved.last!.order!.numbers!).length, 2);
+});
+
+test("a draft with no saved order keeps none, and another year's isn't used", async () => {
+  const w = await ready();
+  await save(w, { "1-9": 3 });
+  w.state().verified!.year = 2028; // an order left from an earlier draft
+  classInOrder(w);
+  await draftsync(w);
+  assert.equal(w.state().last?.year, 2029);
+  assert.equal(w.state().last?.order, undefined);
+  const old = { last: { year: 2028, teams: 0, at: "", order: { owners: { "1-9": 3 } } } };
+  assert.equal(row(draftSheet(w.data, { year: 2029, ledger: ledger(w), state: old, cls: [] })!, 1, 9).owner.id, 9);
+});
+
+const nightText = (state: ReturnType<World["state"]> | null) => renderToStaticMarkup(React.createElement(DraftNight, { phase: "upcoming", at: null, times: savedClocks(state), unread: !state }));
+
+test("pick clocks show only once an admin has saved them", async () => {
+  const w = await ready();
+  assert.equal(savedClocks(w.state()), null);
+  assert.equal(savedClocks({ opts: { attend: false } }), null);
+  assert.match(nightText(w.state()), /Pick clocks not set yet/);
+  assert.doesNotMatch(nightText(w.state()), /2:00|Round 1/);
+  await saveDraftSettings("test", { times: [120, 90, 90, 60, 60, 0, 0] }, w.deps);
+  assert.deepEqual(savedClocks(w.state()), [120, 90, 90, 60, 60, 0, 0]);
+  assert.match(nightText(w.state()), /Round 1<\/dt><dd>2:00.*Simmed/);
+  assert.doesNotMatch(nightText(w.state()), /Pick clocks not set/);
+  assert.match(nightText(null), /read the draft date right now/);
+  assert.doesNotMatch(nightText(null), /Pick clocks|Date not set/);
 });

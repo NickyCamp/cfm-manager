@@ -6,22 +6,26 @@ import type { Team } from "@/lib/league/types";
 import type { Night, Sheet } from "@/lib/draft/sheet";
 import { clockText, whenET } from "@/lib/draft/state";
 
-/** `at`, `times`: from the draft settings; null when they couldn't be read. */
-export function DraftNight({ phase, at, times }: { phase: Night["phase"]; at: string | null; times: number[] | null }) {
+/** `at`, `times`: from the draft settings (`times` null: none saved). `unread`: the settings couldn't be read. */
+export function DraftNight({ phase, at, times, unread }: { phase: Night["phase"]; at: string | null; times: number[] | null; unread: boolean }) {
   const finished = phase === "finished";
   return (
     <section className="panel">
       <h3>Draft night</h3>
-      {!times ? <p className="muted" role="status">Couldn&apos;t read the draft date right now. Try again in a minute.</p> : (
+      {unread ? <p className="muted" role="status">Couldn&apos;t read the draft date right now. Try again in a minute.</p> : (
         <>
           {/* a finished draft's date is cleared once /draftsync closes it off */}
           {(at || !finished) && <p className="draft-when">{at ? whenET(at) : "Date not set yet"}</p>}
           {finished && <p className="draft-when">The draft is finished.</p>}
           {phase === "started" && <p>The draft has started.</p>}
-          <p className="muted small">Time per pick</p>
-          <dl className="draft-clocks">
-            {times.map((s, i) => <div key={i}><dt>Round {i + 1}</dt><dd>{clockText(s)}</dd></div>)}
-          </dl>
+          {!times ? <p className="muted">Pick clocks not set yet</p> : (
+            <>
+              <p className="muted small">Time per pick</p>
+              <dl className="draft-clocks">
+                {times.map((s, i) => <div key={i}><dt>Round {i + 1}</dt><dd>{clockText(s)}</dd></div>)}
+              </dl>
+            </>
+          )}
         </>
       )}
     </section>

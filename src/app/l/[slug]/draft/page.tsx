@@ -6,8 +6,7 @@ import { NO_PICK_TRADES } from "@/lib/league/pickLedgerLoad";
 import { loadDraftPicks } from "@/lib/draft/holdingsLoad";
 import { PickChips } from "@/components/league/PickChips";
 import { DraftBoard, DraftNight } from "@/components/league/DraftSheet";
-import { draftNight, draftSheet, movedSince, sheetHoldings } from "@/lib/draft/sheet";
-import { settingsOf } from "@/lib/draft/state";
+import { draftNight, draftSheet, movedSince, savedClocks, sheetHoldings } from "@/lib/draft/sheet";
 
 export const metadata: Metadata = { title: "Draft" };
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ team?: string; year?: string }> };
@@ -30,7 +29,7 @@ export default async function Draft({ params, searchParams }: Props) {
   // under a drafted board the list is the board's own, so the two agree
   const held = sheet?.drafted ? sheetHoldings(d, sheet) : picks.held(year);
   const note = held && !sheet?.drafted ? picks.note(year) : "";
-  const times = state ? settingsOf(state).times : null;
+  const times = savedClocks(state);
   const focus = sp.team ? d.teams.find((t) => t.abbr.toLowerCase() === sp.team!.toLowerCase()) : undefined;
   const teams = focus ? [focus] : [...d.teams].sort((a, b) => a.abbr.localeCompare(b.abbr));
   const href = (y: number, team = focus) => {
@@ -57,7 +56,7 @@ export default async function Draft({ params, searchParams }: Props) {
             {focus && <Link href={href(year, undefined)}>All teams</Link>}
           </nav>
         )}
-        {main && <DraftNight phase={night.phase} at={state?.at ?? null} times={times} />}
+        {main && <DraftNight phase={night.phase} at={state?.at ?? null} times={times} unread={!state} />}
         {main && (sheet ? <DraftBoard slug={slug} sheet={sheet} notes={boardNotes} times={times} teams={new Map(d.teams.map((t) => [t.id, t]))} focus={focus} />
           // with no tracker the list below says so
           : held && <section className="panel"><h3>Draft board</h3><p className="muted">The {year} pick order isn&apos;t known yet. It comes from the {year - 1} standings.</p></section>)}

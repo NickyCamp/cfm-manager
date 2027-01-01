@@ -4,7 +4,7 @@ import type { PickLedger } from "../league/picks";
 import type { LeagueData, Player, Team } from "../league/types";
 import { buildBoard } from "./board";
 import type { HeldPick } from "./holdings";
-import { classArrived, hasStarted, newClass, pickKey, type DraftState } from "./state";
+import { classArrived, hasStarted, newClass, pickKey, settingsOf, type DraftState } from "./state";
 
 export type Night = {
   /** the draft the page is about */
@@ -33,6 +33,9 @@ export function draftNight(d: LeagueData, read: DraftState | null, next: number,
   return { year: next, phase: hasStarted(state, now) ? "started" : "upcoming", cls: [] };
 }
 
+/** Seconds per pick, rounds 1-7, only once an admin has saved them: the defaults are times nobody chose. */
+export const savedClocks = (state: DraftState | null): number[] | null => (state?.opts?.times ? settingsOf(state).times : null);
+
 export type SheetPick = {
   round: number;
   /** overall: Madden's once drafted, else as on #draftskips */
@@ -53,9 +56,11 @@ export type Sheet = {
  *  (it comes from the season before it, unless an admin saved one). */
 export function draftSheet(d: LeagueData, o: { year: number; ledger: PickLedger | null; state: DraftState | null; cls: Player[] }): Sheet | null {
   const state = o.state ?? {};
-  const saved = state.verified?.year === o.year ? state.verified : null;
+  // once /draftsync has cleared the saved order, what it said is kept with the finished draft
+  const kept = state.last?.year === o.year ? state.last.order : undefined;
+  const saved = state.verified?.year === o.year ? state.verified : kept && { year: o.year, by: "", name: "", at: "", skips: {}, ...kept };
   if (!saved && (!o.ledger || o.year !== d.season.year + 1)) return null;
-  const board = buildBoard(d, { year: o.year, ledger: o.ledger, state, activity: null });
+  const board = buildBoard(d, { year: o.year, ledger: o.ledger, state: { ...state, verified: saved }, activity: null });
   const typed = saved?.numbers ?? {};
   const rounds = board.rounds.map((rows, i) => {
     const round = i + 1, before = i * d.teams.length;
@@ -68,16 +73,27 @@ export function draftSheet(d: LeagueData, o: { year: number; ledger: PickLedger 
       const p = players.find((x) => !placed.has(x) && typed[r.key] === before + x.draft.pick);
       if (p) give(r.key, p);
     }
+    const own = (p: Player) => rows[p.draft.pick - 1];
+    const open = (r: (typeof rows)[number] | undefined) => r && !got.has(r.key);
+    // then his own place in the round, when that pick is his team's
+    for (const p of players) {
+      const r = own(p);
+      if (!placed.has(p) && open(r) && r.owner.id === p.team) give(r.key, p);
+    }
     // then by team: the site's estimate can have tied teams in the wrong order
     for (const p of players) {
       const r = placed.has(p) ? undefined : rows.find((x) => !got.has(x.key) && x.owner.id === p.team);
       if (r) give(r.key, p);
     }
-    // cut or traded since the draft: the open pick nearest his place
+    // cut or traded since, or a pick trade nobody logged: his own place, for each before any is put elsewhere
+    for (const p of players) {
+      const r = own(p);
+      if (!placed.has(p) && open(r)) give(r.key, p);
+    }
     for (const p of players) {
       if (placed.has(p)) continue;
-      const open = rows.map((r, at) => ({ r, off: Math.abs(at - (p.draft.pick - 1)) })).filter((x) => !got.has(x.r.key)).sort((a, b) => a.off - b.off)[0];
-      if (open) give(open.r.key, p);
+      const near = rows.map((r, at) => ({ r, off: Math.abs(at - (p.draft.pick - 1)) })).filter((x) => open(x.r)).sort((a, b) => a.off - b.off)[0];
+      if (near) give(near.r.key, p);
     }
     // picks with no player (gone from the export) take the numbers Madden gave to nobody
     const taken = new Set(players.map((p) => p.draft.pick));
