@@ -3,9 +3,10 @@
 // the team they manage, else the one whose role they have, else (no team, or a team with no role) the member. The other tags, with the
 // close time, every team that hasn't redeemed: its team role, else its manager (linked with /connect), else it is only named. A team
 // tied to no site account may have redeemed all the same, so the roles of the pick holders who are no manager's are looked up; one still
-// unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. It only posts: nothing is
-// granted, changed or recorded, so running it again posts again. Everything is read before the first post, and when any of it can't be
-// read nothing is posted (the roles aren't needed: without them members are tagged). The reply is private.
+// unsettled is tagged "ignore this if you've already redeemed", or listed as one that can't be checked. A Super Bowl event closes and
+// expires at that advance: until it is stamped no date is shown, and the stored close date (a placeholder) ends nothing.
+// It only posts: nothing is granted, changed or recorded, so running it again posts again. Everything is read before the first post, and
+// when any of it can't be read nothing is posted (the roles aren't needed: without them members are tagged). The reply is private.
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import { teamRolesChecked } from "./gameChannels";
 import { APP_URL, literal, readChannels, splitMessages, type ChannelsFor } from "./redemptionTracker";
@@ -202,9 +203,11 @@ const tens = (tags: string[]) => Array.from({ length: Math.ceil(tags.length / 10
 function notRedeemedMessage(event: RedemptionEvent, missing: Missing, link: string): string[] {
   const names = (list: string[]) => list.map((n) => `• ${literal(n)}`);
   const sure = missing.roles.length + missing.users.length + missing.names.length;
+  // a Super Bowl event closes with its use-by (Nick: picks and uses expire at the same deadline)
+  const by = !event.useBySuperBowl ? at(event.closesAt) : event.useBy ? at(event.useBy) : "the advance after the Super Bowl";
   return [
     `📣 **${literal(event.title)}** · ${sure ? "you haven't redeemed yet" : "redemption check"}`,
-    `Redeem by ${at(event.closesAt)}: \`/redeem pick\` or the site: <${link}>`,
+    `Redeem by ${by}: \`/redeem pick\` or the site: <${link}>`,
     ...tens([...missing.roles.map(roleMention), ...missing.users.map(mention)]),
     ...(missing.names.length ? ["Not redeemed and not tagged (link Discord on the site to be tagged):", ...names(missing.names)] : []),
     ...(missing.maybe.length ? ["These couldn't be checked: connect your EA account on the site so they can be.",
@@ -300,9 +303,11 @@ export async function redeemAlertCmd(leagueId: string, eventId: string, deps: Al
   // The not-redeemed message is worked out first, so its lookups come first within the run's limit (they decide who is asked to redeem);
   // the unused items' message still goes in front of it.
   const now = deps.now(), cant = status.unmatched.length;
+  // picking stays open until the Super Bowl advance is stamped: closesAt is only a placeholder until then
+  const awaitingSuperBowl = Boolean(event.useBySuperBowl) && !event.useBy;
   if (status.wheel) skipped.push("No not-redeemed message: a wheel's rewards are given by an admin, so nobody has to redeem.");
   else if (eventPhase(event, now) === "upcoming") skipped.push(`No not-redeemed message: picking hasn't opened yet (it opens ${at(event.opensAt)}).`);
-  else if (eventPhase(event, now) === "closed" || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
+  else if ((!awaitingSuperBowl && eventPhase(event, now) === "closed") || isExpired(event.useBy, now)) skipped.push(`No not-redeemed message: picking has closed, so nobody can redeem any more (${count(status.notRedeemed.length, "manager")} without a pick${cant ? `, ${cant} that couldn't be checked` : ""}).`);
   else {
     const missing = status.notRedeemed.length || cant ? await whoIsMissing(deps, guild, teams, status, started + LOOKUP_MS) : null;
     if (!missing || !(missing.roles.length + missing.users.length + missing.names.length + missing.maybe.length + missing.unchecked.length)) {

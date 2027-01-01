@@ -216,6 +216,38 @@ test("a Super Bowl use-by that isn't stamped is said in words", async () => {
   assert.match(w.bodies()[0].content, /by the advance after the Super Bowl/);
 });
 
+test("an unstamped Super Bowl event: both messages say the advance and no date, even after the placeholder close date", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true } });
+  const reply = await w.run({ now: () => new Date("2027-09-25T00:00:00.000Z") });
+  assert.equal(w.posts().length, 2, reply);
+  const [unused, missing] = w.bodies();
+  assert.match(unused.content, /Use them by the advance after the Super Bowl\. Anything unused expires then\./);
+  assert.match(missing.content, /Redeem by the advance after the Super Bowl: `\/redeem pick`/);
+  assert.doesNotMatch(unused.content + missing.content, /<t:/);
+  assert.doesNotMatch(reply, /picking has closed/);
+});
+
+test("an unstamped Super Bowl event that hasn't opened asks nobody to redeem", async () => {
+  const w = world({ event: { use_by: null, use_by_super_bowl: true, opens_at: "2027-09-15T00:00:00.000Z" } });
+  assert.match(await w.run(), /hasn't opened yet/);
+  assert.equal(w.posts().length, 1); // the unused items
+});
+
+test("a stamped Super Bowl event: both messages show that moment, not the stored close date", async () => {
+  const w = world({ event: { use_by_super_bowl: true } });
+  await w.run();
+  const [unused, missing] = w.bodies();
+  assert.ok(unused.content.includes(`Use them by <t:${secs(USE_BY)}:f>`), unused.content);
+  assert.ok(missing.content.includes(`Redeem by <t:${secs(USE_BY)}:f>`), missing.content);
+  assert.ok(!(unused.content + missing.content).includes(String(secs(CLOSES))));
+  assert.doesNotMatch(unused.content + missing.content, /Super Bowl/);
+  // once that moment has passed, nobody is asked
+  assert.match(await w.run({ now: () => new Date("2027-10-02T00:00:00.000Z") }), /picking has closed/);
+  // and a stamped event's close date counts again
+  const shut = world({ event: { use_by_super_bowl: true, closes_at: "2027-09-10T00:00:00.000Z" } });
+  assert.match(await shut.run(), /picking has closed/);
+});
+
 const WHEEL = { kind: "wheel", use_by_week: 3, use_by_season: 2027, use_by: null, closes_at: "2027-09-01T00:00:00.000Z" };
 
 test("a wheel: only the unused rewards, by the end of its week", async () => {
