@@ -16,7 +16,7 @@
 // only until he has EARLY games this season, as at most 3 games' worth.
 //
 // Early season (Nick, 2026-11-20): props used to need 2 games this season, so Weeks 1–2 had none.
-// A player with fewer than EARLY games this season and no full last season (see fullSeason) is priced
+// A player with fewer than EARLY games this season and no full last season (FULL_PREV games, not a backup's) is priced
 // from what last season he has, or from his position and OVR when he has none (rookies; that estimate
 // drops out at EARLY games). Because that guess is shakier, those players get only the broad lines
 // (yards, TDs, INTs, sacks; no attempts/completions/carries/catches), priced with wider odds, and
@@ -140,6 +140,7 @@ function backupSeason(prev: PrevPlayer, pos: string) {
   if (pos === "WR" || pos === "TE") return per("rc") < 2;
   return false;
 }
+
 /** His starting point before this season's games: last season's per-game numbers, else ratings. */
 function priorFor(p: Player, k: Key, prev: PrevPlayer | undefined, scale: (p: Player, k: Key) => number): Prior {
   if (prev && prev.n >= 2) {
