@@ -85,7 +85,7 @@ test("a full last season gets normal-width lines from Week 1", () => {
 test("a thin or backup last season, or none, keeps the wide early lines", () => {
   const cases = {
     thin: linesFor(0, lastSeason(7, QB_LAST)),
-    backup: linesFor(0, lastSeason(16, { ...QB_LAST, pa: 4 })),
+    backup: linesFor(0, lastSeason(16, { ...QB_LAST, pa: 15.9 })),
     rookie: linesFor(0, undefined),
   };
   for (const [name, l] of Object.entries(cases)) {
@@ -96,11 +96,53 @@ test("a thin or backup last season, or none, keeps the wide early lines", () => 
   assert.ok(linesFor(4, lastSeason(7, QB_LAST)).stats.has("pa"), "normal from game 4");
 });
 
-test("a runner needs a runner's carries for normal lines; a receiver needs only the games", () => {
-  const rb = (ra: number) => linesFor(0, lastSeason(16, { ra, ry: 70, td: 1 }), { pos: "HB" }).stats;
-  assert.ok(rb(15).has("ra"));
-  assert.ok(!rb(4).has("ra"));
-  assert.ok(linesFor(0, lastSeason(16, { rcy: 20, rc: 2 }), { pos: "WR" }).stats.has("rc"));
+test("a backup quarterback turned starter is priced from this season alone from game 4", () => {
+  // 16 mop-up games at 50 yards last year, 260 a game as the starter now
+  const prev = lastSeason(16, { pa: 6, pc: 4, py: 50, ptd: 0.5 });
+  const now = { pa: 33, pc: 21, py: 260, ptd: 2 };
+  // two games in, last season is still mixed in (as 3 games' worth) with wide lines
+  const two = linesFor(2, prev, { now });
+  const mu = (2 * 2 + 3 * 0.5) / 5, unsure = (0.3 * 3) / 5;
+  const atLeast2 = (lam: number) => 1 - Math.exp(-lam) * (1 + lam);
+  near(two.chance("ptd:2")!, [1 - unsure, 1, 1 + unsure].reduce((s, f) => s + atLeast2(mu * f), 0) / 3);
+  assert.ok(!two.stats.has("pa"));
+  for (const played of [4, 7, 13]) {
+    const l = linesFor(played, prev, { now });
+    near(l.mean(), 2, `${played} played`);
+    assert.ok(l.stats.has("pa"));
+    assert.ok(l.outs.every((x) => !x.sub!.includes("2027:")), "last season is gone");
+  }
+});
+
+test("a receiver's or runner's backup season drops at game 4 too", () => {
+  const cases: [string, Record<string, number>][] = [
+    ["WR", { rc: 1, rcy: 12, td: 0.1 }], ["TE", { rc: 1.9, rcy: 20, td: 0.1 }], ["HB", { ra: 6.9, ry: 25, td: 0.1 }], ["FB", { ra: 2, ry: 6, td: 0.1 }],
+  ];
+  for (const [pos, per] of cases) {
+    const o = { pos, now: { ra: 15, ry: 70, rc: 6, rcy: 90, rctd: 1 } };
+    const prev = lastSeason(16, per);
+    assert.ok(!linesFor(0, prev, o).stats.has(pos === "HB" || pos === "FB" ? "ra" : "rc"), `${pos}: wide lines in Week 1`);
+    near(-Math.log(1 - linesFor(4, prev, o).chance("td:1")!), 1, `${pos}: this season alone`);
+  }
+});
+
+test("a starter's season is unaffected: it counts all year, with normal lines from Week 1", () => {
+  const cases: [string, Record<string, number>, string][] = [
+    ["WR", { rc: 2, rcy: 20, td: 0.5 }, "rc"], ["TE", { rc: 4, rcy: 40, td: 0.5 }, "rc"], ["HB", { ra: 7, ry: 30, td: 0.5 }, "ra"],
+  ];
+  for (const [pos, per, volume] of cases) {
+    const o = { pos, now: { ra: 15, ry: 70, rc: 6, rcy: 90, rctd: 1 } };
+    const prev = lastSeason(16, per);
+    assert.ok(linesFor(0, prev, o).stats.has(volume), pos);
+    near(-Math.log(1 - linesFor(8, prev, o).chance("td:1")!), 0.75, `${pos}: halfway between 0.5 and 1`);
+  }
+  near(linesFor(8, lastSeason(16, { ...QB_LAST, pa: 16 })).mean(), 2, "QB at 16 attempts");
+});
+
+test("a pass rusher has no volume test", () => {
+  const o = { pos: "LEDG", now: { sk: 1 } };
+  const prev = lastSeason(16, { sk: 0.1 });
+  near(-Math.log(1 - linesFor(8, prev, o).chance("sk:1")!), 0.55, "halfway between 0.1 and 1");
 });
 
 test("rookies are priced as before: the ratings estimate until game 4, then this season alone", () => {

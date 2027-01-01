@@ -12,7 +12,8 @@
 // Last season (Nick, 2027-01-01, "Fade over the season"): his last regular season's per-game numbers
 // (prevSeason.ts) are blended with this season's games all year, as up to PREV_MAX_W games' worth (half his
 // games played; less if he changed teams). So it leads early, is about even mid-season and this season leads
-// by the end.
+// by the end. A backup's last season (see backupSeason) says little about him as the starter, so it counts
+// only until he has EARLY games this season, as at most 3 games' worth.
 //
 // Early season (Nick, 2026-11-20): props used to need 2 games this season, so Weeks 1–2 had none.
 // A player with fewer than EARLY games this season and no full last season (see fullSeason) is priced
@@ -81,7 +82,7 @@ function poisAtLeast(lam: number, k: number) {
 
 /** Fewer games than this this season, without a full last season: offer only the harder, broader lines. */
 const EARLY = 4;
-/** Last season counts as half its games, up to this many games' worth. */
+/** Last season counts as half its games, up to this many games' worth (a backup's: see priorFor). */
 const PREV_MAX_W = 8;
 /** Last-season games that make it a full one (normal-width lines from Week 1). */
 const FULL_PREV = 8;
@@ -128,29 +129,30 @@ function leagueScale(d: LeagueData, prev: Record<string, PrevPlayer>): (p: Playe
   };
 }
 
-type Prior = { mean: number; sd: number; w: number; basis: "prev" | "ratings"; n?: number };
+type Prior = { mean: number; sd: number; w: number; basis: "prev" | "ratings"; n?: number; backup?: boolean };
+
+/** Last season was a backup's: too little volume at his position to say what he does as the starter.
+ *  Pass rushers and other positions have no such test. */
+function backupSeason(prev: PrevPlayer, pos: string) {
+  const per = (k: "pa" | "ra" | "rc") => (prev.s[k] || 0) / prev.n;
+  if (pos === "QB") return per("pa") < 16;
+  if (pos === "HB" || pos === "FB") return per("ra") < 7;
+  if (pos === "WR" || pos === "TE") return per("rc") < 2;
+  return false;
+}
 /** His starting point before this season's games: last season's per-game numbers, else ratings. */
 function priorFor(p: Player, k: Key, prev: PrevPlayer | undefined, scale: (p: Player, k: Key) => number): Prior {
   if (prev && prev.n >= 2) {
     const n = prev.n, s = prev.s[k] || 0, q = prev.q[k] || 0;
     const mean = s / n;
     const varr = Math.max(0, (q - n * mean * mean) / Math.max(1, n - 1));
-    // a 16-game season counts as 8 games of evidence; less if he played fewer or changed teams
-    const w = Math.min(PREV_MAX_W, n / 2) * (prev.t && prev.t !== p.team ? 0.67 : 1);
-    return { mean, sd: Math.sqrt(varr) || 0.4 * mean, w: Math.max(0.75, w), basis: "prev", n };
+    // a 16-game season counts as 8 games of evidence (a backup's as 3); less if he played fewer or changed teams
+    const backup = backupSeason(prev, p.pos);
+    const w = (backup ? Math.min(3, n / 4) : Math.min(PREV_MAX_W, n / 2)) * (prev.t && prev.t !== p.team ? 0.67 : 1);
+    return { mean, sd: Math.sqrt(varr) || 0.4 * mean, w: Math.max(0.75, w), basis: "prev", n, backup };
   }
   const mean = ratingsBase(p, k) * scale(p, k);
   return { mean, sd: 0.45 * mean, w: 1.5, basis: "ratings" };
-}
-
-/** Enough of a last season to price him normally before he has EARLY games: FULL_PREV games, and for a
- *  passer or runner at least about half a starter's volume (a backup's mop-up games say little about him
- *  as the starter). */
-function fullSeason(prev: PrevPlayer | undefined, ladders: Ladder[]) {
-  if (!prev || prev.n < FULL_PREV) return false;
-  if (ladders === QB) return (prev.s.pa || 0) / prev.n >= 16;
-  if (ladders === RB) return (prev.s.ra || 0) / prev.n >= 7;
-  return true;
 }
 
 /** opts.keepSuspended: build the lines as if nobody were suspended (naming old bets on a suspended player). */
@@ -229,7 +231,9 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
         const fillIn = stepIn && ["QB", "HB", "FB"].includes(p.pos);
         const mine = fillIn ? [] : prior.filter((l) => l.p === p.id);
         const last = fillIn ? undefined : prevPl[String(p.id)];
-        const early = fillIn || (mine.length < EARLY && !fullSeason(last, ladders));
+        // a full last season prices him normally before he has EARLY games
+        const full = Boolean(last && last.n >= FULL_PREV && !backupSeason(last, p.pos));
+        const early = fillIn || (mine.length < EARLY && !full);
         const inGame = d.lines.find((l) => l.g === g.id && l.p === p.id);
         for (const lad of ladders) {
           if (early && SPECIFIC.includes(lad.key)) continue;
@@ -238,9 +242,9 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
           seen.add(key);
           const xs = mine.map((l) => val(l, lad.key));
           const nCur = xs.length, sumCur = xs.reduce((s, x) => s + x, 0);
-          // last season counts all year; the ratings estimate only until he has games of his own
+          // last season counts all year; a backup's, and the ratings estimate, only until he has games of his own
           const start = priorFor(p, lad.key, last, scale);
-          const pr = start.basis === "prev" || early ? start : null;
+          const pr = (start.basis === "prev" && !start.backup) || early ? start : null;
           // this season's games, plus his starting point counted as a few games' worth
           const n = nCur + (pr?.w ?? 0);
           const mean = (sumCur + (pr ? pr.w * pr.mean : 0)) / n;
@@ -311,7 +315,7 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
         key: `props-${g.id}-${grp}`, gameId: g.id, cat: "props", title: `${a.name} at ${h.name}: ${titles[grp]}`, subtitle: `${label} · player props, each line its own yes/no`,
         kind: "independent", settled: g.final && statsIn, status: g.final ? (statsIn ? "Settled" : "Final: waiting for the box score to settle") : "Open until kickoff",
         ...(g.final && !statsIn ? { closed: true } : {}),
-        rules: `Each line settles on the player's stats in this game's box score (${a.city} ${a.name} at ${h.city} ${h.name}). If he has no stat line in the game, Yes loses. Trading stops at the kickoff time set for the game, or as soon as EA reports it played (checked live on every trade). Chances come from his per-game averages in earlier games this season, nudged toward what the opponent allows; yards, attempts and catches use his own game-to-game spread, TDs, INTs and sacks a Poisson count. Last season's per-game averages count too, all season, as up to ${PREV_MAX_W} games' worth (less if he played fewer games or changed teams). A player without a full last season (${FULL_PREV}+ games, as a regular passer or runner for a QB or HB) gets only the broader, harder-to-reach lines, with wider odds, until he has ${EARLY} games this season; with no last-season stats those start from his position and OVR. Prices then move with members' bets.`,
+        rules: `Each line settles on the player's stats in this game's box score (${a.city} ${a.name} at ${h.city} ${h.name}). If he has no stat line in the game, Yes loses. Trading stops at the kickoff time set for the game, or as soon as EA reports it played (checked live on every trade). Chances come from his per-game averages in earlier games this season, nudged toward what the opponent allows; yards, attempts and catches use his own game-to-game spread, TDs, INTs and sacks a Poisson count. Last season's per-game averages count too, all season, as up to ${PREV_MAX_W} games' worth (less if he played fewer games or changed teams). A backup's last season (under 16 pass attempts a game for a QB, 7 carries for a HB, 2 catches for a WR or TE) counts only until he has ${EARLY} games this season. A player without a full last season (${FULL_PREV}+ games, and not a backup's) gets only the broader, harder-to-reach lines, with wider odds, until he has ${EARLY} games this season; with no last-season stats those start from his position and OVR. Prices then move with members' bets.`,
         outcomes: outs,
       });
     }
