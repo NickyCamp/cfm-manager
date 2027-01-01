@@ -33,6 +33,8 @@ import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/l
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { grantUseKeys } from "@/lib/redemptions/grantCheck";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
+import { loadManagers, within } from "@/lib/redemptions/managers";
+import { redemptionStatus, type Manager } from "@/lib/redemptions/status";
 import type { EventPosts, GrantUse, Leftover, Leftovers, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
 /** The redemption queue's buttons and reason box (the store's are sqa| sqc| sqm|). */
@@ -69,6 +71,10 @@ export type PostDeps = {
   pause?(ms: number): Promise<unknown>;
   /** Draws the waiting refund posts on these players again. Left out (tests): none are. */
   refundPosts?(leagueId: string, playerIds: string[]): Promise<unknown>;
+  /** Who runs each team now, for the tracker's "Not redeemed yet" line. Throws when it can't be read. Left out (tests): no line. */
+  managers?(leagueId: string, slug: string): Promise<Manager[]>;
+  /** How long the tracker waits for them. Left out: 8 s (the site's routes have 60 s). */
+  managersMs?: number;
 };
 
 const BUSY = Symbol("busy"), UNREAD = Symbol("unread");
@@ -141,6 +147,7 @@ export const realPostDeps = (): PostDeps => ({
   now: () => new Date(),
   log: (m) => console.error(m),
   refundPosts: async (leagueId, players) => (await import("./refundQueue")).redrawRefundPosts(leagueId, players),
+  managers: async (leagueId, slug) => (await loadManagers(leagueId, slug)).managers,
 });
 
 // ---------- the words ----------
@@ -200,8 +207,21 @@ const expiredNote = (useBy: string) => `The use-by date (${at(useBy)}) has passe
 const linkLine = (o: { link: string; closed?: boolean; expired?: boolean }) => (o.expired ? `See what you used on the site: <${o.link}>`
   : o.closed ? `See your items on the site: <${o.link}>` : `Pick on the site: <${o.link}> or use /redeem pick in Discord`);
 
-/** The #redemption-tracker post of one event: each member who picked, their option, and used and left per item. */
-export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], now: Date): string[] {
+/** A gamertag or item name as it is written, not as Discord's markdown. */
+export const literal = (s: string) => plain(s).replace(/([\\_*~`|])/g, "\\$1");
+
+/** The managers who haven't picked, by team and gamertag, never tagged. null: they couldn't be read. */
+function notRedeemedLine(event: RedemptionEvent, picks: readonly Redemption[], managers: readonly Manager[] | null, now: Date): string {
+  const over = eventPhase(event, now) === "closed" || isExpired(event.useBy, now);
+  if (!managers) return `**Not redeemed${over ? "" : " yet"}:** couldn't be checked just now.`;
+  const missing = redemptionStatus(event, picks, [], managers, now).notRedeemed;
+  const heading = `**Not redeemed${over ? "" : " yet"} (${missing.length})${over ? ", picking has closed" : ""}:**`;
+  return `${heading} ${missing.length ? missing.map((m) => `${m.teams.map((t) => t.abbr).join("/")} ${literal(m.user)}`).join(" · ") : "every manager has redeemed."}`;
+}
+
+/** The #redemption-tracker post of one event: each member who picked, their option, and used and left per item; then who hasn't
+ *  (`managers` left out: no such line; null: they couldn't be read). */
+export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], now: Date, managers?: readonly Manager[] | null): string[] {
   const rows = picks.flatMap((p) => {
     const option = p.status === "active" ? event.options.find((o) => o.id === p.optionId) : undefined;
     if (!option) return [];
@@ -212,6 +232,7 @@ export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[
     `📋 **${plain(event.title)}** · who has redeemed (${rows.length})`,
     ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more, except items an admin unlocked or a refund brought back."] : []),
     ...(rows.length ? rows : ["Nobody has picked yet."]),
+    ...(managers === undefined ? [] : ["", notRedeemedLine(event, picks, managers, now)]),
   ];
 }
 
@@ -366,10 +387,21 @@ async function inTurn(leagueId: string, deps: PostDeps, work: (ctx: Ctx) => Prom
   });
 }
 
-async function syncTracker(deps: PostDeps, ctx: Ctx, event: RedemptionEvent): Promise<void> {
-  const [picks, uses] = await Promise.all([ctx.db.picks(event.id), ctx.db.uses(event.id)]);
+/** The managers for the "Not redeemed yet" line. Only that line depends on them: a failure is logged and the rest still posts. */
+async function trackerManagers(deps: PostDeps, leagueId: string, slug: string): Promise<Manager[] | null | undefined> {
+  if (!deps.managers) return undefined;
+  try {
+    return await within(deps.managersMs ?? 8_000, "reading the managers", deps.managers(leagueId, slug));
+  } catch (e) {
+    try { deps.log(`redemptions: the tracker couldn't list who hasn't redeemed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    return null;
+  }
+}
+
+async function syncTracker(deps: PostDeps, ctx: Ctx, leagueId: string, event: RedemptionEvent): Promise<void> {
   const channel = ctx.cfg.trackerChannelId, wheel = event.kind === "wheel";
-  const lines = wheel ? wheelTrackerLines(event, picks, uses, deps.now()) : trackerLines(event, picks, uses, deps.now());
+  const [picks, uses, managers] = await Promise.all([ctx.db.picks(event.id), ctx.db.uses(event.id), wheel ? undefined : trackerManagers(deps, leagueId, ctx.slug)]);
+  const lines = wheel ? wheelTrackerLines(event, picks, uses, deps.now()) : trackerLines(event, picks, uses, deps.now(), managers);
   const messages = splitMessages(lines).map((content): Post => ({ content, ...(wheel ? { arrived: () => findText(deps, ctx, channel, content) } : {}) }));
   await upsertMessages(deps, channel, storeFor(ctx.db, event.id, "tracker"), messages);
 }
@@ -395,7 +427,7 @@ async function findText(deps: PostDeps, ctx: Ctx, channel: string, content: stri
 async function refreshTracker(deps: PostDeps, leagueId: string, eventId: string, problems: string[]): Promise<void> {
   await step(deps, "#redemption-tracker", problems, () => inTurn(leagueId, deps, async (ctx) => {
     const event = await ctx.db.event(eventId);
-    if (event && isPublished(event)) await syncTracker(deps, ctx, event);
+    if (event && isPublished(event)) await syncTracker(deps, ctx, leagueId, event);
   }));
 }
 
@@ -459,7 +491,7 @@ async function syncEvent(deps: PostDeps, ctx: Ctx, leagueId: string, eventId: st
   const name = plain(event.title);
   // a wheel has nothing to pick, so no info post
   if (event.kind !== "wheel") await step(deps, `#redemption-info (${name})`, problems, () => syncInfo(deps, ctx, leagueId, event));
-  await step(deps, `#redemption-tracker (${name})`, problems, () => syncTracker(deps, ctx, event));
+  await step(deps, `#redemption-tracker (${name})`, problems, () => syncTracker(deps, ctx, leagueId, event));
 }
 
 /** After an event was published, edited or put back to draft. */
