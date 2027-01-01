@@ -1421,7 +1421,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 }
 /* Free Agents big board: the teams a player fits, wrapping inside a fixed-width column. */
 .fa-fits { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 290px; }
-.fa-fit { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 46px; padding: 2px; border-radius: var(--radius-chip); border: 1px solid transparent; text-decoration: none; }
+.fa-fit { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 46px; padding: 2px; border-radius: var(--radius-chip); border: 1px solid transparent; text-decoration: none; }
 .fa-fit:hover, .fa-fit.picked { background: var(--rail); border-color: var(--line); }
 .fa-role { font-size: 0.68rem; color: var(--ink-soft); }
 .fa-fit.starter .fa-role { color: var(--ink); font-weight: 700; }
