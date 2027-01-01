@@ -1,6 +1,6 @@
-// The Frenzy channels' Discord side (frenzy.ts has what they show). /frenzysync makes them (startFrenzy); after each
-// sync the worker's call brings them up to date (runFrenzy). Display only: nothing here pays or grants, and a failure
-// stops only Frenzy.
+// The Frenzy channels' Discord side (frenzy.ts has what they show). /frenzychannels makes them ahead of time, empty
+// (setUpFrenzy); /frenzysync makes or fills them (startFrenzy); after each sync the worker's call brings them up to date
+// (runFrenzy). Display only: nothing here pays or grants, and a failure stops only Frenzy.
 //
 // Nothing is sent twice: a message is claimed in the settings before it goes out, and when Discord's answer isn't known
 // it is looked for in the channel before it is ever sent again. A run that is out of time leaves the rest to the next one.
@@ -28,6 +28,8 @@ const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").
 const DRAW_MS = 20_000;
 const SUPPRESS_EMBEDS = 1 << 2;
 const NO_CARD = "Couldn't draw some of the cards; they are tried again on the next sync.";
+/** What /frenzychannels posts in each channel. The note is found again by these exact words. */
+export const SETUP_NOTE = "Nothing here yet: this channel fills when an admin runs `/frenzysync` as free agency starts.";
 /** How long a /frenzysync's hold lasts if the command never lets go (the route allows it 10 minutes). */
 const HOLD_MS = 11 * 60_000;
 const held = (st: FrenzyState, now: number) => now - Date.parse(st.starting ?? "") < HOLD_MS;
@@ -170,6 +172,22 @@ async function syncSigned(ctx: Ctx, events: TxEvent[]): Promise<void> {
   }
 }
 
+// ---------- the setup note ----------
+
+/** Takes down /frenzychannels' note, before anything is posted. Looked up rather than remembered, so one whose post was
+ *  never answered goes too. */
+async function clearNotes(ctx: Ctx): Promise<void> {
+  let left = false;
+  for (const [channel, what] of [[ctx.st.agentsId, "#free-agents"], [ctx.st.signedId, "#fa-signings"]]) {
+    const found = await lookFor(ctx, channel, new Date(0).toISOString(), what, (m) => m.content === SETUP_NOTE);
+    if (found === null) continue;
+    const r = found && await ctx.call("DELETE", `/channels/${channel}/messages/${found.id}`);
+    if (r && !r.ok && r.status !== 404) ctx.fail(`Couldn't delete the setup note in ${what}: ${why(r)}.`);
+    if (!r || (!r.ok && r.status !== 404)) left = true;
+  }
+  if (!left) await ctx.save((s) => { delete s.note; });
+}
+
 // ---------- #free-agents ----------
 
 /** The card, or undefined when it can't be drawn in time. */
@@ -286,7 +304,7 @@ async function runLocked(slug: string, endsAt: number, deps: FrenzyDeps): Promis
     const lg = await deps.league(slug);
     const st = lg ? readFrenzy(lg.settings) : null;
     // ids from another server mean nothing here (/frenzysync sets this one up)
-    if (!lg || !st || st.closed || discordOf(lg)?.guildId !== st.guildId) return { notes, failed: false };
+    if (!lg || !st || st.closed || st.waiting || discordOf(lg)?.guildId !== st.guildId) return { notes, failed: false };
     const data = await deps.data(slug).catch((e: Error) => { console.error("frenzy data", slug, e.message); return null; });
     // no teams or no players in the export: nothing is worked out from it
     if (!data || !hasRoster(data)) return stop("Couldn't read the league's data, so the Frenzy channels weren't updated.");
@@ -321,6 +339,7 @@ async function runLocked(slug: string, endsAt: number, deps: FrenzyDeps): Promis
       try { await work(); }
       catch (e) { console.error(`frenzy: ${what} failed`, slug, e); ctx.fail(`Something went wrong with ${what}.`); }
     };
+    if (cur.note) await step("the setup note", () => clearNotes(ctx));
     // the signings first: they are quick, and drawing 50 cards may run out of time
     await step("#fa-signings", async () => {
       const events = await deps.history(slug);
@@ -345,7 +364,7 @@ export async function runFrenzy(slug: string, o: { endsAt: number }, deps: Frenz
   try {
     const lg = await deps.league(slug);
     const st = lg ? readFrenzy(lg.settings) : null;
-    if (!lg || !st || st.closed) return { notes: [], failed: false };
+    if (!lg || !st || st.closed || st.waiting) return { notes: [], failed: false };
     // the worker's call for /frenzysync's own pull lands here: drawing the old board would keep the new one waiting
     if (held(st, deps.now())) return { notes: ["`/frenzysync` is about to replace the Frenzy channels."], failed: false, busy: true };
     return await deps.lock<FrenzyRun>(lg.id, { notes: [BUSY], failed: false, busy: true }, () => runLocked(slug, o.endsAt, deps), { notes: [LOCK_UNREAD], failed: true });
@@ -364,10 +383,10 @@ export async function holdFrenzy(leagueId: string, deps: FrenzyDeps): Promise<vo
 
 /** It didn't replace them after all: they are brought up to date on the next check. */
 export async function releaseFrenzy(leagueId: string, deps: FrenzyDeps): Promise<void> {
-  await patchFrenzy(deps, leagueId, (s) => { delete s.starting; s.more = true; });
+  await patchFrenzy(deps, leagueId, (s) => { delete s.starting; if (!s.waiting) s.more = true; });
 }
 
-const CATEGORY = "Frenzy";
+const CATEGORY = "Free Agency Frenzy";
 const CHANNELS = [
   { key: "agentsId", name: "free-agents", topic: "The top 50 free agents by overall, with what each wants in Madden. Kept up to date by the bot." },
   { key: "signedId", name: "fa-signings", topic: "Free agent signings and their contracts, posted by the bot after each sync." },
@@ -376,12 +395,53 @@ const CHANNELS = [
 /** 404: already gone. */
 const drop = async (call: ReturnType<typeof caller>, path: string) => { const r = await call("DELETE", path); return r.ok || r.status === 404; };
 
+type Place = Pick<FrenzyState, "categoryId" | "ownCategory" | "agentsId" | "signedId">;
+
+/** The category (found or made) and two new bot-only channels in it. A failure leaves nothing half made behind.
+ *  `made`: what was created, oldest first, for the caller to delete if it can't save them. */
+async function makeChannels(
+  deps: FrenzyDeps, call: ReturnType<typeof caller>, guildId: string, chans: Chan[], old: FrenzyState | null, command: string,
+): Promise<{ ok: true; place: Place; made: string[] } | { ok: false; message: string }> {
+  const cats = chans.filter((c) => c.type === 4);
+  const known = cats.find((c) => c.id === old?.categoryId);
+  let categoryId = (known || cats.find((c) => c.name.toLowerCase() === CATEGORY.toLowerCase()))?.id;
+  let ownCategory = Boolean(known && old?.ownCategory);
+  const made: string[] = [];
+  const give = async (what: string, r: DcReply) => {
+    // nothing half made is left behind, and the channels from before stay as they were
+    for (const id of made) await drop(call, `/channels/${id}`);
+    const message = (r.data as { message?: unknown } | null)?.message;
+    return { ok: false as const, message: `I couldn't ${what}: ${r.status === 403 ? "the bot needs the Manage Channels permission in this server" : `${why(r)}${message ? ` (${String(message)})` : ""}`}. Run \`${command}\` again once it's fixed.` };
+  };
+  if (!categoryId) {
+    const r = await call("POST", `/guilds/${guildId}/channels`, { name: CATEGORY, type: 4 });
+    if (!r.ok) return give(`make the ${CATEGORY} category`, r);
+    categoryId = idOf(r);
+    ownCategory = true;
+    made.push(categoryId);
+  }
+  const lock = await deps.overwrites(guildId).catch(() => null);
+  if (!lock) return give("read the bot's permissions", { ok: false, status: 0, data: null });
+  const ids = { agentsId: "", signedId: "" };
+  for (const ch of CHANNELS) {
+    const body = { name: ch.name, type: 0, parent_id: categoryId, topic: ch.topic };
+    let r = await call("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId) });
+    // never a create without overwrites: it would take the category's permissions, which may let anyone post
+    if (!r.ok && r.status === 403) r = await call("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId, true) });
+    if (!r.ok) return give(`make #${ch.name}`, r);
+    ids[ch.key] = idOf(r);
+    made.push(ids[ch.key]);
+  }
+  return { ok: true, place: { categoryId, ...(ownCategory ? { ownCategory } : {}), ...ids }, made };
+}
+
 /** `over`: refused because this offseason's free agency is over. */
 export type Started = { ok: true; message: string } | { ok: false; message: string; over?: boolean };
 
 /**
  * Makes the Frenzy channels for this offseason and fills them: new channels every time (Discord can't bulk delete old
- * messages), then the old ones are deleted. `since`: when the pull was asked for; older data means it didn't save.
+ * messages), then the old ones are deleted. Empty ones from /frenzychannels that are still there are filled instead.
+ * `since`: when the pull was asked for; older data means it didn't save.
  */
 export async function startFrenzy(slug: string, o: { since: number; endsAt: number }, deps: FrenzyDeps): Promise<Started> {
   const no = (message: string): Started => ({ ok: false, message });
@@ -422,38 +482,20 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
   const old = saved?.guildId === guildId ? saved : null;
   const list = await call("GET", `/guilds/${guildId}/channels`);
   if (!list.ok || !Array.isArray(list.data)) return no(`I couldn't list the server's channels (${why(list)}). Run \`/frenzysync\` again.`);
-  const cats = (list.data as Chan[]).filter((c) => c.type === 4);
-  const known = cats.find((c) => c.id === old?.categoryId);
-  let categoryId = (known || cats.find((c) => c.name.toLowerCase() === CATEGORY.toLowerCase()))?.id;
-  let ownCategory = Boolean(known && old?.ownCategory);
-  const made: string[] = [];
-  const give = async (what: string, r: DcReply): Promise<Started> => {
-    // nothing half made is left behind, and the channels from before stay as they were
-    for (const id of made) await drop(call, `/channels/${id}`);
-    const message = (r.data as { message?: unknown } | null)?.message;
-    return no(`I couldn't ${what}: ${r.status === 403 ? "the bot needs the Manage Channels permission in this server" : `${why(r)}${message ? ` (${String(message)})` : ""}`}. Run \`/frenzysync\` again once it's fixed.`);
-  };
-  if (!categoryId) {
-    const r = await call("POST", `/guilds/${guildId}/channels`, { name: CATEGORY, type: 4 });
-    if (!r.ok) return give(`make the ${CATEGORY} category`, r);
-    categoryId = idOf(r);
-    ownCategory = true;
-    made.push(categoryId);
-  }
-  const lock = await deps.overwrites(guildId).catch(() => null);
-  if (!lock) return give("read the bot's permissions", { ok: false, status: 0, data: null });
-  const ids = { agentsId: "", signedId: "" };
-  for (const ch of CHANNELS) {
-    const body = { name: ch.name, type: 0, parent_id: categoryId, topic: ch.topic };
-    let r = await call("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId) });
-    // never a create without overwrites: it would take the category's permissions, which may let anyone post
-    if (!r.ok && r.status === 403) r = await call("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId, true) });
-    if (!r.ok) return give(`make #${ch.name}`, r);
-    ids[ch.key] = idOf(r);
-    made.push(ids[ch.key]);
+  const chans = list.data as Chan[];
+  // empty ones from /frenzychannels, both still there: filled where they are
+  const empty = old?.waiting && [old.agentsId, old.signedId].every((id) => chans.some((c) => c.id === id)) ? old : null;
+  let place: Place, made: string[] = [];
+  if (empty) {
+    const { categoryId, ownCategory, agentsId, signedId } = empty;
+    place = { categoryId, ...(ownCategory ? { ownCategory } : {}), agentsId, signedId };
+  } else {
+    const r = await makeChannels(deps, call, guildId, chans, old, "/frenzysync");
+    if (!r.ok) return no(r.message);
+    ({ place, made } = r);
   }
   const next: FrenzyState = {
-    guildId, categoryId, ...(ownCategory ? { ownCategory } : {}), ...ids,
+    guildId, ...place, ...(empty ? { note: true } : {}),
     from: data.pulledAt, ...frenzyStart(data, draft), slots: {}, signed: {}, more: true,
   };
   const done = await deps.update(lg.id, (s) => { s.frenzy = next; return s; }).catch((e: Error) => ({ ok: false, error: e.message }));
@@ -463,7 +505,7 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
     return no("Couldn't save the league's settings, so the Frenzy channels weren't changed. Run `/frenzysync` again.");
   }
   const left: string[] = [];
-  for (const id of old ? [old.agentsId, old.signedId] : []) if (!(await drop(call, `/channels/${id}`))) left.push(`<#${id}>`);
+  for (const id of old && !empty ? [old.agentsId, old.signedId] : []) if (!(await drop(call, `/channels/${id}`))) left.push(`<#${id}>`);
 
   const run = await runLocked(slug, o.endsAt, deps);
   // the channels are made and saved: a failed read here mustn't send the admin back to /frenzysync, which would wipe them
@@ -477,7 +519,7 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
   return {
     ok: true,
     message: [
-      `Free Agency Frenzy is on: <#${ids.agentsId}> (top free agents) and <#${ids.signedId}> (signings from this sync on). They update after each sync until the draft class is in.`,
+      `Free Agency Frenzy is on: <#${place.agentsId}> (top free agents) and <#${place.signedId}> (signings from this sync on). They update after each sync until the draft class is in.`,
       count,
       left.length ? `The bot couldn't delete the old ${left.join(", ")}: delete by hand.` : "",
       ...run.notes,
@@ -485,7 +527,60 @@ async function startLocked(slug: string, guildId: string, o: { since: number; en
   };
 }
 
-// ---------- /frenzysync action:Remove ----------
+// ---------- /frenzychannels: empty channels ahead of time ----------
+
+/** Makes the channels now, with a note in each, and marks them as waiting for /frenzysync. Channels already there (empty
+ *  or filled) are left as they are. Never throws. */
+export async function setUpFrenzy(slug: string, deps: FrenzyDeps): Promise<string> {
+  try {
+    const lg = await deps.league(slug);
+    if (!lg) return "Couldn't read the league just now. Try again in a minute.";
+    const guildId = discordOf(lg)?.guildId;
+    if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
+    return await deps.lock(lg.id, `${BUSY} Try again in a minute.`, () => setUpLocked(slug, guildId, deps), LOCK_UNREAD);
+  } catch (e) {
+    console.error("frenzy setup failed", slug, e);
+    return "Something went wrong setting up the Frenzy channels. Try again in a minute.";
+  }
+}
+
+async function setUpLocked(slug: string, guildId: string, deps: FrenzyDeps): Promise<string> {
+  const call = caller(deps);
+  const lg = await deps.league(slug);
+  if (!lg) return "Couldn't read the league just now. Try again in a minute.";
+  const saved = readFrenzy(lg.settings);
+  const old = saved?.guildId === guildId ? saved : null;
+  const list = await call("GET", `/guilds/${guildId}/channels`);
+  if (!list.ok || !Array.isArray(list.data)) return `I couldn't list the server's channels (${why(list)}), so nothing was changed. Run \`/frenzychannels\` again.`;
+  const chans = list.data as Chan[];
+  const there = (old ? [old.agentsId, old.signedId] : []).filter((id) => chans.some((c) => c.id === id));
+  if (there.length === 2) {
+    return `The Frenzy channels already exist: <#${there[0]}> and <#${there[1]}>. Nothing was changed. \`/frenzysync\` ${old!.waiting ? "fills them" : "wipes them and fills them again"} when free agency starts.`;
+  }
+  if (there.length) {
+    return `Only <#${there[0]}> of the two Frenzy channels is still there. Nothing was changed. \`/frenzysync\` makes both again when free agency starts; to set up empty ones now, run \`/frenzychannels action:Remove\`, then \`/frenzychannels\`.`;
+  }
+  const r = await makeChannels(deps, call, guildId, chans, old, "/frenzychannels");
+  if (!r.ok) return r.message;
+  const next: FrenzyState = { guildId, ...r.place, waiting: true, from: "", season: 0, base: 0, slots: {}, signed: {} };
+  const done = await deps.update(lg.id, (s) => { s.frenzy = next; return s; }).catch((e: Error) => ({ ok: false, error: e.message }));
+  if (!done.ok) {
+    console.error("frenzy: settings not saved", slug, done.error);
+    for (const id of [...r.made].reverse()) await drop(call, `/channels/${id}`);
+    return "Couldn't save the league's settings, so the Frenzy channels weren't made. Run `/frenzychannels` again.";
+  }
+  const unposted: string[] = [];
+  for (const id of [next.agentsId, next.signedId]) {
+    // never sent again: /frenzysync looks it up, so one that went through unanswered is still taken down
+    if (!(await call("POST", `/channels/${id}/messages`, { content: SETUP_NOTE, ...quiet })).ok) unposted.push(`<#${id}>`);
+  }
+  return [
+    `Free Agency Frenzy is set up: <#${next.agentsId}> and <#${next.signedId}>, where only the bot posts. They stay empty until an admin runs \`/frenzysync\` as free agency starts.`,
+    unposted.length ? `The note saying so may not have been posted in ${unposted.join(" and ")}.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+// ---------- action:Remove (both commands) ----------
 
 export async function removeFrenzy(slug: string, deps: FrenzyDeps): Promise<string> {
   try {
@@ -509,7 +604,7 @@ async function removeLocked(slug: string, deps: FrenzyDeps): Promise<string> {
     // not while someone's own channel sits in it
     const list = await call("GET", `/guilds/${st.guildId}/channels`);
     const empty = list.ok && Array.isArray(list.data) && !(list.data as Chan[]).some((c) => c.parent_id === st.categoryId);
-    if (empty && !(await drop(call, `/channels/${st.categoryId}`))) left.push("the Frenzy category");
+    if (empty && !(await drop(call, `/channels/${st.categoryId}`))) left.push(`the ${CATEGORY} category`);
   }
   const done = await deps.update(lg.id, (s) => { delete s.frenzy; return s; }).catch((e: Error) => ({ ok: false, error: e.message }));
   return [

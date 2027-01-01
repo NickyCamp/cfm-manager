@@ -32,9 +32,9 @@ async function started() {
 
 // ---------- setting up ----------
 
-test("/frenzysync makes a Frenzy category with two bot-only channels and posts the top 50 in order", async () => {
+test("/frenzysync makes a Free Agency Frenzy category with two bot-only channels and posts the top 50 in order", async () => {
   const f = await started();
-  const cat = f.w.channels.find((c) => c.type === 4 && c.name === "Frenzy")!;
+  const cat = f.w.channels.find((c) => c.type === 4 && c.name === "Free Agency Frenzy")!;
   for (const name of ["free-agents", "fa-signings"] as const) {
     const c = f.channel(name)!;
     assert.equal(c.parent_id, cat.id);
@@ -1006,7 +1006,7 @@ test("Remove deletes the channels and the category it made, and stops posting", 
 
 test("Remove keeps a category that was there before, or that has someone's own channel", async () => {
   const f = frenzyWorld();
-  f.w.channels.push({ id: "1", name: "frenzy", type: 4, messages: [] });
+  f.w.channels.push({ id: "1", name: "free agency frenzy", type: 4, messages: [] });
   await f.start();
   await removeFrenzy("test", f.deps);
   assert.deepEqual(f.w.channels.map((c) => c.id), ["1"]);

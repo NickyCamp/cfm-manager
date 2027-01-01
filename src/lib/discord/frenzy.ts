@@ -15,10 +15,14 @@ export const BOARD_SIZE = 50;
 export type FrenzyState = {
   guildId: string;
   categoryId: string;
-  /** The bot made the category (so Remove may delete it), rather than finding one named "Frenzy". */
+  /** The bot made the category (so Remove may delete it), rather than finding one named "Free Agency Frenzy". */
   ownCategory?: boolean;
   agentsId: string;
   signedId: string;
+  /** /frenzychannels made the channels and /frenzysync hasn't filled them: only the ids mean anything, and nothing runs. */
+  waiting?: boolean;
+  /** /frenzychannels' note is still to be taken down, in channels /frenzysync has since filled. */
+  note?: boolean;
   /** The /frenzysync pull (data.pulledAt): signings recorded before it are never posted. */
   from: string;
   season: number;

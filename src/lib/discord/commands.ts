@@ -416,6 +416,15 @@ export const COMMANDS = [
     ...SERVER_ONLY,
   },
   {
+    // /frenzychannels (Nick, 2027-01-01): the Frenzy channels ahead of time, empty until /frenzysync (frenzySync.ts).
+    name: "frenzychannels",
+    description: "Admins: make the Free Agency Frenzy channels ahead of time, empty until /frenzysync",
+    ...SERVER_ONLY,
+    options: [
+      { type: STRING, name: "action", description: "Leave empty to make them; Remove deletes the Frenzy channels", required: false, choices: [{ name: "Remove", value: "remove" }] },
+    ],
+  },
+  {
     // /frenzysync (Nick, 2026-12-31): Free Agency Frenzy's channels (frenzySync.ts). Run it as free agency starts.
     name: "frenzysync",
     description: "Admins: free agency starts: pull from EA now and make the Frenzy channels",

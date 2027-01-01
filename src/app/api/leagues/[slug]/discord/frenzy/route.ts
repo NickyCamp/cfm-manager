@@ -5,7 +5,7 @@ import { checkWorkerCall } from "@/lib/workerSig";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-// The sync worker calls this after a pull: the Frenzy channels (#free-agents, #fa-signings), if /frenzysync made them.
+// The sync worker calls this after a pull: the Frenzy channels (#free-agents, #fa-signings), once /frenzysync has filled them.
 // Signed with EA_TOKEN_KEY (src/lib/workerSig.ts).
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> }) {
   const started = Date.now();
