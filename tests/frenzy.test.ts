@@ -1368,6 +1368,16 @@ test("/frenzychannels twice: the second changes nothing and names them", async (
   assert.ok(f.w.calls.slice(calls).every((c) => c.startsWith("GET ")));
 });
 
+test("/frenzychannels while free agency is on: nothing changes and it warns not to run /frenzysync", async () => {
+  const f = await started();
+  const before = JSON.stringify(f.w.channels), state = JSON.stringify(f.state());
+  const r = await f.setUp();
+  assert.match(r, /already exist.*Free agency is on: they update after each sync until the draft class is in\. Don't run `\/frenzysync` now: it would wipe them and start over\./);
+  assert.doesNotMatch(r, /wipes them and fills them again/);
+  assert.equal(JSON.stringify(f.w.channels), before);
+  assert.equal(JSON.stringify(f.state()), state);
+});
+
 test("/frenzychannels with last year's filled channels: left as they are, and /frenzysync still wipes them", async () => {
   const f = await started();
   draftClass(f);

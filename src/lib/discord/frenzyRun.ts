@@ -558,7 +558,7 @@ async function setUpLocked(slug: string, guildId: string, deps: FrenzyDeps): Pro
   const chans = list.data as Chan[];
   const there = (old ? [old.agentsId, old.signedId] : []).filter((id) => chans.some((c) => c.id === id));
   if (there.length === 2) {
-    return `The Frenzy channels already exist: <#${there[0]}> and <#${there[1]}>. Nothing was changed. \`/frenzysync\` ${old!.waiting ? "fills them" : "wipes them and fills them again"} when free agency starts.`;
+    return `The Frenzy channels already exist: <#${there[0]}> and <#${there[1]}>. Nothing was changed. ${old!.waiting ? "\`/frenzysync\` fills them when free agency starts." : old!.closed ? "\`/frenzysync\` wipes them and fills them again when free agency starts." : "Free agency is on: they update after each sync until the draft class is in. Don't run \`/frenzysync\` now: it would wipe them and start over."}`;
   }
   if (there.length) {
     return `Only <#${there[0]}> of the two Frenzy channels is still there. Nothing was changed. \`/frenzysync\` makes both again when free agency starts; to set up empty ones now, run \`/frenzychannels action:Remove\`, then \`/frenzychannels\`.`;
