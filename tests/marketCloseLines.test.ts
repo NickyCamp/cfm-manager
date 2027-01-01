@@ -11,10 +11,11 @@ import { MARKETS_MAX_WAIT_MS, withMaxWait } from "@/lib/discord/rest";
 
 type Msg = { id: string; content: string; components: { components: { custom_id: string; disabled?: boolean; label: string }[] }[] };
 
-/** A Discord channel in memory. `fail` answers a message call in its place: "busy" (a long 429) or "throw". */
+/** A Discord channel in memory. `fail` answers a message call in its place: "busy" (a long 429), "throw", "gone" (404),
+ *  "bad" (400), or "lost" (the edit is applied, then the call throws). */
 function fakeDiscord() {
   const messages = new Map<string, Msg>();
-  const state = { messages, edits: [] as string[], deleted: [] as string[], fail: (() => undefined) as (method: string, id: string) => "busy" | "throw" | undefined, onCall: () => {} };
+  const state = { messages, edits: [] as string[], deleted: [] as string[], fail: (() => undefined) as (method: string, id: string) => "busy" | "throw" | "gone" | "bad" | "lost" | undefined, onCall: () => {} };
   let next = 1000;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const fetcher = (async (u: string | URL | Request, init?: RequestInit) => {
@@ -28,11 +29,14 @@ function fakeDiscord() {
     const bad = state.fail(method, id);
     if (bad === "throw") throw new Error("network");
     if (bad === "busy") return json({ retry_after: 600 }, 429);
+    if (bad === "gone") { messages.delete(id); return json({ code: 10008 }, 404); }
+    if (bad === "bad") return json({ code: 50035 }, 400);
     if (method === "DELETE") { messages.delete(id); state.deleted.push(id); return json({}); }
     const body = JSON.parse(String(init?.body));
     const at = method === "POST" ? String(next++) : id;
     messages.set(at, { id: at, content: body.content || "", components: body.components });
     if (method === "PATCH") state.edits.push(at);
+    if (bad === "lost") throw new Error("timeout");
     return json({ id: at });
   }) as typeof fetch;
   return { state, fetcher };
@@ -51,7 +55,7 @@ async function withDiscord(run: (d: ReturnType<typeof fakeDiscord>["state"]) => 
 const PLAYERS = [1, 2, 3, 4];
 const STRIKES = [150, 200, 250];
 const team = (id: number, abbr: string, name: string) => ({ id, abbr, name, city: name, user: "", primary: "#000000", conference: "NFC", division: "NFC North" });
-function league(final: boolean): { d: LeagueData; g: Game } {
+function league(final: boolean, suspended: number[] = []): { d: LeagueData; g: Game } {
   const g = { id: 7, stage: 1, week: 20, home: 1, away: 2, final, hs: final ? 24 : 0, as: final ? 10 : 0 } as Game;
   const d = {
     season: { year: 2027, stage: 1, week: 20, title: "Divisional Playoff" },
@@ -59,6 +63,7 @@ function league(final: boolean): { d: LeagueData; g: Game } {
     players: PLAYERS.map((id) => ({ id, first: "Player", last: String(id), team: 1, pos: "QB" })),
     games: [g],
     weeks: [],
+    suspended: { "20": suspended },
     lines: final ? PLAYERS.map((p) => ({ g: 7, p, t: 1, py: 220 })) : [],
   } as unknown as LeagueData;
   return { d, g };
@@ -82,12 +87,12 @@ function board(final: boolean, players = PLAYERS, price = 0.5): Market[] {
 
 const LINES = 1 + PLAYERS.length * STRIKES.length;
 const channel = (): GameChannel => ({ channelId: "c", messageId: null, entries: {} });
-const fill = (final: boolean, gc: GameChannel, o: { markets?: Market[]; deadline?: number; closes?: Map<number, CloseRow>; post?: boolean } = {}) => {
-  const { d, g } = league(final);
+const fill = (final: boolean, gc: GameChannel, o: { markets?: Market[]; deadline?: number; closes?: Map<number, CloseRow>; post?: boolean; suspended?: number[] } = {}) => {
+  const { d, g } = league(final, o.suspended);
   // capped like the sync, so a long 429 is answered at once
   return withMaxWait(MARKETS_MAX_WAIT_MS, () => fillGameChannel("test", d, g, o.markets ?? board(final), "tickets", gc, o.deadline ?? Infinity, o.closes, { post: o.post }));
 };
-const isLive = (m: Msg) => m.components.some((r) => r.components.some((c) => c.custom_id.startsWith("mk|") && !c.disabled));
+const isLive = (m: Msg) => Boolean(m.components?.some((r) => r.components.some((c) => c.custom_id.startsWith("mk|") && !c.disabled)));
 const live = (s: { messages: Map<string, Msg> }) => [...s.messages.values()].filter(isLive).length;
 const ids = (gc: GameChannel) => Object.values(gc.entries!).map((e) => e.messageId);
 const labelOf = (s: { messages: Map<string, Msg> }, gc: GameChannel, key: string) => s.messages.get(gc.entries![key].messageId)!.components[0].components[0].label;
@@ -160,9 +165,14 @@ test("closed in the saved state but live in Discord: the channel check reopens t
   const old = structuredClone(s.messages.get(gc.entries![key].messageId)!);
   await fill(true, gc);
   s.messages.set(old.id, old); // an older refresh wrote over the result after the sync saved it as closed
-  await removeDuplicateLines({ games: { "7": gc } }, ["7"], Infinity); // not over: left as saved
+  const open = await removeDuplicateLines({ games: { "7": gc } }, ["7"], Infinity); // not over: left as saved
   assert.equal(gc.entries![key].end, true);
-  await removeDuplicateLines({ games: { "7": gc } }, ["7"], Infinity, new Set(["7"]));
+  assert.deepEqual(open.reopened, []);
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => { said.push(a.join(" ")); };
+  const over = await removeDuplicateLines({ games: { "7": gc } }, ["7"], Infinity, new Set(["7"]));
+  assert.deepEqual(over.reopened, ["7"]);
+  assert.ok(said.some((l) => l.includes(key)));
   assert.equal(Object.values(gc.entries!).filter((e) => e.end).length, LINES - 1);
   await fill(true, gc);
   assert.equal(live(s), 0);
@@ -217,6 +227,73 @@ test("a closed line whose price moved waits behind the lines still to be closed"
   s.fail = (method, id) => (method === "PATCH" && ids(gc).includes(id) && ++taken > 1 ? "busy" : undefined);
   await fill(false, gc, { closes, markets: board(false, PLAYERS, 0.7) });
   assert.equal(gc.entries![last].end, true);
+}));
+
+test("a suspended player's line on a game that's over says the bets were refunded, not how it would have finished", () => withDiscord(async (s) => {
+  const gc = channel();
+  await fill(false, gc);
+  await fill(true, gc, { markets: board(true, [1, 3, 4]), suspended: [2] });
+  const key = "props-7-pass|2:py:200";
+  assert.equal(labelOf(s, gc, key), "Void — bets refunded");
+  assert.doesNotMatch(s.messages.get(gc.entries![key].messageId)!.content, /[✅❌]/u);
+  assert.match(labelOf(s, gc, "props-7-pass|1:py:200"), /Yes won/);
+  assert.equal(live(s), 0);
+}));
+
+test("a line off the board whose message is gone is forgotten, not posted again", () => withDiscord(async (s) => {
+  const gc = channel();
+  await fill(false, gc);
+  const key = "props-7-pass|2:py:200", id = gc.entries![key].messageId;
+  s.fail = (method, at) => (method === "PATCH" && at === id ? "gone" : undefined);
+  const r = await fill(true, gc, { markets: board(true, [1, 3, 4]) });
+  assert.equal(gc.entries![key], undefined);
+  assert.equal(s.messages.size, LINES); // header and lines, less the deleted one: nothing new
+  assert.equal(r.failed.size, 0);
+  assert.equal(live(s), 0);
+}));
+
+test("a line Discord refuses is logged with its status, code and key", () => withDiscord(async (s) => {
+  const gc = channel();
+  await fill(false, gc);
+  const key = "props-7-pass|1:py:200", id = gc.entries![key].messageId;
+  s.fail = (method, at) => (method === "PATCH" && at === id ? "bad" : undefined);
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => { said.push(a.join(" ")); };
+  await fill(true, gc);
+  assert.ok(said.some((l) => l.includes(key) && l.includes("400") && l.includes("50035")), said.join("\n"));
+}));
+
+test("a reopen that got through without an answer doesn't leave the line marked closed", () => withDiscord(async (s) => {
+  const gc = channel();
+  await fill(false, gc);
+  const closes = new Map([[7, { id: 1, gameId: 7, closeAt: new Date(Date.now() - 60_000).toISOString(), by: "a", kind: "site", at: "" } as CloseRow]]);
+  await fill(false, gc, { closes, post: false });
+  assert.equal(live(s), 0);
+  const key = "props-7-pass|1:py:200", id = gc.entries![key].messageId;
+  s.fail = (method, at) => (method === "PATCH" && at === id ? "lost" : undefined);
+  await fill(false, gc, { post: false }); // the kickoff is taken off: the edit lands, the answer doesn't
+  assert.equal(gc.entries![key].end, undefined);
+  s.fail = () => undefined;
+  await fill(false, gc, { closes, post: false });
+  assert.equal(live(s), 0);
+}));
+
+test("a new strike taking over a closed line's message drops its closed mark too", () => withDiscord(async (s) => {
+  const gc = channel();
+  await fill(false, gc);
+  const closes = new Map([[7, { id: 1, gameId: 7, closeAt: new Date(Date.now() - 60_000).toISOString(), by: "a", kind: "site", at: "" } as CloseRow]]);
+  await fill(false, gc, { closes, post: false });
+  const key = "props-7-pass|1:py:200", id = gc.entries![key].messageId;
+  // the kickoff is taken off and his 200+ line is now 225+: the new line is written over the old message, unanswered
+  const moved = board(false);
+  const o = moved.find((m) => m.key === "props-7-pass")!.outcomes.find((x) => x.id === "1:py:200")!;
+  Object.assign(o, { id: "1:py:225", label: "Player 1 225+ pass yds" });
+  s.fail = (method, at) => (method === "PATCH" && at === id ? "lost" : undefined);
+  await fill(false, gc, { markets: moved });
+  assert.equal(gc.entries![key].end, undefined);
+  s.fail = () => undefined;
+  await fill(false, gc, { closes, post: false }); // the old strike is back and closed again
+  assert.equal(isLive(s.messages.get(id)!), false);
 }));
 
 test("mergeEntrySigs: the refresh's closed mark comes with its signature", () => {

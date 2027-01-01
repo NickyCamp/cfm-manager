@@ -202,11 +202,16 @@ const isShut = (e: EntryMsg) => e.components.every((row) => (row.components as C
  *  group gone): the message still gets its buttons closed and, once the box score is in, its result. */
 function leftLine(d: LeagueData, g: Game, key: string): EntryMsg {
   const [market, oid] = key.split("|");
-  const res = g.forced || g.disconnect || d.overlaysUnread ? null : propResult(d, g.id, oid);
+  // /suspendbet refunded every bet on him that week, settled ones too: there's no result to show
+  const voided = Boolean(d.suspended?.[String(g.week)]?.includes(Number(oid.split(":")[0])));
+  const res = voided || g.forced || g.disconnect || d.overlaysUnread ? null : propResult(d, g.id, oid);
+  const shut = voided ? btn("Void — bets refunded", GREY, `mkx|${market}|${oid}|void`, true)
+    : res ? btn(res === "won" ? "Yes won" : "No won", GREY, `mkx|${market}|${oid}`, true)
+    : btn("🔒 Closed at kickoff", GREY, `mkx|${market}|${oid}|closed`, true);
   return {
     key,
     content: `**${propLabelFromId(d, oid) ?? "This line"}**${res === "won" ? " ✅" : res === "lost" ? " ❌" : ""}`,
-    components: [{ type: 1, components: [res ? btn(res === "won" ? "Yes won" : "No won", GREY, `mkx|${market}|${oid}`, true) : btn("🔒 Closed at kickoff", GREY, `mkx|${market}|${oid}|closed`, true)] }],
+    components: [{ type: 1, components: [shut] }],
   };
 }
 
@@ -673,7 +678,8 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     await removeStrays(guildId, state).catch(() => 0);
 
     phase("fill");
-    let edits = 0, unfinished = 0;
+    let edits = 0;
+    const waiting = new Set<string>(); // game channels with something left for the next run
     // Channels that have never been filled go first (2026-12-10): re-pricing makes every already-posted line
     // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
     // Ahead of those: games that are over and still have a line to close, so re-pricing can't starve the closing.
@@ -683,10 +689,10 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     const filled: string[] = []; // game channels whose fill finished this run (only those are checked for stray copies)
     await Promise.all(Array.from({ length: 8 }, async () => {
       for (let g = queue.shift(); g; g = queue.shift()) {
-        if (Date.now() > deadline) { unfinished++; continue; }
+        if (Date.now() > deadline) { waiting.add(String(g.id)); continue; }
         const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes, { threads: threadsReady(state!, state!.games[String(g.id)].channelId) });
         edits += r.n;
-        if (!r.done || r.failed.size) unfinished++; // a line Discord didn't take is tried again next run
+        if (!r.done || r.failed.size) waiting.add(String(g.id)); // a line Discord didn't take is tried again next run
         if (r.done) filled.push(String(g.id));
         if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
       }
@@ -698,8 +704,10 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     // CLEANUP_STOP_BEFORE_MS before the hard stop, so locking and ordering below still have their time: the fill often uses
     // the whole budget, and a cleanup bound by the fill deadline got only seconds (2026-12-21: most channels not checked).
     phase("cleanup");
-    const dup = await removeDuplicateLines(state, filled, hardStop - CLEANUP_STOP_BEFORE_MS, over).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
+    const dup = await removeDuplicateLines(state, filled, hardStop - CLEANUP_STOP_BEFORE_MS, over).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0, reopened: [] as string[] }; });
     const duplicates = dup.removed;
+    for (const id of dup.reopened) waiting.add(id);
+    const unfinished = waiting.size;
     phase("lockorder");
     const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)], hardStop).catch(() => "");
     await orderMarketChannels(guildId, state, hardStop).catch(() => {});
@@ -907,6 +915,8 @@ export async function fillGameChannel(slug: string, d: LeagueData, g: Game, mark
     console.error(`${method} ${path} failed`, e.message);
     return { ok: false, status: 0, data: {} as Record<string, unknown> };
   });
+  const refused = (what: string, key: string, r: { status: number; data: Record<string, unknown> }) =>
+    console.error(`market line ${what} not accepted: ${key} in ${gc.channelId}, status ${r.status}, code ${String(r.data?.code ?? "none")}`);
   // the channel's name and kickoff note are posted and renamed only under the lock (the edit-only path can't)
   if (post) await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
   const embed = gameEmbed(slug, d, g, markets, cur);
@@ -945,24 +955,35 @@ export async function fillGameChannel(slug: string, d: LeagueData, g: Game, mark
     if (!have && over && left.length && e.key.startsWith("props-")) continue;
     const end = isShut(e) ? { end: true } : {};
     const body = { content: stamped(e), components: e.components, allowed_mentions: { parse: [] } };
+    // reopening: drop the mark first, so an edit that got through without an answer can't leave a live line marked closed
+    if (have && !end.end) delete have.end;
     const r = have ? await call("PATCH", `/channels/${gc.channelId}/messages/${have.messageId}`, body) : null;
     if (r?.ok) { gc.entries[e.key] = { messageId: have!.messageId, sig, ...end }; n++; continue; }
     failed.add(e.key);
+    if (r) refused("edit", e.key, r);
     if (r && !isGone(r)) continue; // Discord is busy: leave the line and try next time, rather than post a second copy
     if (!post) continue; // its message is gone: the next sync posts it again
+    // a line that has left the board is never posted again: once its message is deleted, forget it
+    if (r && left.includes(e.key)) {
+      if (r.status === 404) { delete gc.entries[e.key]; failed.delete(e.key); }
+      continue;
+    }
     if (!have) {
       const spare = pickSpare(spares, e.key);
       if (spare) {
         spares.splice(spares.indexOf(spare), 1);
         const old = gc.entries[spare];
+        if (!end.end) delete old.end;
         const sp = await call("PATCH", `/channels/${gc.channelId}/messages/${old.messageId}`, body);
         if (sp.ok) { delete gc.entries[spare]; gc.entries[e.key] = { messageId: old.messageId, sig, ...end }; failed.delete(e.key); n++; continue; }
+        refused("edit", spare, sp);
         if (!isGone(sp)) { held.add(spare); continue; } // Discord is busy: leave the spare under its old key and skip the line
         delete gc.entries[spare]; // its message is gone: post the line as a new one
       }
     }
     const p = await call("POST", `/channels/${gc.channelId}/messages`, body);
     if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig, ...end }; failed.delete(e.key); n++; }
+    else refused("post", e.key, p);
   }
   if (!post || over) return { n, done: true, failed }; // once betting is over no posted line is deleted
   // Lines that left the board (a player suspended with /suspendbet, or hurt since the channel was filled):
@@ -1052,8 +1073,9 @@ export function savedIdsIntact(tracked: Set<string>, seen: Set<string>, wholeCha
   return true;
 }
 
-export async function removeDuplicateLines(state: Pick<MarketChannels, "games">, gameIds: string[], deadline: number, over: Set<string> = new Set()): Promise<{ removed: number; skipped: number }> {
-  const none = { removed: 0, skipped: 0 };
+export async function removeDuplicateLines(state: Pick<MarketChannels, "games">, gameIds: string[], deadline: number, over: Set<string> = new Set()): Promise<{ removed: number; skipped: number; reopened: string[] }> {
+  const reopened: string[] = []; // games with a line saved as closed that Discord still shows with a button
+  const none = { removed: 0, skipped: 0, reopened };
   const todo = gameIds.map((id) => ({ id, gc: state.games[id] })).filter((x) => Boolean(x.gc?.channelId));
   if (!todo.length || Date.now() > deadline) return none;
   const me = await dc("GET", "/users/@me");
@@ -1070,7 +1092,10 @@ export async function removeDuplicateLines(state: Pick<MarketChannels, "games">,
       for (let page = 0; page < 10; page++) {
         if (Date.now() > deadline) { cut = true; break; } // out of time mid-channel: leave it whole for the next run
         const r = await dc("GET", `/channels/${gc.channelId}/messages?limit=100${before ? `&before=${before}` : ""}`);
-        if (!r.ok || !Array.isArray(r.data)) break; // what was found so far is still a stray
+        if (!r.ok || !Array.isArray(r.data)) { // what was found so far is still a stray
+          console.error(`channel check couldn't read ${gc.channelId}, status ${r.status}, code ${String(r.data?.code ?? "none")}`);
+          break;
+        }
         const msgs = r.data as unknown as { id: string; author?: { id?: unknown }; components?: unknown }[];
         if (!msgs.length) { whole = true; break; }
         for (const m of msgs) seen.add(String(m.id));
@@ -1078,7 +1103,12 @@ export async function removeDuplicateLines(state: Pick<MarketChannels, "games">,
         // that it was closed, so the next run edits it again
         if (over.has(id)) {
           const live = new Set(liveBetLines(msgs));
-          for (const [key, e] of Object.entries(gc.entries || {})) if (live.has(e.messageId)) gc.entries![key] = { messageId: e.messageId, sig: "" };
+          for (const [key, e] of Object.entries(gc.entries || {})) {
+            if (!e.end || !live.has(e.messageId)) continue; // one not saved as closed is edited next run anyway
+            console.error(`channel check: ${key} in ${gc.channelId} was saved as closed but still has a button, editing it again`);
+            gc.entries![key] = { messageId: e.messageId, sig: "" };
+            if (!reopened.includes(id)) reopened.push(id);
+          }
         }
         strays.push(...strayBetLines(msgs, botId, tracked));
         before = String(msgs[msgs.length - 1].id);
@@ -1091,7 +1121,7 @@ export async function removeDuplicateLines(state: Pick<MarketChannels, "games">,
       n += await deleteMessages(gc.channelId, strays, deadline);
     } catch (e) { console.error("duplicate lines in a game channel", (e as Error).message); }
   }
-  return { removed: n, skipped };
+  return { removed: n, skipped, reopened };
 }
 
 /** Deletes the given messages from a channel: bulk (2 to 100, under 14 days old) where it can, the rest one by one.
