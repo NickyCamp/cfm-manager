@@ -1425,6 +1425,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .fa-fit:hover, .fa-fit.picked { background: var(--rail); border-color: var(--line); }
 .fa-role { font-size: 0.68rem; color: var(--ink-soft); }
 .fa-fit.starter .fa-role { color: var(--ink); font-weight: 700; }
+@media (max-width: 640px) { .fa-fits { width: 180px; } }
 .pl-view-tabs { margin-bottom: 12px; }
 .pl-pos-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 14px; }
 .pl-tbl .pl-pinned { background: rgba(var(--accent-rgb), .12); }

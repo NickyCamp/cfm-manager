@@ -30,7 +30,7 @@ export default async function FreeAgentsPage({ params, searchParams }: Props) {
       <div className="wrap wide">
         <h2>Free Agents</h2>
         {d.season.stage === OFFSEASON_STAGE && (
-          <p className="notice"><strong>It&apos;s free agency.</strong> The league is in the offseason and these players are still unsigned.</p>
+          <p className="notice"><strong>It&apos;s the offseason:</strong> these players are still unsigned.</p>
         )}
         <p className="muted" style={{ maxWidth: "72ch" }}>
           Every available free agent, {d.season.year} {d.season.title}, with Madden&apos;s ask and the teams he&apos;d help. Click a column header to sort.

@@ -54,6 +54,15 @@ test("no first backup: a backup fit at any rating, worth no upgrade", () => {
   assert.deepEqual(fitsFor(agent("QB", 55), [90]), [{ team: 1, starter: false, upgrade: 0 }]);
 });
 
+test("kickers and punters: starting jobs only, never a backup fit", () => {
+  for (const pos of ["K", "P"]) {
+    assert.deepEqual(fitsFor(agent(pos, 70), [80]), []); // no second man to carry
+    assert.deepEqual(fitsFor(agent(pos, 70), [80, 50]), []); // nor in place of one
+    assert.deepEqual(fitsFor(agent(pos, 85), [80]), [{ team: 1, starter: true, upgrade: 5 }]);
+    assert.deepEqual(fitsFor(agent(pos, 60), []), [{ team: 1, starter: true, upgrade: 60 }]);
+  }
+});
+
 test("starting spots: three receivers and corners, two tackles, one everywhere else", () => {
   assert.deepEqual(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT", "LEDG", "REDG", "DT", "SAM", "MIKE", "WILL", "CB", "FS", "SS", "K", "P", "LS"].map(startersAt),
     [1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 3, 1, 1, 1, 1, 1]);

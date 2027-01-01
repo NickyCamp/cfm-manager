@@ -196,9 +196,9 @@ export function FreeAgentsTable({ slug, teams, rows, initial }: { slug: string; 
               {th("dev", "Dev", "Dev trait", "")}
               {hasArch && th("arch", "Best archetype", "Sort by its rating", "")}
               {th("years", "Yrs", "Years asked for")}
-              {th("salary", "Salary", "Base salary over the whole deal")}
+              {th("salary", "Total salary", "Base salary over the whole deal")}
               {th("bonus", "Bonus", "Signing bonus")}
-              {th("hit", "Yr 1 cap hit", "Cap hit in the deal's first year")}
+              {th("hit", "Yr 1 cap hit", "Cap hit in the deal's first year; the site's estimate for a deal longer than a year")}
               {th("fits", "Teams he fits", "Sort by how many teams", "")}
             </tr>
           </thead>
@@ -247,9 +247,11 @@ export function FreeAgentsTable({ slug, teams, rows, initial }: { slug: string; 
         )}
       </div>
       <p className="hint">
-        Starter: he beats the weakest starter at his position, or the team is short there. Backup: he beats the first backup by 3 or more OVR, or the team has none.
+        Starter: he beats the weakest starter at his position, or the team is short there. Backup: he beats the first backup by 3 or more OVR, or the team has none. Kickers and punters only count as starters.
         Starting spots: WR 3, CB 3, DT 2, every other position 1. The team&apos;s cap space now has to cover the first-year cap hit of his ask (with no ask, need alone counts).
         Teams where he&apos;d start come first, then backup spots, each by biggest upgrade. Practice squads aren&apos;t counted.
+        For a deal longer than one year, the Yr 1 cap hit is the site&apos;s estimate.
+        {hasArch && " EA doesn't send archetype ratings; Best archetype is estimated from his ratings."}
       </p>
     </div>
   );

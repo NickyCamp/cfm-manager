@@ -13,6 +13,9 @@ export const startersAt = (pos: string) => STARTERS[pos] ?? 1;
 /** How much better than the current first backup he has to be to count as a fit there. */
 export const BACKUP_MARGIN = 3;
 
+/** Teams don't carry a second one of these, so there's no backup job to fit. */
+const NO_BACKUP = new Set(["K", "P"]);
+
 /** upgrade: his OVR less that of the man he'd replace. An empty starting spot replaces nobody (his whole OVR); an empty
  *  backup spot behind a full set of starters isn't an upgrade on anyone (0), so it ranks after every real one. */
 export type Fit = { team: number; starter: boolean; upgrade: number };
@@ -48,6 +51,7 @@ export function needFor(ovr: number, pos: string, depth: number[]): Omit<Fit, "t
   const n = startersAt(pos);
   if (depth.length < n) return { starter: true, upgrade: ovr };
   if (ovr > depth[n - 1]) return { starter: true, upgrade: ovr - depth[n - 1] };
+  if (NO_BACKUP.has(pos)) return null;
   const backup = depth[n];
   if (backup === undefined) return { starter: false, upgrade: 0 };
   return ovr - backup >= BACKUP_MARGIN ? { starter: false, upgrade: ovr - backup } : null;
