@@ -34,7 +34,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
-  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["draftorder", "Round 1 draft order (traded picks marked)"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
+  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["draftorder", "Round 1 draft order (traded picks marked)"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box) or a player (player box)"],
   ["playabilityrec", "Ability stack (player box) or team lineup (team box, group box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box for one team)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
@@ -138,9 +138,13 @@ const PLAIN = [
   { name: "amnesty", description: "50% amnesty: a player's contract and the rebuilt deal: 50% in 1 season, or 25% + 25% over 2", ...ANYWHERE, options: [player] },
   {
     name: "cap",
-    description: "Cap space now and projected; pick a team for its breakdown and a season to focus on",
+    description: "Cap space now and projected; a team for its breakdown, or a player for his contract picture",
     ...ANYWHERE,
-    options: [team(false), { type: INTEGER, name: "year", description: "Season, e.g. 2028 (this season and the next 4)", required: false, min_value: 2000, max_value: 2100 }],
+    options: [
+      team(false),
+      { ...player, required: false, description: "A player's contract and cap picture instead (start typing a name)" },
+      { type: INTEGER, name: "year", description: "Season, e.g. 2028 (this season and the next 4); not used for a player", required: false, min_value: 2000, max_value: 2100 },
+    ],
   },
   { name: "team", description: "A team's record, cap space and best players", ...ANYWHERE, options: [team(true)] },
   {
@@ -253,11 +257,11 @@ export const COMMANDS = [
     ...ANYWHERE,
     options: [
       { type: STRING, name: "league", description: "Start typing: every league you're in (link your account with /connect)", required: true, autocomplete: true },
-      { type: STRING, name: "player", description: "A player's card (start typing a name from that league)", required: false, autocomplete: true },
+      { type: STRING, name: "player", description: "A player's card (start typing a name); with the cap box, his contract and cap picture", required: false, autocomplete: true },
       { type: STRING, name: "tws", description: "A team's game this week (or the week box): start typing a team", required: false, autocomplete: true },
       { type: STRING, name: "stats", description: "Top 10 in a stat this season (add the team box for one team)", required: false, autocomplete: true },
       { type: STRING, name: "team", description: "A team's page (start typing a team); add the group box for one position group", required: false, autocomplete: true },
-      { type: STRING, name: "cap", description: "A team's cap space by year (add the year box to focus a season)", required: false, autocomplete: true },
+      { type: STRING, name: "cap", description: "A team's cap space by year (year box: one season; player box: a player's picture)", required: false, autocomplete: true },
       { type: STRING, name: "contract", description: "What a player will likely ask for on his next deal", required: false, autocomplete: true },
       { type: STRING, name: "more", description: "Standings, playoffs, scores, schedule, rookies, expiring deals, fun fact, packs, league info", required: false, choices: LEAGUE_MORE.map(([value, name]) => ({ name, value })) },
       { ...group(false), description: "Players (or rookies) in one position group (OL, DL, DB…); with the team box, just that team" },
