@@ -1529,7 +1529,7 @@ function playerCapEmbed(d: LeagueData, p: Player, v: CapCardView, url: Url, foot
   const fields: NonNullable<Embed["fields"]> = [];
   if (c) {
     const rows = c.seasons.map((s) => `${s.year}: **${money(s.hit)}**${s.dead ? ` (+${money(s.dead)} void)` : ""}${s.projected ? " proj." : ""}`);
-    fields.push({ name: "Contract by year", value: [`${c.length} yrs, ${money(c.total)} (${money(c.bonus)} bonus)`, ...rows, `-# ${c.note}`].join("\n") });
+    fields.push({ name: "Contract by year", value: [`${c.length} yr${c.length === 1 ? "" : "s"}, ${money(c.total)} (${money(c.bonus)} bonus)`, ...rows, `-# ${c.note}`].join("\n") });
   }
   const move = (m: CapMove) => `${m.kind === "cut" ? "Cut" : "Trade"} in ${m.year}: **${money(m.now + m.later)} dead** (${splitText(m)}) · ${savedText(m)}`;
   if (v.moves.length) {

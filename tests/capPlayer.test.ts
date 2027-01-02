@@ -201,6 +201,25 @@ test("cut and trade: the fixture deals by hand, and waiting only when it leaves 
   assert.deepEqual(free.waiting, []);
 });
 
+test("waiting a season: not shown when a guarantee runs past this season, the deal was restructured or the penalty is short", () => {
+  const waiting = (o: Partial<Player>) => {
+    const d = league(player(1, o));
+    return capCardView(d, d.players[0]);
+  };
+  assert.equal(waiting({}).waiting.length, 2, "all bonus: shown");
+  assert.equal(waiting({ contract: GUARANTEED }).waiting.length, 2, "only this season guaranteed: next season is all bonus");
+  // $10M guaranteed: $5M this season and $5M after it, which a cut next season would charge that season
+  const past = waiting({ contract: { ...GUARANTEED, releasePenalty: 22 * M } });
+  assert.deepEqual([past.moves[0].now, past.moves[0].later], [9 * M, 13 * M]);
+  assert.deepEqual(past.waiting, []);
+  const before = { ...PLAIN, salary: PLAIN.salary + 5 * M, bonus: PLAIN.bonus - 5 * M };
+  assert.deepEqual(waiting({ restructure: { year: 2027, fromYear: 2027, before } as Player["restructure"] }).waiting, [], "restructured");
+  // the penalty leaves less for next season than the bonus still uncharged: the schedule doesn't fit it
+  const short = waiting({ contract: { ...PLAIN, releasePenalty: 12 * M, releaseSavings: 2 * M } });
+  assert.deepEqual([short.moves[0].now, short.moves[0].later], [7 * M, 5 * M]);
+  assert.deepEqual(short.waiting, []);
+});
+
 test("contract by year: each remaining season, this one Madden's and later ones marked projected", () => {
   const d = standard();
   const c = capCardView(d, d.players[0]).contract!;
@@ -310,6 +329,9 @@ test("/cap player: Discord refusing the upload gets the words; the signed link d
   const fb = m.fileFallback!();
   assert.equal(messageFiles(fb).length, 0);
   assert.deepEqual(fieldNames(fb), ["Next deal estimate"]);
+  const oneYear = league(player(1, { contract: { ...PLAIN, length: 1, yearsLeft: 1, releasePenalty: 4 * M } }));
+  const text = (await runCommand(interaction(world(oneYear).guild, "cap", { player: "1" }), BASE)).fileFallback!();
+  assert.match(field(text, "Contract by year"), /^1 yr, \$36\.0M /);
   assert.match(fb.embeds![0].description!, /\nFree agent: no contract\.$/);
   const link = fb.embeds![0].image!.url;
   const ok = await GET(new Request(link));

@@ -28,7 +28,7 @@ export type CapCardView = {
   contract?: { length: number; yearsLeft: number; total: number; bonus: number; capHit: number; seasons: CapSeasonRow[]; note: string };
   /** This season, cut then trade. */
   moves: CapMove[];
-  /** The same a season later, only when waiting leaves less dead money (cut or trade). */
+  /** The same a season later, only when waiting leaves less dead money and next season is all bonus. */
   waiting: CapMove[];
   /** Team players only. share and rank need a cap hit; room is what /cap team shows. */
   context?: {
@@ -68,13 +68,14 @@ export function capCardView(d: LeagueData, p: Player): CapCardView {
         return { kind, year: years[0], now, later, saved };
       });
       view.moves = moves(tp, td.years);
-      if (c.yearsLeft > 1) {
-        // A season from now: the same rules over the seasons that are left. The penalty then is what a cut today
-        // would leave for next season, and the bonus still uncharged is today's less this season's share.
-        const next: TradePlayer = {
-          ...tp, hits: tp.hits.slice(1), bonus: tp.bonus.slice(1), dead: tp.dead.slice(1),
-          pen: cutDead(tp)[1], sav: undefined, ub: tp.ub == null ? undefined : Math.max(0, tp.ub - (tp.bonus[0] || 0)),
-        };
+      // Waiting a season is only shown when what a cut today would leave for next season is exactly the bonus still
+      // uncharged then. More than that is guaranteed salary, which Madden charges in the season of the cut (a year
+      // earlier than the bonus split would put it); less means the bonus schedule doesn't fit Madden's penalty; and
+      // a restructured deal (no `ub`) can't be told. Slack: the same rounding cutSplit allows.
+      const uncharged = tp.ub == null ? undefined : Math.max(0, tp.ub - (tp.bonus[0] || 0));
+      if (c.yearsLeft > 1 && uncharged != null && Math.abs(cutDead(tp)[1] - uncharged) <= 20_000) {
+        // A season from now: the same rules over the seasons that are left.
+        const next: TradePlayer = { ...tp, hits: tp.hits.slice(1), bonus: tp.bonus.slice(1), dead: tp.dead.slice(1), pen: cutDead(tp)[1], sav: undefined, ub: uncharged };
         const later = moves(next, td.years.slice(1));
         if (later.some((m, i) => m.now + m.later < view.moves[i].now + view.moves[i].later)) view.waiting = later;
       }
