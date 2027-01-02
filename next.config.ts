@@ -28,6 +28,7 @@ const nextConfig: NextConfig = {
     "/api/discord/matchup": [FONTS, ...CARD_ART],
     "/api/discord/amnesty": [FONTS],
     "/api/discord/log": [FONTS],
+    "/api/discord/capcard": [FONTS],
     "/api/leagues/[slug]/redemptions/admin": [FONTS], // posting an event draws the #redemption-info picture
     "/api/leagues/[slug]/trade-proposal": [FONTS, ...CARD_ART],
     // Pictures drawn inside the command (and the game posts), not fetched from a link:

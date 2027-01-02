@@ -64,6 +64,12 @@ export function amnestyImageUrl(base: string, slug: string, playerId: number, v?
   return `${base}/api/discord/amnesty?l=${encodeURIComponent(slug)}&p=${playerId}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
 
+/** The /cap player picture (contract and cap situation). */
+export function capCardImageUrl(base: string, slug: string, playerId: number, v?: string) {
+  const exp = expiry(), key = `cc${playerId}`;
+  return `${base}/api/discord/capcard?l=${encodeURIComponent(slug)}&p=${playerId}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
+}
+
 /** The /gamelog (season key "2027" / "nfl-2025") or /yearlog ("career") picture for one player. */
 export function logImageUrl(base: string, slug: string, playerId: number, season: string, v?: string) {
   const exp = expiry(), key = `log${playerId}-${season}`;

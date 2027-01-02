@@ -15,13 +15,13 @@ import {
   teamCapProjection, teamPlayers, weekTitle, defaultScoresWeek,
 } from "@/lib/league/derive";
 import { capSpace, capUnknown, money } from "@/lib/league/format";
-import { projectPlayer } from "@/lib/league/projection";
+import { projectPlayer, projectionNote } from "@/lib/league/projection";
 import { leagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend } from "@/lib/league/recommend";
 import { askCapFor, expiringAsks, expiringPlayers, expiringView, marketOf } from "./expiringView";
 import { standInArt } from "@/lib/league/headshots";
-import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, draftOrderImageUrl, expiringImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
+import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, capCardImageUrl, cardImageUrl, compareImageUrl, draftOrderImageUrl, expiringImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { attached, abilityRecInputs, cardPicture, draftOrderOwners, draftOrderPicture, drawPng, matchupPicture, packPicture } from "./pictures";
@@ -29,6 +29,8 @@ import { renderGameLog, renderYearLog } from "./logImage";
 import { renderCompare } from "./compareImage";
 import { renderStats, renderTeamStats } from "./statsImage";
 import { renderAmnesty } from "./amnestyImage";
+import { renderCapCard } from "./capCardImage";
+import { capCardView, ordinal, savedText, splitText, type CapCardView, type CapMove } from "./capCardView";
 import { renderExpiring, renderPlayers } from "./playersImage";
 import { abilityRecMetrics, renderAbilityRec } from "./abilityRecImage";
 import { lineupPictures, renderLineupRec } from "./lineupRecImage";
@@ -521,7 +523,7 @@ const LEAGUE_PICK_CMDS = new Set(["player", "playabilityrec", "gamelog", "yearlo
 // Boxes that are a command themselves, and which plain-command option their value becomes.
 const BOX_CMDS: [box: string, cmd: string, as: string][] = [["tws", "tws", "team"], ["stats", "stats", "category"], ["cap", "cap", "team"], ["contract", "contract", "player"], ["player", "player", "player"], ["team", "team", "team"]];
 // Which helper boxes each command also reads.
-const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "group", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player", "team", "show", "group", "scheme"] };
+const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year", "player"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "group", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player", "team", "show", "group", "scheme"] };
 
 /**
  * /league league:<slug> <box>:<value> …  →  the plain command with its own options, plus the picked league.
@@ -735,6 +737,12 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       return p ? { embeds: [contractEmbed(d, p, url, footer)] } : reply("No player by that name. Pick one from the list as you type.");
     }
     case "cap": {
+      // A player: his contract and cap picture, in place of the team or league view (the year box doesn't apply).
+      const pv = opt(i, "player");
+      if (pv != null && pv !== "") {
+        const p = findPlayer(d, pv);
+        return p ? playerCapCmd(lg, d, p, url, footer, base) : reply("No player by that name. Pick one from the list as you type.");
+      }
       const years = capYears(d);
       const y = Number(opt(i, "year")) || years[0];
       if (!years.includes(y)) return reply(`Pick a season from ${years[0]} to ${years[years.length - 1]}.`);
@@ -1426,8 +1434,7 @@ function capByYear(d: LeagueData, p: Player): string {
   const ys = capYears(d).filter((y) => pr.hits[y] != null || pr.dead[y]);
   if (!ys.length) return "";
   const rows = ys.map((y) => `${y}: **${money(pr.hits[y] ?? 0)}**${pr.dead[y] ? ` (+${money(pr.dead[y])} void)` : ""}`);
-  const how = pr.source === "formula" ? (pr.estimated ? "Future years are an estimate of how Madden laid out his extension." : "Future years are projected from his deal.") : pr.source === "restructured" ? "Future years include his restructure." : pr.source === "madden" ? "Future years are as shown on Madden's cap screens." : "Future years follow his real NFL contract.";
-  return `${rows.join("\n")}\n-# ${how}`;
+  return `${rows.join("\n")}\n-# ${projectionNote(pr)}`;
 }
 
 function playerEmbed(d: LeagueData, p: Player, url: Url, footer: Footer): Embed {
@@ -1505,6 +1512,53 @@ function amnestyEmbed(d: LeagueData, p: Player, url: Url, footer: Footer, image?
       "-# Commissioner: Edit Player › Contract, check the card's penalty, then his manager cuts him.",
     ].join("\n"),
   };
+}
+
+/**
+ * /cap player (Nick, 2027-01-01): the title and one line over his picture. full: no picture (it couldn't be drawn
+ * or Discord refused the upload), so everything the picture shows goes in words.
+ */
+function playerCapEmbed(d: LeagueData, p: Player, v: CapCardView, url: Url, footer: Footer, image: string, full: boolean): Embed {
+  const t = v.team;
+  const c = v.contract;
+  const head = `${p.pos} · ${teamLabel(t)} · ${p.ovr} OVR · ${devName(p.dev)} · Age ${p.age}`;
+  const now = c ? `${v.year} cap hit **${money(c.capHit)}** · ${c.yearsLeft} year${c.yearsLeft === 1 ? "" : "s"} left`
+    : !t ? "Free agent: no contract." : p.ps ? "Practice squad: EA shows no contract money." : "EA shows no current contract.";
+  const embed: Embed = { title: `${fullName(p)}: contract and cap`, url: url(`/players/${p.id}`), color: hexColor(t?.primary), footer, image: { url: image } };
+  if (!full) return { ...embed, description: `${head}\n${now}` };
+  const fields: NonNullable<Embed["fields"]> = [];
+  if (c) {
+    const rows = c.seasons.map((s) => `${s.year}: **${money(s.hit)}**${s.dead ? ` (+${money(s.dead)} void)` : ""}${s.projected ? " proj." : ""}`);
+    fields.push({ name: "Contract by year", value: [`${c.length} yr${c.length === 1 ? "" : "s"}, ${money(c.total)} (${money(c.bonus)} bonus)`, ...rows, `-# ${c.note}`].join("\n") });
+  }
+  const move = (m: CapMove) => `${m.kind === "cut" ? "Cut" : "Trade"} in ${m.year}: **${money(m.now + m.later)} dead** (${splitText(m)}) · ${savedText(m)}`;
+  if (v.moves.length) {
+    const wait = v.waiting.length ? [`Less dead money if you wait until ${v.waiting[0].year} (projected):`, ...v.waiting.map(move)] : [];
+    fields.push({ name: "Cut / trade now", value: [...v.moves.map(move), ...wait].join("\n") });
+  }
+  if (v.context) {
+    const x = v.context;
+    fields.push({ name: "Team cap", value: [
+      x.share ? `${x.share.pct.toFixed(1)}% of the ${v.year} cap` : "",
+      x.rank ? `${ordinal(x.rank.rank)} highest ${v.year} cap hit of ${x.rank.of} at ${p.pos}` : "",
+      ...x.room.map((r) => `${t!.abbr} room ${r.year}${r.projected ? " proj." : ""}: ${r.space == null ? "**unknown**" : `**${money(r.space)}**`}`),
+      x.fromContracts ? "-# From contracts: EA sent no standings for this team." : "",
+    ].filter(Boolean).join("\n") });
+  }
+  if (v.ask) {
+    const { rec, madden } = v.ask;
+    fields.push({ name: "Next deal estimate", value: `**${rec.length} yr${rec.length === 1 ? "" : "s"}, ${money(rec.total)}**\n${money(rec.apy)}/yr · ${money(rec.bonus)} bonus${madden ? `\nMadden's in-game ask: ${madden.length} yr${madden.length === 1 ? "" : "s"}, ${money(madden.total)}` : ""}` });
+  }
+  return { ...embed, description: c ? head : `${head}\n${now}`, fields };
+}
+
+/** /cap player: the picture; without it (it can't be drawn, or Discord refuses the upload) the same in words. */
+async function playerCapCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: Url, footer: Footer, base: string): Promise<Message> {
+  const view = capCardView(d, p);
+  const file = await drawPng(() => renderCapCard(d, p, lg.name, view), "capcard.png");
+  const link = () => capCardImageUrl(base, lg.slug, p.id, d.pulledAt);
+  const asText = (): Message => ({ embeds: [playerCapEmbed(d, p, view, url, footer, attached(undefined, link), true)] });
+  return file ? { file, embeds: [playerCapEmbed(d, p, view, url, footer, attached(file, link), false)], fileFallback: asText } : asText();
 }
 
 /** A team's cap, focused on one season (this season by default). over: negative space that season. */

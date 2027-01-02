@@ -21,6 +21,13 @@ export type Projection = {
 };
 
 
+/** Where the seasons after this one come from, in words (the /player embed and the /cap player picture). */
+export function projectionNote(pr: Projection): string {
+  if (pr.source === "formula") return pr.estimated ? "Future years are an estimate of how Madden laid out his extension." : "Future years are projected from his deal.";
+  if (pr.source === "restructured") return "Future years include his restructure.";
+  return pr.source === "madden" ? "Future years are as shown on Madden's cap screens." : "Future years follow his real NFL contract.";
+}
+
 function plainProjection(p: Player, currentYear: number, cap?: number): Projection {
   const c = contractInput(p, cap);
   if (p.screen) {
