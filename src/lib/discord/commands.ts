@@ -460,6 +460,7 @@ export const COMMANDS = [
       { type: SUB_COMMAND, name: "inventory", description: "Your Tickets, the items you hold and how much of each limit you've used" },
       { type: SUB_COMMAND, name: "buy", description: "Buy an item with Tickets (you confirm first)", options: [
         { type: STRING, name: "item", description: "Start typing an item", required: true, autocomplete: true },
+        { type: INTEGER, name: "quantity", description: "How many to buy (1 if left out)", required: false, min_value: 1 },
       ] },
       { type: SUB_COMMAND, name: "refund", description: "Refund an unused item you bought in the new store (you confirm first)", options: [
         { type: STRING, name: "item", description: "An item you can refund", required: true, autocomplete: true },

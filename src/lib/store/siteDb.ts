@@ -92,6 +92,10 @@ function unavailable(what: string, error: { code?: string; message?: string }): 
 export function siteDb(leagueId: string, client: () => SupabaseClient = supabaseAdmin): StoreDb {
   const db = client;
   const locks = lockStore(leagueId);
+  const purchaseColumns = (row: PurchaseRow) => ({
+    league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
+    qty: row.qty, amount: row.amount, price_mismatch: false, bought_at: row.boughtAt, needs_review: row.needsReview, review_note: row.reviewNote,
+  });
   return {
     async purchases(discordId) {
       const r = await loadPurchases(leagueId, discordId);
@@ -140,13 +144,16 @@ export function siteDb(leagueId: string, client: () => SupabaseClient = supabase
         .map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
     },
     async addPurchase(row: PurchaseRow) {
-      const { error } = await db().from("store_purchases").insert({
-        league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
-        qty: row.qty, amount: row.amount, price_mismatch: false, bought_at: row.boughtAt, needs_review: row.needsReview, review_note: row.reviewNote,
-      });
+      const { error } = await db().from("store_purchases").insert(purchaseColumns(row));
       if (!error) return "ok";
       if (error.code === "23505") return "duplicate";
       return unavailable("saving the purchase", error);
+    },
+    async splitPurchase(rows: PurchaseRow[]) {
+      // one statement: the request's row becomes one unit and the others are added, or nothing changes
+      const { error } = await db().from("store_purchases").upsert(rows.map(purchaseColumns), { onConflict: "league_id,message_id" });
+      if (error) console.error(`store: couldn't split the purchase ${rows[0]?.messageId} into its units: ${error.message}`);
+      return !error;
     },
     async addUse(row: UseRow) {
       const base: Record<string, unknown> = {

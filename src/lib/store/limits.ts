@@ -8,6 +8,7 @@ import { seasonGroups } from "./rules";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { byKey, countsPurchases, countsUses, forSale, inScope, lastingLimits, limitValue, ownedLimitKeys } from "./catalogDoc/lookup";
 import type { Catalog, CatalogLimit, LimitScope } from "./catalogDoc/types";
+import type { Room } from "./quantity";
 
 export type LimitRow = {
   label: string; used: number; limit: number; /** The item keys that count toward it. */ keys: string[]; scope: LimitScope;
@@ -94,20 +95,54 @@ export type HeldNow = number | Record<string, number>;
 export type BuyTime = { starts: string[]; now: Date | string | number };
 
 /**
- * Can the member buy `itemKey`? Not when it is no longer sold (or isn't in the catalog), or when a limit counting purchases is full: for
- * "purchases" what was bought in the period, for "both" what was bought, used or is held. Built in that is only the amnesty (1 per cycle,
- * any variant): everything else can be bought any time and held. Returns the reason, or null. `purchases`, `uses`: the member's, all
- * seasons. A league's own catalog needs `when` too, for its season limits.
+ * Can the member buy `qty` of `itemKey` (1 when left out)? Not when it is no longer sold (or isn't in the catalog), or when a limit
+ * counting purchases is full: for "purchases" what was bought in the period, for "both" what was bought, used or is held. Built in that
+ * is only the amnesty (1 per cycle, any variant): everything else can be bought any time and held. Returns the reason, saying how many
+ * more fit when some do, or null. `purchases`, `uses`: the member's, all seasons. A league's own catalog needs `when` too, for its
+ * season limits.
  */
 export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow): string | null;
-export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime): string | null;
-export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog = DEFAULT_CATALOG, when?: BuyTime): string | null {
+export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime, qty?: number): string | null;
+export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog = DEFAULT_CATALOG, when?: BuyTime, qty = 1): string | null {
+  return buyRoom(itemKey, purchases, uses, held, catalog, when, qty).block;
+}
+
+/** How a limit's period ends "You can buy 2 more ...". */
+const MORE: Record<LimitScope, string> = { season: " this season", cycle: " this Madden cycle", ever: "" };
+
+/**
+ * How many of `most` of `itemKey` can be bought at once: as many as single buys in a row would be allowed, each counting the ones before
+ * it (bought and, under a "both" limit, held). So an early buy or a start-day buy that spans two seasons has both seasons' room.
+ * `block`: why no more than `room` fit; null when all of `most` do.
+ */
+export function buyRoom(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime | undefined, most: number): Room {
   // an item that is archived, turned off or not in the catalog is never sold, whoever asks
   const item = byKey(catalog, itemKey);
-  if (!item || !forSale(item)) return `${item?.label || itemKey} is no longer sold.`;
+  if (!item || !forSale(item)) return { room: 0, block: `${item?.label || itemKey} is no longer sold.` };
+  const limits = catalog.limits.filter((l) => countsPurchases(l) && l.keys.includes(itemKey));
+  if (!limits.length) return { room: most, block: null };
+  const bought = [...purchases];
+  let holding = held;
+  /** The seasons the units that fit land in, by limit. */
+  const seasons = new Map<CatalogLimit, Set<number>>();
+  for (let n = 0; n < most; n++) {
+    const full = fullLimit(itemKey, limits, bought, uses, holding, catalog, when, seasons);
+    if (full) {
+      const { l, limit } = full;
+      const over = l.scope === "season" && (seasons.get(l)?.size ?? 0) > 1;
+      return { room: n, block: n ? `You can buy ${n} more${over ? "" : MORE[l.scope]} (the ${l.label.toLowerCase()} limit is ${limit} ${PERIOD[l.scope]}).` : full.block };
+    }
+    bought.push({ discordUserId: "", itemKey, rawName: item.label, qty: 1, amount: item.price, priceMismatch: false, boughtAt: new Date(when?.now ?? Date.now()).toISOString() });
+    holding = typeof holding === "number" ? holding + 1 : { ...holding, [itemKey]: (holding[itemKey] || 0) + 1 };
+  }
+  return { room: most, block: null };
+}
+
+/** The first of `limits` with no room for one more, and why in plain words; null when all have room. `seasons`: filled with the season
+ *  one more would count in, for each limit that has room. */
+function fullLimit(itemKey: string, limits: CatalogLimit[], purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime | undefined, seasons: Map<CatalogLimit, Set<number>>): { l: CatalogLimit; limit: number; block: string } | null {
   const season = when ? seasonOf(when.now, when.starts) : 0;
-  for (const l of catalog.limits) {
-    if (!countsPurchases(l) || !l.keys.includes(itemKey)) continue;
+  for (const l of limits) {
     const records = periodRecords(l, itemKey, purchases, uses, catalog, when);
     if (!records) continue;
     const bought = sumQty(records.bought), used = sumQty(records.used);
@@ -115,11 +150,11 @@ export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: Sto
     // a use spends something bought or held, so the two are never added together
     const count = l.counts === "both" ? Math.max(bought, used + holding) : bought;
     const limit = limitValue(l.limit, Math.max(season, records.season));
-    if (count < limit) continue;
+    if (count < limit) { seasons.set(l, (seasons.get(l) ?? new Set()).add(records.season)); continue; }
     const name = l.label.toLowerCase(), period = PERIOD[l.scope];
     const how = l.counts === "purchases" || (used < 1 && bought >= 1) ? "bought" : used >= 1 ? "used" : "got";
-    if (limit > 1) return `The ${name} limit is ${limit} ${period}, and you've already ${l.counts === "both" ? "bought or used" : "bought"} ${count}.`;
-    return `Only one ${name} ${period}, and you've already ${how} one${l.counts === "both" && used < 1 && holding >= 1 ? " (it's in your inventory)" : ""}.`;
+    if (limit > 1) return { l, limit, block: `The ${name} limit is ${limit} ${period}, and you've already ${l.counts === "both" ? "bought or used" : "bought"} ${count}.` };
+    return { l, limit, block: `Only one ${name} ${period}, and you've already ${how} one${l.counts === "both" && used < 1 && holding >= 1 ? " (it's in your inventory)" : ""}.` };
   }
   return null;
 }

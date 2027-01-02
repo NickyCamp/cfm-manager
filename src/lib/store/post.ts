@@ -32,6 +32,13 @@ const kept = (k: string): string | undefined => storage((s) => s.getItem(k)) ?? 
 
 /** The request id of this item's buy, use or refund that has had no certain answer, if there is one. A use goes by the held item's id. */
 export const unansweredBuy = (slug: string, itemKey: string, viewer: string): string | undefined => kept(slot("buy", slug, itemKey, viewer));
+/** Where that buy's quantity is kept, beside its id. */
+const qtySlot = (slug: string, itemKey: string, viewer: string) => `${slot("buy", slug, itemKey, viewer)}:qty`;
+/** How many the unanswered buy asked for; undefined when there is none. */
+export const unansweredBuyQty = (slug: string, itemKey: string, viewer: string): number | undefined => {
+  const n = unansweredBuy(slug, itemKey, viewer) === undefined ? 0 : Number(kept(qtySlot(slug, itemKey, viewer)));
+  return Number.isInteger(n) && n >= 1 ? n : undefined;
+};
 export const unansweredUse = (slug: string, ubItemId: string, viewer: string): string | undefined => kept(slot("use", slug, ubItemId, viewer));
 export const unansweredRefund = (slug: string, itemKey: string, viewer: string): string | undefined => kept(slot("refund", slug, itemKey, viewer));
 
@@ -39,7 +46,7 @@ export const unansweredRefund = (slug: string, itemKey: string, viewer: string):
 // refundItem). The others can come before that look (the price changed, no longer sold or refundable, a request still going through,
 // signed out), so after a lost try they say nothing about it.
 const AFTER_THE_LOOK: Record<Kind, readonly string[]> = {
-  buy: ["funds", "not_in_store", "permission", "ub", "changed"],
+  buy: ["funds", "room", "not_in_store", "permission", "ub", "changed"],
   use: ["not_held", "limit", "invalid", "permission", "ub", "changed"],
   refund: ["permission", "ub"],
   // a redeemed item's use (redemptions/use.ts looks for the request id right after it takes the member's lock)
@@ -63,9 +70,16 @@ async function sendKept(kind: Kind, k: string, freshId: string, send: (requestId
   return { reply, retry, unsure: kept(k) === requestId };
 }
 
-/** `expect`: a planned stat upgrade's choice and what it was shown to add (the server refuses it if the item changed since). */
-export const sendBuy = (slug: string, item: { key: string; price: number; expect?: Record<string, unknown> }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
-  sendKept("buy", slot("buy", slug, item.key, viewer), freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price, ...(item.expect ? { expect: item.expect } : {}) }));
+/** `quantity`: how many at once (one isn't sent). `expect`: a planned stat upgrade's choice and what it was shown to add (the server
+ *  refuses it if the item changed since). */
+export async function sendBuy(slug: string, item: { key: string; price: number; quantity?: number; expect?: Record<string, unknown> }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> {
+  const k = slot("buy", slug, item.key, viewer), q = qtySlot(slug, item.key, viewer);
+  // the quantity of the id's first try: a reopened dialog shows it and sends it again
+  if (kept(k) === undefined) keep(q, String(item.quantity ?? 1));
+  const sent = await sendKept("buy", k, freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price, ...(item.quantity && item.quantity > 1 ? { quantity: item.quantity } : {}), ...(item.expect ? { expect: item.expect } : {}) }));
+  if (kept(k) === undefined) forget(q);
+  return sent;
+}
 
 /** `request`: the use form's players, choice and note. A retry sends what the form says now with the earlier id. */
 export const sendUse = (slug: string, ubItemId: string, request: Record<string, unknown>, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>

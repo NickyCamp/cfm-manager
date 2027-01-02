@@ -63,7 +63,8 @@ export function refundableOf(itemKey: string, held: HeldRow[], purchases: SitePu
   const first = Math.min(...counted.map((p) => Date.parse(p.boughtAt)));
   const bought = sum(counted), gone = sum(counted.filter((p) => p.refundState != null));
   const used = sum(uses.filter((u) => u.itemKey === itemKey && Date.parse(u.usedAt) >= first));
-  // one unit at a time: a line of more than one unit (the site never makes one) is left to an admin
+  // one unit at a time: a purchase of several is split into rows of one once it is confirmed (actions.ts boughtDone), so a row of more
+  // than one was never confirmed or split, and is left to an admin
   const candidates = counted.filter((p) => p.refundState == null && !p.needsReview && p.qty === 1 && Number.isInteger(p.amount) && p.amount > 0).sort(newest);
   const purchase = candidates[0] ?? null;
   const count = Math.max(0, Math.min(heldNow, bought - gone - used, candidates.length));

@@ -12,6 +12,7 @@ import { MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import type { Catalog } from "../src/lib/store/catalogDoc/types";
 import type { UseDetails } from "../src/lib/store/eligibility";
+import { readFileSync } from "node:fs";
 import { realEnv, storeAutocomplete, storeCmd, storeTap, type StoreEnv, type StorePort } from "../src/lib/discord/storeCommands";
 import type { Interaction } from "../src/lib/discord/handlers";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
@@ -312,7 +313,7 @@ function fakePort(o: { check?: CheckResult | ((who: DiscordWho, u: Parameters<St
     snapshot: async () => snapshot(o.snap),
     held: async () => { calls.held++; return o.held === null ? null : { items: o.held ?? [] }; },
     check: async (who, u) => { calls.check.push([who.discordId, u]); return typeof o.check === "function" ? o.check(who, u) : o.check ?? null; },
-    buy: async (who, key, rid, price) => { calls.buy.push([who.discordId, key, rid, price]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
+    buy: async (who, key, rid, price, quantity) => { calls.buy.push([who.discordId, key, rid, price, ...(quantity === undefined ? [] : [quantity])]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
     use: async (who, u) => { calls.use.push([who.discordId, u]); return typeof o.use === "function" ? o.use(who, u) : o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
     refundables: async () => { calls.refundables++; return o.refundables ?? { ok: true, items: [] }; },
     refund: async (who, key, rid, amount) => { calls.refund.push([who.discordId, key, rid, amount]); return o.refund ?? { status: 200, body: { ok: true, item: "OTA", price: 15_000, balance: 25_000 } }; },
@@ -1168,4 +1169,85 @@ test("/storetracker says where the admins' queue is, or that it couldn't find it
   assert.match(none, /couldn't find/);
   assert.match(none, /#admin-store-purchases/);
   assert.match(none, /Uses still work/);
+});
+
+// ---------- /store buy with a quantity ----------
+
+const steroids = (quantity: number) => slash("buy", [{ name: "item", value: "steroid" }, { name: "quantity", value: quantity as unknown as string }]);
+const row = (over: Record<string, unknown> = {}) => [{ key: "steroid", label: "Steroid", group: "x", price: 10_000, most: 5, ...over }];
+
+test("/store buy has an optional whole-number quantity of 1 or more, with no maximum", () => {
+  const store = (COMMANDS as unknown as { name: string; options: { name: string; options?: Record<string, unknown>[] }[] }[]).find((c) => c.name === "store")!;
+  const o = store.options.find((x) => x.name === "buy")!.options!.find((x) => x.name === "quantity")!;
+  assert.deepEqual([o.type, o.required, o.min_value, o.max_value], [4, false, 1, undefined]);
+});
+
+test("/store buy quantity 3: the total on the confirmation, the quantity on the button, one buy on Confirm", async () => {
+  const f = fakePort({ snap: { balance: 200_000 }, buy: { status: 200, body: { ok: true, item: "Steroid", price: 120_000, qty: 3, balance: 80_000 } } });
+  const m = await storeCmd(steroids(3), SLUG, f.env);
+  assert.equal(m.content, "Buy **3 x Steroid** for **120,000 Tickets**?\nYou have 200,000 Tickets; 80,000 Tickets would be left.");
+  const id = buttonIds(m)[0].custom_id;
+  assert.match(id, new RegExp(`^sb\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|steroid\\|40000\\|3$`));
+  assert.ok(id.length <= 100);
+  const done = await storeTap(tap(id), f.env);
+  assert.equal(done.message!.content, "✅ Bought **3 x Steroid** for **120,000 Tickets**. You have 80,000 Tickets left.");
+  assert.deepEqual(f.calls.buy, [[ME, "steroid", id.split("|")[2], 40_000, 3]]);
+  // a double click
+  assert.match((await storeTap(tap(id), f.env)).reply!, /already sent/);
+  assert.equal(f.calls.buy.length, 1);
+});
+
+test("/store buy quantity 1 keeps the button, the words and the call it always had", async () => {
+  const f = fakePort();
+  const m = await storeCmd(steroids(1), SLUG, f.env);
+  assert.equal(m.content, "Buy **Steroid** for **40,000 Tickets**?\nYou have 50,000 Tickets; 10,000 Tickets would be left.");
+  const id = buttonIds(m)[0].custom_id;
+  assert.equal(id.split("|").length, 5);
+  assert.equal((await storeTap(tap(id), f.env)).message!.content, "✅ Bought **Steroid** for **40,000 Tickets**. You have 10,000 Tickets left.");
+  assert.equal(f.calls.buy[0].length, 4);
+});
+
+test("/store buy quantity: too many gets no buttons and says how many fit", async () => {
+  const say = async (qty: number, snap: Partial<DiscordSnapshot>) => {
+    const f = fakePort({ snap });
+    const m = await storeCmd(steroids(qty), SLUG, f.env);
+    assert.equal(buttonIds(m).length, 0);
+    return m.content;
+  };
+  assert.equal(await say(3, { balance: 90_000 }), "3 x Steroid cost 120,000 Tickets and you have 90,000: you can buy 2. Nothing was bought.");
+  const limit = "You can buy 2 more this season (the steroid limit is 2 per season).";
+  assert.equal(await say(4, { balance: 500_000, catalog: row({ price: 40_000, most: 2, mostWhy: limit }) }), `${limit} Nothing was bought.`);
+  // the Tickets leave fewer than the limit does
+  assert.equal(await say(4, { balance: 40_000, catalog: row({ price: 40_000, most: 1 }) }), "4 x Steroid cost 160,000 Tickets and you have 40,000: you can buy 1. Nothing was bought.");
+  assert.equal(await say(1001, {}), "The most in one purchase is 1,000.");
+  assert.equal(await say(0, {}), "The quantity has to be 1 or more.");
+  assert.equal(await say(1.5, {}), "The quantity has to be 1 or more.");
+});
+
+test("/store buy quantity: a button with a made-up quantity is refused; a refusal from the server is shown", async () => {
+  const f = fakePort();
+  for (const bad of ["|0", "|x", "|10000", "|3|3"]) {
+    assert.match((await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef9900000001|steroid|40000${bad}`), f.env)).message!.content!, /isn't valid/, bad);
+  }
+  assert.equal(f.calls.buy.length, 0);
+  const no = fakePort({ buy: { status: 409, body: { ok: false, code: "limit", error: "You can buy 2 more this season (the steroid limit is 2 per season). Nothing was bought." } } });
+  const r = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef9900000002|steroid|40000|3`), no.env);
+  assert.equal(r.message!.content, "❌ You can buy 2 more this season (the steroid limit is 2 per season). Nothing was bought.");
+});
+
+test("#store-purchases gets one line for several, and a failed post never throws", async () => {
+  const n = { ...notice, itemKey: "ota", qty: 3, price: 45_000 };
+  const sent = fakeAnnounce();
+  assert.equal(await announcePurchase(n, sent.deps), true);
+  assert.equal(sent.posts.length, 1);
+  assert.equal(sent.posts[0].body.content, "🛒 <@100000000000000001> bought 3 x **OTA** for 45,000 Tickets.\n-# 7 rating points, up to +4 each");
+  for (const over of [{ post: async () => ({ ok: false, status: 403 }) }, { post: async () => ({ ok: false, status: 404 }) }, { post: () => new Promise<never>(() => undefined), timeoutMs: 20 }] as Partial<AnnounceDeps>[]) {
+    const f = fakeAnnounce(over);
+    assert.equal(await announcePurchase(n, f.deps), false);
+    assert.equal(f.logs.length, 1);
+  }
+});
+
+test("the live port hands /store buy's quantity to the site's buy", () => {
+  assert.match(readFileSync("src/lib/discord/storeCommands.ts", "utf8"), /buy: async \(who, key, rid, price, quantity\) => \(await import\("@\/lib\/store\/site"\)\)\.discordBuy\(who, key, rid, price, quantity\),/);
 });
